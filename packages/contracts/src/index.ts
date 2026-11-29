@@ -244,6 +244,8 @@ export type Settings = {
   wrapUp: boolean;
   /** The first-run welcome has been seen (or skipped). */
   welcomed: boolean;
+  /** The desktop app keeps the computer from sleeping while a thread works (D7). */
+  keepAwake: boolean;
   /** Threads that were working when Arcex closed or its engine stopped carry on by themselves when it starts again. */
   resume: boolean;
 };

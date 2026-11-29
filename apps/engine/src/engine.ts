@@ -1094,6 +1094,7 @@ export function createEngine(
       if (params.notify !== undefined) next.notify = params.notify === true;
       if (params.research !== undefined) next.research = params.research === true;
       if (params.wrapUp !== undefined) next.wrapUp = params.wrapUp === true;
+      if (params.keepAwake !== undefined) next.keepAwake = params.keepAwake === true;
       if (params.welcomed !== undefined) next.welcomed = params.welcomed === true;
       if (params.resume !== undefined) next.resume = params.resume === true;
       settings = next;

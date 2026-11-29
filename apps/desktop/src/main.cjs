@@ -1,5 +1,5 @@
 // Desktop shell: starts the engine, then shows the client the engine serves.
-const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, safeStorage, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
@@ -293,6 +293,38 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   };
   ipcMain.on("open-external", (_event, url) => openOutside(url));
+  // D7: while threads work, the computer stays awake (the screen may still turn off), and closing asks first.
+  let working = 0;
+  let blocker = null;
+  ipcMain.on("working", (event, count, keepAwake) => {
+    if (!fromWorkspace(event)) return;
+    working = Math.max(0, Math.min(1000, Math.floor(Number(count) || 0)));
+    const want = working > 0 && keepAwake !== false;
+    if (want && blocker === null) blocker = powerSaveBlocker.start("prevent-app-suspension");
+    else if (!want && blocker !== null) {
+      powerSaveBlocker.stop(blocker);
+      blocker = null;
+    }
+  });
+  let closeConfirmed = false;
+  win.on("close", (event) => {
+    if (closeConfirmed || working === 0 || process.env.ARCEX_SHOT) return;
+    event.preventDefault();
+    void dialog.showMessageBox(win, {
+      type: "question",
+      title: "Arcex",
+      message: working === 1 ? "A thread is still working." : `${working} threads are still working.`,
+      detail: "Quitting stops them. When you open Arcex again, they pick up where they were (unless you turned that off in Settings).",
+      buttons: ["Quit anyway", "Keep working"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    }).then(({ response }) => {
+      if (response !== 0) return;
+      closeConfirmed = true;
+      win.close();
+    });
+  });
   win.webContents.on("will-navigate", (event, target) => {
     if (new URL(target).origin === new URL(url).origin) return;
     event.preventDefault();

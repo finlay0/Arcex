@@ -241,6 +241,9 @@ export function SettingsView(props: {
                 <Row title="Wrap-ups after each turn" hint="The thread's agent writes a short recap, next steps you can pick, and the thread's title, in a small follow-up after each turn. It uses a little of your plan.">
                   <Switch on={settings.wrapUp !== false} onChange={(wrapUp) => set({ wrapUp })} label="Wrap-ups after each turn" />
                 </Row>
+                <Row title="Keep the computer awake while agents work" hint="In the desktop app, the computer doesn't go to sleep while a thread is working, so long jobs finish. The screen can still turn off. Closing Arcex while threads work asks first.">
+                  <Switch on={settings.keepAwake !== false} onChange={(keepAwake) => set({ keepAwake })} label="Keep the computer awake while agents work" />
+                </Row>
                 <Row title="Pick up after Arcex closes" hint="Threads that were working when Arcex closed or stopped carry on by themselves when it opens again (within a day). The thread says when this happens. It uses your plan as the turn would have.">
                   <Switch on={settings.resume !== false} onChange={(resume) => set({ resume })} label="Pick up after Arcex closes" />
                 </Row>

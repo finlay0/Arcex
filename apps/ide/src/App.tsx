@@ -378,6 +378,11 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // D7: the desktop app keeps the computer awake while threads work, and asks before quitting.
+  const workingCount = store.threads.filter((t) => busy(t)).length;
+  useEffect(() => {
+    window.arcex?.setWorking?.(workingCount, settings?.keepAwake !== false);
+  }, [workingCount, settings?.keepAwake]);
   // Tell the user when a thread finishes or needs them while they are looking elsewhere.
   const lastStates = useRef(new Map<string, Thread["state"]>());
   useEffect(() => {
