@@ -112,6 +112,10 @@ kbd { font: 11.500px "Geist", sans-serif; white-space: nowrap; flex: none; }
 .menu button { height: 34px; padding: 0 11px; border-radius: 8px; font-size: 14px; color: var(--ink); font-weight: 400; white-space: nowrap; }
 .menu button:hover { background: var(--hover); }
 .menu .danger { color: var(--stop); }
+.menu .choice { display: flex; align-items: center; gap: 8px; }
+.menu .tick { width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
+.menu .tick svg { width: 15px; height: 15px; }
+.heading .headtools { display: flex; align-items: center; gap: 2px; flex: none; }
 .foot { padding: 10px 12px 12px; border-top: 1px solid var(--line); }
 .foot .row { color: var(--ink); }
 .foot .profile { gap: 10px; }

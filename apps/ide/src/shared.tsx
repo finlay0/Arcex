@@ -131,7 +131,7 @@ export function AutoText(props: TextareaHTMLAttributes<HTMLTextAreaElement> & { 
 }
 
 /** A small menu that opens under its button and closes on any outside click. Risky items ask twice. */
-export function Menu({ label, items, icon = "dots", text }: { label: string; items: { label: string; danger?: boolean; run(): void }[]; icon?: string; /** Shown beside the icon, for a menu that isn't just "more". */ text?: string }) {
+export function Menu({ label, items, icon = "dots", text }: { label: string; items: { label: string; danger?: boolean; /** Shown with a tick, for a menu of choices. */ checked?: boolean; run(): void }[]; icon?: string; /** Shown beside the icon, for a menu that isn't just "more". */ text?: string }) {
   const [open, setOpen] = useState(false);
   const [armed, setArmed] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -177,8 +177,9 @@ export function Menu({ label, items, icon = "dots", text }: { label: string; ite
           {items.map((item) => (
             <button
               key={item.label}
-              role="menuitem"
-              className={item.danger ? "danger" : undefined}
+              role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={item.checked}
+              className={item.danger ? "danger" : item.checked !== undefined ? "choice" : undefined}
               onClick={(event) => {
                 // Choosing an item must not also trigger whatever the menu sits on.
                 event.stopPropagation();
@@ -188,6 +189,7 @@ export function Menu({ label, items, icon = "dots", text }: { label: string; ite
                 item.run();
               }}
             >
+              {item.checked !== undefined && <span className="tick">{item.checked && <Icon name="check" />}</span>}
               {item.danger && armed === item.label ? "Click again to confirm" : item.label}
             </button>
           ))}

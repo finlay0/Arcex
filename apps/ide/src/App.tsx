@@ -81,6 +81,9 @@ ${info.notes}` : ""}`
   );
 }
 
+type SidebarFilter = { show: "all" | "working" | "needs" | "unread"; onlyProject: boolean };
+const FILTER_NAMES: Record<SidebarFilter["show"], string> = { all: "All threads", working: "Working", needs: "Needs you", unread: "Unread" };
+
 export function App() {
   const store = useStore();
   const settings = store.settings;
@@ -152,6 +155,15 @@ export function App() {
     }
   });
   const [showSnoozed, setShowSnoozed] = useState<Set<string>>(new Set());
+  // Sidebar filter (S11): which threads show, and whether only the open project does. Remembered.
+  const [filter, setFilter] = useState<SidebarFilter>(() => {
+    try {
+      return { show: "all", onlyProject: false, ...(JSON.parse(localStorage.getItem("arcex:sidebar-filter") ?? "{}") as Partial<SidebarFilter>) };
+    } catch {
+      return { show: "all", onlyProject: false };
+    }
+  });
+  useEffect(() => localStorage.setItem("arcex:sidebar-filter", JSON.stringify(filter)), [filter]);
   const [, setMinute] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setMinute((value) => value + 1), 60_000);
@@ -244,6 +256,12 @@ export function App() {
     }
   }, [seen]);
   const unread = (t: Thread) => t.id !== thread?.id && !busy(t) && t.state !== "needs_you" && t.updatedAt > (seen[t.id] ?? Infinity);
+  const passes = (t: Thread) =>
+    filter.show === "all" ? true
+    : filter.show === "working" ? busy(t) && t.state !== "needs_you"
+    : filter.show === "needs" ? t.state === "needs_you"
+    : unread(t);
+  const filtering = filter.show !== "all";
   const threads = useMemo(() => live.filter((t) => t.projectId === project?.id), [live, project?.id]);
   const splitThread = screen.kind === "thread" && split && split !== thread?.id ? live.find((t) => t.id === split) ?? null : null;
   useEffect(() => {
@@ -631,20 +649,30 @@ export function App() {
         </nav>
         <div className="tree">
           <div className="label heading">
-            Projects
+            <span className="trunc">{filtering || filter.onlyProject ? `Projects · ${[filter.onlyProject ? "this one" : "", filtering ? FILTER_NAMES[filter.show].toLowerCase() : ""].filter(Boolean).join(", ")}` : "Projects"}</span>
+            <span className="headtools">
+            <Menu
+              label="Filter threads"
+              icon="sliders"
+              items={[
+                ...(Object.keys(FILTER_NAMES) as SidebarFilter["show"][]).map((show) => ({ label: FILTER_NAMES[show], checked: filter.show === show, run: () => setFilter((current) => ({ ...current, show })) })),
+                { label: "Only the open project", checked: filter.onlyProject, run: () => setFilter((current) => ({ ...current, onlyProject: !current.onlyProject })) },
+              ]}
+            />
             <button className="icon" aria-label="New project" title="New project" onClick={() => setScreen({ kind: "new-project" })}>
               <Icon name="plus" />
             </button>
+            </span>
           </div>
           {store.projects.length === 0 && <div className="none flat">Start your first project to see it here.</div>}
-          {[...store.projects].sort((a, b) => Number(pinnedProjects.includes(b.id)) - Number(pinnedProjects.includes(a.id))).map((p) => {
+          {[...store.projects].filter((p) => !filter.onlyProject || p.id === project?.id).sort((a, b) => Number(pinnedProjects.includes(b.id)) - Number(pinnedProjects.includes(a.id))).map((p) => {
             const all = live.filter((t) => t.projectId === p.id).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
             const sleeping = all.filter((t) => isSnoozed(t) && t.id !== thread?.id);
             const awake = showSnoozed.has(p.id) ? all : all.filter((t) => !sleeping.includes(t));
-            const mine = nestSide(needle ? all.filter((t) => t.title.toLowerCase().includes(needle)) : awake);
+            const mine = nestSide((needle ? all.filter((t) => t.title.toLowerCase().includes(needle)) : filtering ? all : awake).filter(passes));
             const shownIds = new Set(mine.map((t) => t.id));
-            if (needle && mine.length === 0) return null;
-            const open = Boolean(needle) || expanded.has(p.id);
+            if ((needle || filtering) && mine.length === 0) return null;
+            const open = Boolean(needle) || filtering || expanded.has(p.id);
             const attention = all.some((t) => t.state === "needs_you") ? "dot needs" : all.some(busy) ? "dot working" : null;
             return (
               <div key={p.id} className={open ? "group open" : "group"}>
@@ -721,7 +749,7 @@ export function App() {
                       </div>
                     );
                   })}
-                {open && !needle && sleeping.length > 0 && (
+                {open && !needle && !filtering && sleeping.length > 0 && (
                   <button
                     className="none link"
                     onClick={() =>
@@ -740,6 +768,11 @@ export function App() {
             );
           })}
           {needle && !live.some((t) => t.title.toLowerCase().includes(needle)) && <div className="none flat">No thread matches "{query}".</div>}
+          {!needle && filtering && !live.some((t) => passes(t) && (!filter.onlyProject || t.projectId === project?.id)) && (
+            <div className="none flat">
+              {filter.show === "needs" ? "Nothing needs you right now." : filter.show === "working" ? "No thread is working." : "Nothing unread."} <button className="link" onClick={() => setFilter((current) => ({ ...current, show: "all" }))}>Show all</button>
+            </div>
+          )}
         </div>
         <UpdateButton fail={fail} working={store.threads.filter(busy).length} />
         <Resizer name="side-w" edge="right" min={220} max={() => Math.min(460, window.innerWidth - 640)} label="Resize the sidebar" />

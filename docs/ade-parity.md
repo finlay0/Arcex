@@ -181,7 +181,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | S8 | Pin and snooze | Pin projects and threads; snooze a thread until later (T3 `ProjectPinButton`, `Sidebar.snooze`) | P2 | done | Projects have a menu (Pin to top / Unpin, New thread, Project settings); pinned projects lead the list with a pin mark. Threads can snooze for an hour or until 9 AM tomorrow: they leave the sidebar behind a "N snoozed threads" line (which shows them, marked snoozed) and come back when the time is up or the thread needs you; "Wake now" ends it early. Both are kept on this computer. Verified November 22 |
 | S9 | Parallel sessions with linked status | Start a side session for separate work and see its state from the parent (Claude side sessions) | P2 | done | Agents get a `suggest_side_thread` tool on the Arcex connector: it puts a card in the conversation (title, prompt, Start side thread, Dismiss; at most three waiting). Nothing runs until the user starts it, which opens the side thread beside the parent, in its own copy of the project (in the project folder when there is no saved version yet). The side panel's Side threads section lists each one with its live state and has Start one for the user's own side work; a side thread links back to its parent. Side threads sit indented under their parent in the sidebar. When one finishes, the parent shows a note and its agent hears the last reply with the user's next message there, so no usage is spent unseen. Verified November 22 with Haiku: suggested, started, wrote hello.txt in its copy only, parent showed Finished and answered from the report. The user-started path shares the same code and was not run separately |
 | S10 | Follow from another device | Watch and answer a thread from a phone (Claude Remote Control, T3 device pairing) | P2 | later | Finlay decided November 22: not now; after desktop parity |
-| S11 | Sidebar filters | Show only working, needs-you or unread threads, or one project; saved views (Claude's April redesign, T3 `SavedViewsMenu`) | P2 | open | |
+| S11 | Sidebar filters | Show only working, needs-you or unread threads, or one project; saved views (Claude's April redesign, T3 `SavedViewsMenu`) | P2 | done | Filter menu on the Projects heading: all, working, needs you, unread, and only the open project; the choice is remembered. No named views |
 | S12 | Add a project by dropping a folder | Drop a folder on the sidebar to add it; projects show their site's icon (T3 `SidebarFolderDrop`, `ProjectFavicon`) | P2 | open | |
 
 ### Agent harness and instructions
@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · S11 Sidebar filters.
 - 2026-11-29 · D10 Long threads open five times faster; compile cache for the installed engine.
 - 2026-11-29 · G10 Put a project on GitHub (creation not yet run against GitHub).
 - 2026-11-29 · H11 Have an agent write a project's AGENTS.md.
