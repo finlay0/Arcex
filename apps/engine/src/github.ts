@@ -81,7 +81,9 @@ export async function createPullRequest(cwd: string): Promise<PublishState> {
   if (state.branch === state.main) throw new Error(`you're on ${state.main}. Pull requests need their own branch`);
   if (state.pr?.state === "open") return state;
   if (state.ahead > 0 || !state.upstream) await push(cwd);
-  const result = await run("gh", cwd, ["pr", "create", "--head", state.branch, "--fill-first"], 60_000);
+  // The description is every saved version's message on the branch (G9), which Arcex writes from the changes.
+  let result = await run("gh", cwd, ["pr", "create", "--head", state.branch, "--fill-verbose"], 60_000);
+  if (!result.ok && /unknown flag/i.test(result.err)) result = await run("gh", cwd, ["pr", "create", "--head", state.branch, "--fill-first"], 60_000);
   if (!result.ok) {
     if (/auth login|not logged/i.test(result.err)) throw new Error("the GitHub CLI isn't signed in. Run gh auth login in a terminal, then try again.");
     throw new Error(result.err.split(/\r?\n/).slice(-2).join(" ").slice(0, 300) || "the GitHub CLI couldn't open the pull request");

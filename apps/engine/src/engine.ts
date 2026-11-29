@@ -25,6 +25,7 @@ import type { About, AgentTask, AskOption, Attachment, EventMessage, Item, Metho
 import { BUILTIN, SignInNeeded, agentList, listModels, signIn, startSession, type AgentSession, type Models } from "./agents.ts";
 import type { Db, ThreadRow } from "./db.ts";
 import * as git from "./git.ts";
+import type { SavedFile } from "./git.ts";
 import { openTerminal, providerStatus } from "./providers.ts";
 import { TOOLBOX } from "./toolbox.ts";
 import { createAccountClient } from "./account.ts";
@@ -1509,8 +1510,27 @@ export function createEngine(
       const project = projectOf(params.projectId);
       // A turn still writing could leave half its work in the version.
       if ([...threads.values()].some((thread) => thread.projectId === project.id && busyState(thread))) throw new Error("wait for the agents in this project to finish first");
-      const message = typeof params.message === "string" && params.message.trim() ? params.message.trim().replace(/\s+/g, " ") : "Save a version";
-      return git.saveVersion(project.cwd, message);
+      const given = typeof params.message === "string" && params.message.trim() ? params.message.trim().replace(/\s+/g, " ") : "";
+      // G9: the message says what changed. The first line is the thread's name when one thread did the work, the body
+      // lists the files and each thread's latest wrap-up recap, which its agent already wrote from the turn itself.
+      const since = await git.lastSaved(project.cwd).catch(() => 0);
+      const worked = [...threads.values()].filter((thread) => thread.projectId === project.id && !thread.worktree && thread.updatedAt > since);
+      const recaps = worked.flatMap((thread) => {
+        const wrap = db.items(thread.id).filter((entry) => entry.kind === "wrap" && entry.recap).pop();
+        return wrap?.kind === "wrap" ? [{ title: thread.title, recap: wrap.recap }] : [];
+      });
+      let subject = given;
+      return git.saveVersion(project.cwd, () => subject || "Save a version", (files) => {
+        const names = files.map((file) => path.basename(file.path));
+        if (!subject || /^Save \d+ changed files?$/.test(subject)) {
+          subject = worked.length === 1 ? worked[0]!.title : files.length === 1 ? `${files[0]!.how === "added" ? "Add" : files[0]!.how === "removed" ? "Remove" : "Update"} ${names[0]}` : `Update ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`;
+        }
+        const lines = (how: SavedFile["how"], label: string) => {
+          const list = files.filter((file) => file.how === how).map((file) => file.path);
+          return list.length ? [`${label}: ${list.slice(0, 25).join(", ")}${list.length > 25 ? ` and ${list.length - 25} more` : ""}`] : [];
+        };
+        return [...recaps.map((entry) => (recaps.length > 1 ? `${entry.title}: ${entry.recap}` : entry.recap)), "", ...lines("added", "Added"), ...lines("changed", "Changed"), ...lines("removed", "Removed")].join("\n");
+      });
     },
     "project.versions": (params) => git.versions(projectOf(params.projectId).cwd),
     async "project.restoreVersion"(params) {

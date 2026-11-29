@@ -277,9 +277,15 @@ export async function rewindFiles(cwd: string, files: { path: string; from: stri
  * the user's own Git name and email; on a computer where Git has none, the computer's user name stands in, so a
  * first-time user isn't stopped by Git setup.
  */
-export async function saveVersion(cwd: string, message: string): Promise<{ id: string }> {
+export async function saveVersion(cwd: string, message: string | (() => string), body?: (files: SavedFile[]) => string): Promise<{ id: string }> {
   const status = await git(cwd, ["status", "--porcelain", "-uall", "--", "."]);
   if (!status.trim()) throw new Error("there's nothing new to save");
+  const files: SavedFile[] = status.split(/\r?\n/).filter((line) => line.length > 3).map((line) => {
+    const code = line.slice(0, 2);
+    const name = line.slice(3).replace(/^.* -> /, "").replace(/^"|"$/g, "");
+    return { path: name, how: code.includes("?") || code.includes("A") ? "added" : code.includes("D") ? "removed" : "changed" };
+  });
+  const details = body?.(files).trim();
   const configured = (await git(cwd, ["config", "user.email"], true)).trim();
   const name = (() => {
     try {
@@ -290,11 +296,16 @@ export async function saveVersion(cwd: string, message: string): Promise<{ id: s
   })();
   const identity = configured ? [] : ["-c", `user.name=${name}`, "-c", `user.email=${name.replace(/\s+/g, ".").toLowerCase()}@localhost`];
   await git(cwd, ["add", "-A", "--", "."]);
-  await git(cwd, [...identity, "commit", "-q", "-m", message.slice(0, 500)]);
+  await git(cwd, [...identity, "commit", "-q", "-m", (typeof message === "function" ? message() : message).slice(0, 500), ...(details ? ["-m", details.slice(0, 8000)] : [])]);
   return { id: (await git(cwd, ["rev-parse", "--short", "HEAD"])).trim() };
 }
 
 export type Version = { id: string; message: string; time: number };
+export type SavedFile = { path: string; how: "added" | "changed" | "removed" };
+/** When the last version was saved, or 0 before the first. */
+export async function lastSaved(cwd: string): Promise<number> {
+  return Number((await git(cwd, ["log", "-1", "--format=%ct"], true)).trim() || 0) * 1000;
+}
 
 /** The project's saved versions, newest first. Empty for a folder with none yet. */
 export async function versions(cwd: string): Promise<Version[]> {
