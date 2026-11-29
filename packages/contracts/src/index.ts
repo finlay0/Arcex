@@ -422,6 +422,10 @@ export type Requests = {
   "project.createPr": { params: { projectId: string }; result: PublishState };
   /** The repository's open pull requests, from the GitHub CLI. */
   "project.pullRequests": { params: { projectId: string }; result: PullRequestEntry[] };
+  /** Whether the project can be put on GitHub from here (G10). */
+  "project.githubSetup": { params: { projectId: string }; result: { gh: boolean; signedIn: boolean; account: string | null; saved: boolean; remote: boolean } };
+  /** Creates a GitHub repository for a project with no remote and pushes it, with the GitHub CLI's own sign-in. */
+  "project.createRepository": { params: { projectId: string; name: string; visibility: "private" | "public" }; result: PublishState };
   /** Switches the project to a pull request's branch, returning its details for a new thread. */
   "project.checkoutPr": { params: { projectId: string; number: number }; result: { number: number; title: string; body: string; branch: string; base: string; author: string; url: string } };
   "memory.personal": { params: Record<string, never>; result: AgentMemory[] };

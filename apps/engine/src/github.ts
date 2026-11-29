@@ -157,3 +157,26 @@ export async function branchInfo(cwd: string): Promise<{ branch: string | null; 
   const ahead = Number((await run("git", cwd, ["rev-list", "--count", `refs/heads/${base}..HEAD`])).out.trim()) || 0;
   return { branch, base, ahead };
 }
+
+/** Whether this project can be put on GitHub from Arcex (G10): the GitHub CLI installed and signed in, and a saved version. */
+export async function githubSetup(cwd: string): Promise<{ gh: boolean; signedIn: boolean; account: string | null; saved: boolean; remote: boolean }> {
+  const remote = (await run("git", cwd, ["remote"])).out.trim().length > 0;
+  const saved = (await run("git", cwd, ["rev-parse", "--verify", "--quiet", "HEAD"])).ok;
+  const status = await run("gh", cwd, ["auth", "status", "--hostname", "github.com"]);
+  const text = `${status.out}\n${status.err}`;
+  const account = /Logged in to github\.com (?:account|as) ([\w-]+)/.exec(text)?.[1] ?? null;
+  return { gh: !status.missing, signedIn: status.ok && !!account, account, saved, remote };
+}
+
+/** Creates a GitHub repository under the signed-in account and pushes the project to it, using the GitHub CLI's own sign-in. */
+export async function createRepository(cwd: string, name: string, visibility: "private" | "public"): Promise<PublishState> {
+  const setup = await githubSetup(cwd);
+  if (!setup.gh) throw new Error("install the GitHub CLI (gh) to put projects on GitHub from Arcex");
+  if (!setup.signedIn) throw new Error("the GitHub CLI isn't signed in. Run gh auth login in a terminal, then try again.");
+  if (setup.remote) throw new Error("this project already has a remote");
+  if (!setup.saved) throw new Error("save a version of this project first, so there is something to put on GitHub");
+  if (!/^[\w.-]{1,100}$/.test(name) || /^\.+$/.test(name)) throw new Error("use letters, numbers, dots, dashes or underscores for the name");
+  const result = await run("gh", cwd, ["repo", "create", name, `--${visibility}`, "--source", ".", "--remote", "origin", "--push"], 180_000);
+  if (!result.ok) throw new Error(result.err.split(/\r?\n/).filter(Boolean).slice(-2).join(" ").replace(/^X /, "").slice(0, 300) || "the GitHub CLI couldn't create the repository");
+  return publishState(cwd);
+}

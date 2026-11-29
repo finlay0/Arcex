@@ -1559,6 +1559,7 @@ function Publish({ project, refresh, fail, startDraft }: { project: Project; ref
       .catch(() => { if (current) setState(null); });
     return () => { current = false; };
   }, [project.id, refresh]);
+  if (state && !state.remote) return <PutOnGitHub project={project} refresh={refresh} done={setState} fail={fail} />;
   if (!state?.remote || !state.branch) return null;
   const act = (kind: "push" | "pr") => {
     setDoing(kind);
@@ -1613,6 +1614,63 @@ function Publish({ project, refresh, fail, startDraft }: { project: Project; ref
             <span className="when">{switching === entry.number ? "Switching…" : entry.author}</span>
           </button>
         ))}
+    </section>
+  );
+}
+
+/**
+ * G10: a project with no remote can be put on GitHub with the GitHub CLI's own sign-in. Shown only when the CLI is
+ * installed, so people who don't use GitHub never see it.
+ */
+function PutOnGitHub({ project, refresh, done, fail }: { project: Project; refresh: string; done(state: PublishState): void; fail(error: unknown): void }) {
+  type Setup = Requests["project.githubSetup"]["result"];
+  const [setup, setSetup] = useState<Setup | null>(null);
+  const [form, setForm] = useState<{ name: string; visibility: "private" | "public" } | null>(null);
+  const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    let current = true;
+    call("project.githubSetup", { projectId: project.id }).then((result) => current && setSetup(result)).catch(() => current && setSetup(null));
+    return () => { current = false; };
+  }, [project.id, refresh]);
+  if (!setup?.gh || setup.remote) return null;
+  const suggested = (project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.name).replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100) || "my-project";
+  const create = () => {
+    if (!form) return;
+    setCreating(true);
+    call("project.createRepository", { projectId: project.id, name: form.name.trim(), visibility: form.visibility })
+      .then((state) => {
+        setForm(null);
+        done(state);
+      })
+      .catch(fail)
+      .finally(() => setCreating(false));
+  };
+  return (
+    <section className="sec publish">
+      <header><b>GitHub</b></header>
+      {!setup.signedIn ? <p className="folderhint">To put this project on GitHub, sign in to the GitHub CLI first (gh auth login).</p>
+        : !setup.saved ? <p className="folderhint">Save a version of this project, then it can go on GitHub.</p>
+        : !form ? (
+          <div className="vrow">
+            <span className="trunc muted">Not on GitHub yet</span>
+            <button className="btn small" onClick={() => setForm({ name: suggested, visibility: "private" })}>Put on GitHub</button>
+          </div>
+        ) : (
+          <div className="ghform">
+            <label className="ghname">
+              <span className="muted">{setup.account ? `github.com/${setup.account}/` : "Name"}</span>
+              <input className="textfield" value={form.name} maxLength={100} aria-label="Repository name" autoFocus onChange={(event) => setForm({ ...form, name: event.target.value })} />
+            </label>
+            <label className="fbattach">
+              <input type="checkbox" checked={form.visibility === "private"} onChange={(event) => setForm({ ...form, visibility: event.target.checked ? "private" : "public" })} />
+              <span>Private <span className="muted">{form.visibility === "private" ? "(only you can see it)" : "(anyone can see it)"}</span></span>
+            </label>
+            <div className="btns">
+              <button className="btn primary small" disabled={creating || !/^[\w.-]{1,100}$/.test(form.name.trim())} onClick={create}>{creating ? "Creating…" : "Create and push"}</button>
+              <button className="btn small" disabled={creating} onClick={() => setForm(null)}>Cancel</button>
+            </div>
+          </div>
+        )}
     </section>
   );
 }

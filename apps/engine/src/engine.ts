@@ -12,7 +12,7 @@ import { listEditors, openIn } from "./editors.ts";
 import { createProcesses } from "./processes.ts";
 import { createTerminals } from "./terminals.ts";
 import { listHooks, listSkills, toggleHook, toggleSkill } from "./skills.ts";
-import { branchInfo, checkoutPullRequest, createPullRequest, listPullRequests, publishState, push } from "./github.ts";
+import { branchInfo, checkoutPullRequest, createPullRequest, createRepository, githubSetup, listPullRequests, publishState, push } from "./github.ts";
 import { claudeNotes, personalMemory, savePersonalMemory } from "./memory.ts";
 import { readCodexLimit } from "./codexLimits.ts";
 import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedules.ts";
@@ -1368,6 +1368,12 @@ export function createEngine(
       return createPullRequest(project.cwd);
     },
     "project.pullRequests": (params) => listPullRequests(projectOf(params.projectId).cwd),
+    "project.githubSetup": (params) => githubSetup(projectOf(params.projectId).cwd),
+    async "project.createRepository"(params) {
+      const project = projectOf(params.projectId);
+      if ([...threads.values()].some((thread) => thread.projectId === project.id && busyState(thread))) throw new Error("wait for the agents in this project to finish first");
+      return createRepository(project.cwd, text(params.name, "name", 100).trim(), params.visibility === "public" ? "public" : "private");
+    },
     async "project.checkoutPr"(params) {
       const project = projectOf(params.projectId);
       if ([...threads.values()].some((thread) => thread.projectId === project.id && busyState(thread))) throw new Error("wait for the agents in this project to finish first");
