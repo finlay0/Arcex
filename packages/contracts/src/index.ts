@@ -460,6 +460,8 @@ export type Requests = {
   "thread.create": { params: { projectId: string; provider: ProviderId; model?: { value: string; name: string } | null; choices?: Record<string, string>; text: string; attachments?: string[]; /** Work in a separate copy of the project. */ separate?: boolean; /** Start as a side thread of this thread. */ parentId?: string }; result: Thread };
   /** Starts a side thread: from the agent's suggestion card (`itemId`), or from the user's own words (`text`). */
   "thread.side": { params: { threadId: string; itemId?: string; text?: string }; result: Thread };
+  /** A new thread with this one's conversation up to `itemId` (the whole of it without one), optionally in a separate copy. */
+  "thread.fork": { params: { threadId: string; itemId?: string; separate?: boolean }; result: Thread };
   "thread.dismissSuggestion": { params: { threadId: string; itemId: string }; result: { ok: true } };
   /** What a thread changed in its separate copy, and one file's diff there. */
   "thread.copyChanges": { params: { threadId: string }; result: Change[] };

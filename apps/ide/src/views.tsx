@@ -425,6 +425,9 @@ function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(t
           <button className="icon" aria-label="Edit and send again" title="Edit and send again" onClick={() => edit(turn)}>
             <Icon name="edit" />
           </button>
+          <button className="icon" aria-label="Fork from here" title="Fork from here: a new thread with the conversation up to this message and its answer" onClick={() => void forkThread(thread.id, turn.id).catch((error: Error) => setRewind({ step: "error", text: `Couldn't fork: ${error.message}` }))}>
+            <Icon name="branch" />
+          </button>
           {!busy(thread) && (
             <button className="icon" aria-label="Rewind to before this message" title="Rewind to here" onClick={() => setRewind({ step: "confirm" })}>
               <Icon name="reload" />
@@ -439,7 +442,7 @@ function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(t
               ? "Go back to before this message? Files the agent changed from here on are put back, this message and everything after it are removed, and your message returns to the box. The agent starts fresh with a recap of the conversation before it."
               : rewind.step === "changedSince"
               ? `${rewind.files.length === 1 ? rewind.files[0] : plural(rewind.files.length, "file")} changed after the agent's last turn. Rewinding overwrites ${rewind.files.length === 1 ? "it" : "them"}, and those changes are lost.`
-              : `Couldn't rewind: ${rewind.text}`}
+              : rewind.text.startsWith("Couldn") ? rewind.text : `Couldn't rewind: ${rewind.text}`}
           </p>
           <div className="btns">
             {rewind.step !== "error" && <button className="btn primary" ref={(button) => button?.scrollIntoView({ block: "center" })} onClick={() => go(rewind.step === "changedSince")}>{rewind.step === "confirm" ? "Rewind" : "Rewind anyway"}</button>}
@@ -1600,6 +1603,14 @@ function WrapUp({ thread, item, last }: { thread: Thread; item: Extract<Item, { 
 
 /** Opens a thread beside the one on screen. App.tsx listens. */
 export const OPEN_BESIDE = "arcex:open-beside";
+/** Opens a thread full screen: `detail` is its id. */
+export const OPEN_THREAD = "arcex:open-thread";
+/** Copies a thread into a new one and opens it. */
+export function forkThread(threadId: string, itemId?: string, separate = false): Promise<void> {
+  return call("thread.fork", { threadId, ...(itemId ? { itemId } : {}), separate }).then((created) => {
+    window.dispatchEvent(new CustomEvent(OPEN_THREAD, { detail: created.id }));
+  });
+}
 const openBeside = (id: string) => window.dispatchEvent(new CustomEvent(OPEN_BESIDE, { detail: id }));
 
 /** Separate work the agent suggested. Starting it opens a side thread; until then nothing runs. */

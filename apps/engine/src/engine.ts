@@ -1791,6 +1791,57 @@ ${question}`;
       emit({ event: "thread", thread: publicThread(row) });
       return publicThread(row);
     },
+    async "thread.fork"(params) {
+      const source = threadOf(params.threadId);
+      const project = projectOf(source.projectId);
+      const all = db.items(source.id);
+      const at = params.itemId === undefined ? all.length - 1 : all.findIndex((entry) => entry.id === params.itemId);
+      if (at < 0) throw new Error(all.length ? "that message is gone" : "this thread has nothing to copy yet");
+      // A fork at a user message keeps the agent's answer to it too, so it ends on a finished turn.
+      let end = at;
+      if (all[at]!.kind === "user") while (end + 1 < all.length && all[end + 1]!.kind !== "user") end++;
+      const whole = end === all.length - 1;
+      if (whole && busyState(source)) throw new Error("wait for this thread to finish, or fork from an earlier message");
+      // Cards waiting on an answer, and side-thread suggestions, belong to the original.
+      const kept = all.slice(0, end + 1).filter((entry) => entry.kind !== "suggest" && !(entry.kind === "note" && entry.text.startsWith("Forked from")) && !((entry.kind === "ask" || entry.kind === "question") && entry.answer === null));
+      const now = Date.now();
+      const thread: ThreadRow = {
+        id: randomUUID(), projectId: project.id, provider: source.provider, model: source.model, choices: { ...source.choices }, queued: [],
+        title: `${source.title.replace(/ \(fork\)$/, "").slice(0, 70)} (fork)`, state: "idle", archived: false, pinned: false, folders: [...source.folders],
+        sessionId: null, worktree: null, carry: null, createdAt: now, updatedAt: now,
+      };
+      if (params.separate === true) thread.worktree = await createCopy(project.cwd, path.join(about.dataDir, "copies", thread.id), thread.id);
+      // The agent keeps its full memory when the fork is of the whole thread in the same folder and it can fork a
+      // session (ACP `session/fork`, no model call). Otherwise its next session starts with a recap.
+      if (whole && !thread.worktree && source.sessionId) {
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(new Error("timed out")), 60_000);
+        try {
+          const session = await startSession({
+            agentId: source.provider, settings, cwd: project.cwd, folders: thread.folders.filter((folder) => existsSync(folder)), resumeId: null, forkOf: source.sessionId,
+            signal: stop.signal, mcpServers: [], onUpdate: () => {}, onPermission: async () => ({ outcome: { outcome: "cancelled" } }), onElicitation: async () => ({ action: "cancel" }), onExit: () => {},
+          });
+          thread.sessionId = session.sessionId;
+          session.close();
+        } catch {
+          thread.sessionId = null;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (!thread.sessionId) {
+        const recap = kept.map((entry) => entry.kind === "user" ? `User: ${entry.text}` : entry.kind === "say" ? `You: ${entry.text}` : "").filter(Boolean).join("\n\n");
+        const place = thread.worktree ? `You work in a separate copy of the project, ${thread.worktree.path}, so your changes stay apart from the project folder.` : "The project files are as they are now, which may include later changes.";
+        thread.carry = recap ? `(Note from Arcex: the user copied an earlier conversation into this new thread, so you are starting fresh. ${place} Here is the conversation so far, most recent last.)\n\n${recap.length > 12000 ? `…${recap.slice(-12000)}` : recap}` : null;
+      }
+      db.insertThread(thread);
+      db.saveThread(thread);
+      for (const entry of kept) db.saveItem(thread.id, entry);
+      db.saveItem(thread.id, { id: randomUUID(), kind: "note", text: `Forked from “${source.title}”${thread.worktree ? " into a separate copy" : ""}.` });
+      threads.set(thread.id, thread);
+      emit({ event: "thread", thread: publicThread(thread) });
+      return publicThread(thread);
+    },
     "thread.dismissSuggestion"(params) {
       const thread = threadOf(params.threadId);
       const card = db.items(thread.id).find((entry) => entry.id === params.itemId);

@@ -11,7 +11,7 @@ import { Welcome } from "./Welcome.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { OPEN_FILE } from "./md.tsx";
 import { Feedback, OPEN_FEEDBACK } from "./Feedback.tsx";
-import { Conversation, NewProject, OPEN_BESIDE, OPEN_PREVIEW, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
+import { Conversation, NewProject, OPEN_BESIDE, OPEN_PREVIEW, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
 
 /** What the main column is showing. */
 type Screen =
@@ -242,6 +242,15 @@ export function App() {
     window.addEventListener(OPEN_BESIDE, beside);
     return () => window.removeEventListener(OPEN_BESIDE, beside);
   }, [thread?.id]);
+  useEffect(() => {
+    const show = (event: Event) => {
+      const t = store.threads.find((entry) => entry.id === (event as CustomEvent<string>).detail);
+      if (t) openThread(t);
+      else setScreen({ kind: "thread", threadId: (event as CustomEvent<string>).detail });
+    };
+    window.addEventListener(OPEN_THREAD, show);
+    return () => window.removeEventListener(OPEN_THREAD, show);
+  }, [store.threads]);
   const view: Screen = store.projects.length === 0 && screen.kind === "thread" ? { kind: "new-project" } : screen;
   const panelOpen = panel ?? settings?.showDetails ?? true;
   const preferred = status?.find((agent) => agent.id === settings?.defaultProvider);
@@ -409,6 +418,8 @@ export function App() {
           { label: "Snooze until tomorrow", run: () => snooze(t.id, tomorrowMorning()) },
         ]),
     ...(t.folders.length < 5 ? [{ label: "Add a folder…", run: () => void addThreadFolder(t, fail) }] : []),
+    { label: "Fork", run: () => void forkThread(t.id).catch(fail) },
+    { label: "Fork into a separate copy", run: () => void forkThread(t.id, undefined, true).catch(fail) },
     { label: "Send feedback about this thread…", run: () => setFeedback({ threadId: t.id }) },
     { label: t.pinned ? "Unpin" : "Pin to top", run: () => void call("thread.update", { threadId: t.id, pinned: !t.pinned }).catch(fail) },
     { label: "Archive", run: () => void call("thread.update", { threadId: t.id, archived: true }).catch(fail) },
@@ -442,7 +453,8 @@ export function App() {
       ] : []),
       { id: "toolbox", group: "Actions", label: "Open the toolbox", icon: "box", run: () => setScreen({ kind: "toolbox" }) },
       { id: "schedules", group: "Actions", label: "Schedules", icon: "bell", run: () => setScreen({ kind: "schedules" }) },
-      { id: "feedback", group: "Actions", label: thread ? "Send feedback about this thread" : "Send feedback", icon: "chat", run: () => setFeedback({ threadId: thread?.id ?? null }) },
+      ...(thread ? [{ id: "fork", group: "Actions", label: "Fork this thread", icon: "branch", run: () => void forkThread(thread.id).catch(fail) }] : []),
+    { id: "feedback", group: "Actions", label: thread ? "Send feedback about this thread" : "Send feedback", icon: "chat", run: () => setFeedback({ threadId: thread?.id ?? null }) },
       ...(["dark", "light", "system"] as const).filter((value) => value !== settings?.theme).map((value) => ({
         id: `theme:${value}`, group: "Actions", label: value === "system" ? "Match the system theme" : `Switch to ${value} theme`, icon: value === "light" ? "sun" : "moon",
         run: () => void call("settings.set", { theme: value }).catch(fail),
