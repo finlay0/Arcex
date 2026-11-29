@@ -134,7 +134,8 @@ function engineCommand(extra = []) {
   return {
     command: process.execPath,
     args: [path.join(engineDir, "dist", "main.js"), ...extra],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", ARCEX_APP_EXE: process.execPath, ARCEX_VERSION: app.getVersion() },
+    // D10: Node keeps the engine's compiled code between starts, so later starts skip compiling it again.
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", ARCEX_APP_EXE: process.execPath, ARCEX_VERSION: app.getVersion(), NODE_COMPILE_CACHE: path.join(app.getPath("userData"), "compile-cache") },
   };
 }
 

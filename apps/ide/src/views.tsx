@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { Agent, Attachment, Change, FileEntry, Item, Project, ProviderStatus, PublishState, PullRequestEntry, Requests, Thread } from "@arcex/contracts";
 import { AgentChoices, ModelPicker, useAgentCommands, type Choice } from "./ModelPicker.tsx";
 import { Art } from "./Art.tsx";
@@ -720,6 +720,32 @@ export function Conversation(props: {
   const flow = useRef<HTMLDivElement>(null);
   // Ctrl+F finds text in this thread.
   const [finding, setFinding] = useState(false);
+  // D10: a long thread draws its latest turns first and earlier ones as the user scrolls up (all of them while
+  // finding), so opening a 1,000-message thread stays quick.
+  const [shownTurns, setShownTurns] = useState(TURN_WINDOW);
+  useEffect(() => setShownTurns(TURN_WINDOW), [thread?.id]);
+  const visible = finding || list.length <= shownTurns ? list : list.slice(-shownTurns);
+  const hiddenTurns = list.length - visible.length;
+  const keepPlace = useRef<{ height: number; top: number } | null>(null);
+  const showEarlier = () => {
+    const el = scroller.current;
+    if (el) keepPlace.current = { height: el.scrollHeight, top: el.scrollTop };
+    setShownTurns((count) => count + TURN_WINDOW);
+  };
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const place = keepPlace.current;
+    keepPlace.current = null;
+    if (el && place) el.scrollTop = place.top + (el.scrollHeight - place.height);
+  }, [shownTurns]);
+  const earlier = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const button = earlier.current;
+    if (!button || !scroller.current) return;
+    const watch = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && showEarlier(), { root: scroller.current, rootMargin: "600px 0px 0px 0px" });
+    watch.observe(button);
+    return () => watch.disconnect();
+  }, [hiddenTurns > 0, shownTurns, thread?.id]);
   useEffect(() => {
     if (!thread) return;
     const onKey = (event: KeyboardEvent) => {
@@ -965,9 +991,13 @@ export function Conversation(props: {
         }}
       >
         <div className="flow" ref={flow}>
-          {list.map((turn, index) => (
-            <TurnView key={turn.id} thread={thread} turn={turn} live={working && index === list.length - 1} last={index === list.length - 1} preview={!!project?.previewUrl} actions={actions} edit={editTurn} />
-          ))}
+          {hiddenTurns > 0 && (
+            <button ref={earlier} className="link earlier" onClick={showEarlier}>Show earlier messages ({hiddenTurns} more {hiddenTurns === 1 ? "turn" : "turns"})</button>
+          )}
+          {visible.map((turn, at) => {
+            const index = at + hiddenTurns;
+            return <TurnView key={turn.id} thread={thread} turn={turn} live={working && index === list.length - 1} last={index === list.length - 1} preview={!!project?.previewUrl} actions={actions} edit={editTurn} />;
+          })}
           {thread.state === "interrupted" && <p className="oops">This turn was interrupted. Check the project for partial changes before you retry.</p>}
           {thread.state === "stopped" && <p className="muted">Turn stopped. Any changes already made may still be in the project.</p>}
           {["failed", "interrupted", "stopped"].includes(thread.state) && lastTurn && (lastTurn.user || lastTurn.files.length > 0) && (
@@ -1486,6 +1516,9 @@ function ContextMeter({ thread, compact }: { thread: Thread; compact(): void }) 
     </span>
   );
 }
+
+/** How many turns a thread draws at first, and adds each time the user scrolls to the top (D10). */
+const TURN_WINDOW = 60;
 
 /** Sent when the project's files change outside a turn, so the side panel looks again. */
 const FILES_CHANGED = "arcex:files-changed";
