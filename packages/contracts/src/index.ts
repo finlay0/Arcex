@@ -186,6 +186,16 @@ export type Item =
   /** Closes every turn: how it ended and how long it took. */
   | { id: string; kind: "end"; outcome: "done" | "stopped" | "failed" | "interrupted"; seconds: number };
 
+export type Diagnostics = {
+  version: string;
+  system: string;
+  runtime: string;
+  uptime: number;
+  engineMemory: number;
+  agents: { threadId: string; title: string; provider: string; pid: number; memory: number; cpu: number; processes: number; state: ThreadState }[];
+  log: string[];
+};
+
 export type StorageKind = "attachments" | "copies" | "snapshots" | "speech" | "agents" | "logs" | "database";
 export type StorageEntry = { kind: StorageKind; bytes: number; files: number; freeable: number };
 
@@ -349,6 +359,8 @@ export type Requests = {
   "state.get": { params: Record<string, never>; result: { agents: Agent[]; projects: Project[]; threads: Thread[]; settings: Settings; about: About; drafts: Record<string, string> } };
   "draft.set": { params: DraftTarget & { text: string }; result: { ok: true } };
   "settings.set": { params: Partial<Settings>; result: Settings };
+  /** Versions, each running agent's memory and processor use, and the end of Arcex's log (X10). */
+  "diagnostics.get": { params: Record<string, never>; result: Diagnostics };
   /** What Arcex keeps on this computer, by kind (X9). */
   "storage.get": { params: Record<string, never>; result: StorageEntry[] };
   /** Removes what nothing needs from one kind. */

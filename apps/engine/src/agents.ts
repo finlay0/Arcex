@@ -153,6 +153,8 @@ function choicesOf(response: { configOptions?: acp.SessionConfigOption[] | null 
 
 export type AgentSession = {
   sessionId: string;
+  /** The agent's process, for diagnostics. */
+  pid: number | undefined;
   /** False when a saved conversation could not be reopened and a fresh one was started instead. */
   resumed: boolean;
   models: Omit<Models, "commands"> | null;
@@ -354,6 +356,7 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
     const id = sessionId;
     return {
       sessionId: id,
+      pid: child.pid,
       resumed,
       promptCapabilities: init.agentCapabilities?.promptCapabilities ?? undefined,
       models,

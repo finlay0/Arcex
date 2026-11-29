@@ -1,12 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread } from "@arcex/contracts";
+import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
 import { Account } from "./Account.tsx";
-import { OPEN_FEEDBACK } from "./Feedback.tsx";
+import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
 import { forgetModels } from "./ModelPicker.tsx";
 
-export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "shortcuts" | "about";
+export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "diagnostics" | "shortcuts" | "about";
 const SECTIONS: [Section, string][] = [
   ["profile", "Profile"],
   ["general", "General"],
@@ -20,6 +20,7 @@ const SECTIONS: [Section, string][] = [
   ["projects", "Projects"],
   ["archived", "Archived threads"],
   ["storage", "Storage"],
+  ["diagnostics", "Diagnostics"],
   ["shortcuts", "Shortcuts"],
   ["about", "About"],
 ];
@@ -386,6 +387,7 @@ export function SettingsView(props: {
           )}
 
           {props.section === "storage" && <Storage fail={fail} />}
+          {props.section === "diagnostics" && <DiagnosticsView fail={fail} />}
 
           {props.section === "about" && (
             <>
@@ -418,6 +420,46 @@ const STORAGE: Record<StorageKind, { title: string; hint: string; clear?: string
 };
 
 const bytes = (size: number) => (size < 1024 ? `${size} B` : size < 1024 ** 2 ? `${Math.round(size / 1024)} KB` : size < 1024 ** 3 ? `${Math.round((size / 1024 ** 2) * 10) / 10} MB` : `${Math.round((size / 1024 ** 3) * 10) / 10} GB`);
+
+/** Versions, what each running agent uses, and Arcex's own log (X10). */
+function DiagnosticsView({ fail }: { fail(error: unknown): void }) {
+  const [info, setInfo] = useState<Diagnostics | null>(null);
+  const [copied, setCopied] = useState(false);
+  const load = () => call("diagnostics.get", {}).then(setInfo).catch(fail);
+  useEffect(() => void load(), []);
+  return (
+    <>
+      <h2>Diagnostics</h2>
+      <p className="sdesc">What Arcex and its agents are using right now, and Arcex's own record of errors. Nothing here leaves your computer unless you copy it.</p>
+      {!info ? <p className="muted">Measuring…</p> : (
+        <>
+          <div className="card">
+            <Row title="Arcex" hint={`${info.system} · ${info.runtime}`}><span className="mono">{info.version}</span></Row>
+            <Row title="Engine" hint={`Running for ${info.uptime < 3600 ? `${Math.max(1, Math.round(info.uptime / 60))} min` : `${Math.round(info.uptime / 360) / 10} h`}.`}><span className="mono">{bytes(info.engineMemory)}</span></Row>
+            {info.agents.length === 0 && <Row title="Agents" hint="No agent is running. Each thread starts its agent when it works and keeps it while open."><span /></Row>}
+            {info.agents.map((agent) => (
+              <Row key={agent.threadId} title={`${nameOf(agent.provider)} · ${agent.title}`} hint={`${agent.processes} ${agent.processes === 1 ? "process" : "processes"} · ${agent.state.replace("_", " ")}`}>
+                <span className="mono">{bytes(agent.memory)} · {agent.cpu}%</span>
+              </Row>
+            ))}
+            <Row title="Report" hint="Copies versions, running agents and the end of the log, to paste into feedback.">
+              <span className="control">
+                <button className="btn" onClick={() => void load()}>Measure again</button>
+                <button className="btn" onClick={() => {
+                  void navigator.clipboard.writeText(diagnosticsReport(info));
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}>{copied ? "Copied" : "Copy a report"}</button>
+              </span>
+            </Row>
+          </div>
+          <h2 className="sub2">Log</h2>
+          <pre className="diaglog">{info.log.length ? info.log.join("\n") : "Nothing logged yet."}</pre>
+        </>
+      )}
+    </>
+  );
+}
 
 /** What Arcex keeps on this computer, and clearing what nothing needs (X9). */
 function Storage({ fail }: { fail(error: unknown): void }) {

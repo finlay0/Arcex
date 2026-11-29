@@ -9,6 +9,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { openDb } from "./db.ts";
 import { createEngine } from "./engine.ts";
 import { previewFile } from "./previews.ts";
+import { log } from "./diagnostics.ts";
 import { TOOLBOX } from "./toolbox.ts";
 import { createAccountClient } from "./account.ts";
 
@@ -288,8 +289,14 @@ function shutdown() {
   setTimeout(() => process.exit(0), 3000).unref();
 }
 // One agent or request going wrong must never take the whole workspace down. Log it and keep serving.
-process.on("uncaughtException", (error) => console.error("[engine] unexpected error:", error));
-process.on("unhandledRejection", (error) => console.error("[engine] unhandled rejection:", error));
+process.on("uncaughtException", (error) => {
+  console.error("[engine] unexpected error:", error);
+  log(`[engine] unexpected error: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+});
+process.on("unhandledRejection", (error) => {
+  console.error("[engine] unhandled rejection:", error);
+  log(`[engine] unhandled rejection: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+});
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 process.on("disconnect", shutdown);

@@ -884,3 +884,4 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 .nbout { color: var(--ink-2); }
 .nbout.error { color: var(--ink); }
 .nbimage { max-width: 100%; margin-top: 6px; border-radius: 6px; }
+.diaglog { max-height: 360px; overflow: auto; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--chrome); font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); }

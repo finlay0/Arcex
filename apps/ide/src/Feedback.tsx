@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import type { Item, Thread } from "@arcex/contracts";
+import type { Diagnostics, Item, Thread } from "@arcex/contracts";
 import { nameOf } from "./shared.tsx";
-import { useStore } from "./store.ts";
+import { call, useStore } from "./store.ts";
 
 /**
  * Reports go to Arcex's public repository as a GitHub issue the user reviews and submits there (Finlay's choice,
@@ -12,6 +12,20 @@ export const FEEDBACK_REPO = "finlay0/Arcex";
 export const OPEN_FEEDBACK = "arcex:feedback";
 // GitHub refuses very long addresses; the body is trimmed to stay well under its limit.
 const MAX_BODY = 6000;
+
+const size = (bytes: number) => (bytes < 1024 ** 2 ? `${Math.round(bytes / 1024)} KB` : `${Math.round((bytes / 1024 ** 2) * 10) / 10} MB`);
+
+/** A plain-text report for feedback: versions, running agents and the end of the log. */
+export function diagnosticsReport(info: Diagnostics, lines = 40): string {
+  return [
+    `Arcex ${info.version} · ${info.system} · ${info.runtime}`,
+    `Engine up ${Math.round(info.uptime / 60)} min, using ${size(info.engineMemory)}`,
+    info.agents.length ? `Agents running:\n${info.agents.map((a) => `- ${nameOf(a.provider)} (${a.state}): ${size(a.memory)}, ${a.cpu}% processor, ${a.processes} processes`).join("\n")}` : "No agents running",
+    "",
+    "Log:",
+    ...info.log.slice(-lines),
+  ].join("\n");
+}
 
 function platform(): string {
   const agent = navigator.userAgent;
@@ -37,6 +51,7 @@ export function Feedback({ threadId, close }: { threadId: string | null; close()
   const thread: Thread | null = threadId ? store.threads.find((t) => t.id === threadId) ?? null : null;
   const [what, setWhat] = useState("");
   const [attach, setAttach] = useState(Boolean(thread));
+  const [diagnostics, setDiagnostics] = useState<Diagnostics | null | "loading">(null);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && close();
     window.addEventListener("keydown", onKey);
@@ -48,6 +63,7 @@ export function Feedback({ threadId, close }: { threadId: string | null; close()
     what.trim() || "(Describe what you expected and what happened instead.)",
     "",
     `**Arcex** ${store.about?.version ?? "unknown version"} · ${platform()}${thread ? ` · ${nameOf(thread.provider)}${thread.model ? ` ${thread.model.name}` : ""}` : ""}`,
+    ...(diagnostics && diagnostics !== "loading" ? ["", "<details><summary>Diagnostics</summary>", "", "```text", diagnosticsReport(diagnostics, 15).replaceAll("```", "'''"), "```", "</details>"] : []),
     ...(attach && conversation ? ["", "<details><summary>The thread</summary>", "", "```text", conversation.replaceAll("```", "'''"), "```", "</details>"] : []),
   ].join("\n").slice(0, MAX_BODY);
   const title = what.trim().split(/\r?\n/)[0]!.slice(0, 80) || "Feedback";
@@ -78,6 +94,14 @@ export function Feedback({ threadId, close }: { threadId: string | null; close()
             <span>Include this thread's messages <span className="muted">({thread.title})</span></span>
           </label>
         )}
+        <label className="fbattach">
+          <input type="checkbox" checked={diagnostics !== null} onChange={(event) => {
+            if (!event.target.checked) return setDiagnostics(null);
+            setDiagnostics("loading");
+            call("diagnostics.get", {}).then(setDiagnostics).catch(() => setDiagnostics(null));
+          }} />
+          <span>Include a diagnostics report <span className="muted">{diagnostics === "loading" ? "(measuring…)" : "(versions, running agents, recent errors)"}</span></span>
+        </label>
         <details className="fbpreview">
           <summary>What will be in the issue</summary>
           <pre>{body}</pre>

@@ -5,6 +5,7 @@ import { mentionLinks, searchFiles } from "./mentions.ts";
 import { searchContents } from "./contentSearch.ts";
 import { MAX_PREVIEW, previewKind, previewLink, zipEntries } from "./previews.ts";
 import { clearStorage, pruneOnStart, storageReport, type InUse } from "./storage.ts";
+import { log, logTail, startLog, usageOf } from "./diagnostics.ts";
 import { contentOf, questionsOf, summaryOf } from "./questions.ts";
 import { createDirectory } from "./directory.ts";
 import { listEditors, openIn } from "./editors.ts";
@@ -259,6 +260,7 @@ export function createEngine(
   const directory = createDirectory(about.dataDir);
   const projects = new Map<string, Project>(db.projects().map((p) => [p.id, p]));
   const threads = new Map<string, ThreadRow>(db.threads().map((t) => [t.id, t]));
+  startLog(about.dataDir, about.version);
   // X9: what files are still needed, for clearing storage and the clean-up at start.
   const inUse = (): InUse => ({ threads: new Set(threads.keys()), attachments: db.attachmentsInUse() });
   try {
@@ -425,6 +427,7 @@ export function createEngine(
   /** Saves and broadcasts a timeline item. Streaming text is broadcast on every chunk but saved once it ends. */
   function put(thread: ThreadRow, item: Item, save = true) {
     if (save) db.saveItem(thread.id, item);
+    if (item.kind === "error" && save) log(`[${thread.provider}] thread ${thread.id.slice(0, 8)}: ${item.text}`);
     emit({ event: "item", threadId: thread.id, item });
   }
 
@@ -1090,6 +1093,22 @@ export function createEngine(
       return { ok: true };
     },
 
+    async "diagnostics.get"() {
+      const running = [...lives].flatMap(([threadId, live]) => {
+        const thread = threads.get(threadId);
+        return live.session?.pid && thread ? [{ thread, pid: live.session.pid }] : [];
+      });
+      const usage = await usageOf(running.map((entry) => entry.pid));
+      return {
+        version: about.version,
+        system: `${os.type()} ${os.release()} (${process.arch})`,
+        runtime: process.versions.electron ? `Electron ${process.versions.electron}, Node ${process.versions.node}` : `Node ${process.versions.node}`,
+        uptime: Math.round(process.uptime()),
+        engineMemory: process.memoryUsage().rss,
+        agents: running.map(({ thread, pid }) => ({ threadId: thread.id, title: thread.title, provider: thread.provider, pid, state: thread.state, memory: usage.get(pid)?.memory ?? 0, cpu: usage.get(pid)?.cpu ?? 0, processes: usage.get(pid)?.processes ?? 0 })),
+        log: logTail(200),
+      };
+    },
     "storage.get": () => storageReport(about.dataDir, inUse()),
     async "storage.clear"(params) {
       const kinds = ["attachments", "copies", "snapshots", "speech", "logs"] as const;
