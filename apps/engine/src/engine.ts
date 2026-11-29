@@ -18,7 +18,7 @@ import { readCodexLimit } from "./codexLimits.ts";
 import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedules.ts";
 import { openCodeSeesImages } from "./modelInputs.ts";
 import { cleanConnector, connectorServers, MAX_CONNECTORS, testConnector } from "./connectors.ts";
-import { bringIn, copyChanges, copyDiff, createCopy, removeCopy } from "./worktrees.ts";
+import { bringIn, copyChanges, copyDiff, createCopy, removeCopy, setUpCopy } from "./worktrees.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -778,6 +778,33 @@ export function createEngine(
     return session;
   }
 
+  /**
+   * G12: a new separate copy gets the project's local settings files and its packages before the agent starts, shown
+   * as one step. A failed install doesn't stop the turn: the agent sees the copy as it is and can install itself.
+   */
+  async function prepareCopy(thread: ThreadRow, project: Project, signal: AbortSignal) {
+    const copy = thread.worktree!;
+    const step: Item = { id: randomUUID(), kind: "step", label: "Setting up the separate copy", detail: "", status: "running", files: [], tool: "execute" };
+    put(thread, step, false);
+    const result = await setUpCopy(project.cwd, copy, signal);
+    signal.throwIfAborted();
+    const did = [result.copied.length ? `copied ${result.copied.join(", ")}` : "", result.command ? (result.ok ? "installed its packages" : "couldn't install its packages") : ""].filter(Boolean);
+    if (did.length) {
+      put(thread, {
+        ...step,
+        label: `Set up the separate copy: ${did.join(" and ")}`,
+        detail: result.command ?? "",
+        status: result.ok ? "done" : "failed",
+        ...(result.output ? { output: result.output } : {}),
+      });
+    } else {
+      // Nothing was needed: the step was never saved, so the saved timeline drops it.
+      emit({ event: "items", threadId: thread.id, items: db.items(thread.id) });
+    }
+    thread.worktree = { ...copy, ready: true };
+    db.saveThread(thread);
+  }
+
   async function run(thread: ThreadRow, prompt: string, attached: Attachment[] = []) {
     const project = projectOf(thread.projectId);
     const live = liveOf(thread.id);
@@ -792,6 +819,7 @@ export function createEngine(
     const snapshotFile = path.join(snapshotsDir, `${thread.id}.index`);
     let before: string | null = null;
     try {
+      if (thread.worktree && !thread.worktree.ready) await prepareCopy(thread, project, turn.signal);
       before = await git.snapshot(where(thread, project), snapshotFile);
       const session = await ensureSession(thread, project, live, turn.signal);
       if (thread.model && thread.model.value !== session.models?.current) {

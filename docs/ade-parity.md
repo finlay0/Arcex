@@ -147,7 +147,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | G9 | Written save messages | Commit messages and pull request descriptions written from the actual changes (T3 `textGeneration`, `GitActionsControl`) | P1 | done | A saved version's first line is the thread's name when one thread did the work since the last save, otherwise a short file summary ("Update readme.md, a.txt, b.txt"). The body has each thread's latest wrap-up recap (already written by its agent, so no new model call) and the added, changed and removed files. Pull requests use every version's message on the branch (`gh pr create --fill-verbose`, falling back to `--fill-first` on older GitHub CLIs). Verified November 29 on a scratch Git project with Claude Haiku |
 | G10 | Put a project on GitHub | Create a GitHub repository for a project that has none and push it (Claude and Codex both offer it) | P1 | partial | A project with no remote shows a GitHub section in the details panel when the GitHub CLI is installed: "Not on GitHub yet · Put on GitHub" opens a name (the folder's, under the signed-in account) and a Private switch (on by default), then "Create and push" runs `gh repo create <name> --private --source . --remote origin --push` with the CLI's own sign-in. Without a sign-in or a saved version it says what to do first; bad names are refused. Verified November 29 up to the form (account read as finlay0, the refusals). Creating a real repository hasn't been run yet, since that needs Finlay's go-ahead to make one on his account |
 | G11 | Pull requests and issues pages | Read and review PRs (files, comments, checks), list issues and start a thread from one (T3 `pullRequest/`, `issue/`) | P2 | open | G8 only starts a thread from a PR |
-| G12 | Setup for a separate copy | Run the project's setup (install, copy `.env`) when a separate copy is made (T3 `WorktreeSetupCard`, Codex local environments) | P2 | open | A new G4 copy has no `node_modules` today, so the agent installs them itself |
+| G12 | Setup for a separate copy | Run the project's setup (install, copy `.env`) when a separate copy is made (T3 `WorktreeSetupCard`, Codex local environments) | P2 | done | Before a new copy's first turn, the project's .env files come along and, when the project has its packages installed and Git ignores them, the copy installs them from the lock file (pnpm, npm, yarn or bun), shown as one step. A failed install doesn't stop the turn. No custom setup script yet |
 
 ### Panes and layout
 
@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · G12 A new separate copy gets the project's .env files and its packages.
 - 2026-11-29 · D13 Screen readers hear when a thread finishes or needs you.
 - 2026-11-29 · X8 Ctrl K finds single settings.
 - 2026-11-29 · X7 Interface size, conversation text size and the code font.

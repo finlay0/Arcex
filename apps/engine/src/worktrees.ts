@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Change } from "@arcex/contracts";
@@ -9,13 +10,15 @@ import type { Change } from "@arcex/contracts";
  * starts from the project's last saved version on its own branch, kept in Arcex's data folder. Its work comes back to
  * the project folder as unsaved changes; the user never sees the branch.
  */
-export type Copy = { path: string; branch: string; base: string };
+/** `ready` is set once the copy has been set up (G12). */
+export type Copy = { path: string; branch: string; base: string; ready?: boolean };
 
 const MAX_PATCH = 20_000_000;
 
-function git(cwd: string, args: string[], input?: string): Promise<{ ok: boolean; out: string; err: string }> {
+function git(cwd: string, args: string[], input?: string, literal = true): Promise<{ ok: boolean; out: string; err: string }> {
   return new Promise((resolve) => {
-    const child = spawn("git", ["--literal-pathspecs", ...args], { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    // check-ignore takes no pathspec magic, so it runs without --literal-pathspecs.
+    const child = spawn("git", literal ? ["--literal-pathspecs", ...args] : args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
     let size = 0;
@@ -39,6 +42,60 @@ export async function createCopy(cwd: string, dir: string, id: string): Promise<
   const added = await git(cwd, ["worktree", "add", "--quiet", "-b", branch, dir, base]);
   if (!added.ok) throw new Error(added.err.split(/\r?\n/).pop()?.slice(0, 300) || "Git couldn't make a separate copy");
   return { path: dir, branch, base };
+}
+
+/** Local files a project needs but Git doesn't keep, copied into a new copy: `.env`, `.env.local` and the like. */
+const LOCAL_FILE = /^(\.env(\..+)?|\.dev\.vars)$/;
+
+/** How to put a project's packages in place, from its lock file. Fixed commands only. */
+const INSTALLERS: [string, string][] = [
+  ["pnpm-lock.yaml", "pnpm install --frozen-lockfile --prefer-offline"],
+  ["bun.lockb", "bun install --frozen-lockfile"],
+  ["bun.lock", "bun install --frozen-lockfile"],
+  ["yarn.lock", "yarn install --frozen-lockfile"],
+  ["package-lock.json", "npm ci --prefer-offline --no-audit --no-fund"],
+];
+
+export type SetupResult = { copied: string[]; command: string | null; ok: boolean; output: string };
+
+/**
+ * Sets up a new copy (G12) the way the project folder is set up: its local settings files come along, and when the
+ * project has its packages installed (and Git ignores them), the copy installs them too, from the lock file.
+ */
+export async function setUpCopy(projectDir: string, copy: Copy, signal: AbortSignal): Promise<SetupResult> {
+  const copied: string[] = [];
+  for (const entry of await readdir(projectDir, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isFile() || !LOCAL_FILE.test(entry.name) || existsSync(path.join(copy.path, entry.name))) continue;
+    try {
+      await copyFile(path.join(projectDir, entry.name), path.join(copy.path, entry.name));
+      copied.push(entry.name);
+    } catch {
+      // Left out; the agent can still make its own.
+    }
+  }
+  const installer = INSTALLERS.find(([lock]) => existsSync(path.join(copy.path, lock)));
+  const wanted = installer && existsSync(path.join(projectDir, "node_modules")) && !existsSync(path.join(copy.path, "node_modules"));
+  if (!installer || !wanted || !(await git(copy.path, ["check-ignore", "-q", "node_modules"], undefined, false)).ok) return { copied, command: null, ok: true, output: "" };
+  const command = installer[1];
+  return new Promise((resolve) => {
+    // A fixed command, so a shell is safe here; it finds pnpm.cmd and npm.cmd on Windows.
+    const child = spawn(command, { cwd: copy.path, shell: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1" } });
+    let output = "";
+    const keep = (chunk: Buffer) => (output = (output + chunk.toString()).slice(-4000));
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    const stop = () => child.kill();
+    const timer = setTimeout(stop, 10 * 60_000);
+    signal.addEventListener("abort", stop, { once: true });
+    const done = (ok: boolean, extra = "") => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      resolve({ copied, command, ok, output: (output + extra).trim() });
+    };
+    child.on("error", (error) => done(false, `
+${error.message}`));
+    child.on("close", (code) => done(code === 0));
+  });
 }
 
 /** Stages everything in the copy, so new files count too. The copy's index is Arcex's own. */
