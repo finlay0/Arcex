@@ -250,12 +250,13 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 | D10 | Performance budget | Start in under 2 s, stay smooth in a 1,000-message thread, keep idle memory low. Long threads draw only what's on screen (T3 `timelineViewport`), and startup reuses compiled code (T3 `compileCache`) | P1 | done | Measured November 29 on a 2,000-item thread (500 turns) in the pane: before, opening it took about 1,000 ms and drew 30,567 elements, and a full relayout cost 465 ms. A thread now draws its latest 60 turns and adds 60 more as you scroll to the top (keeping your place), or all of them while Ctrl+F find is open: opening takes 198 ms with 4,168 elements and a relayout 28 ms. The engine is ready about 0.7 s after launch from source, and the page loads in 124 ms with a 47 MB heap. Installed builds now keep Node's compile cache (`NODE_COMPILE_CACHE`) so later starts skip compiling the engine. Not measured: a full cold start of the installed app |
 | D11 | Other languages | Interface text in other languages (T3 `desktop/src/i18n`) | P2 | later | After the copy settles |
 | D12 | Remote machines | Run a project on another computer over SSH or in WSL (T3 `ssh`, `wsl`; Claude SSH environments; Cursor remote) | P2 | open | The engine and client are already split by the WebSocket contract |
-| D13 | Screen reader announcements | Announce when a thread finishes or needs you (T3 `BackgroundThreadAnnouncer`, Codex `screen_reader`) | P2 | open | Extends X3 |
+| D13 | Screen reader announcements | Announce when a thread finishes or needs you (T3 `BackgroundThreadAnnouncer`, Codex `screen_reader`) | P2 | done | A polite live region reads out when any thread finishes, fails or needs you, whether or not the window has focus or notifications are on |
 
 ## Work log
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · D13 Screen readers hear when a thread finishes or needs you.
 - 2026-11-29 · X8 Ctrl K finds single settings.
 - 2026-11-29 · X7 Interface size, conversation text size and the code font.
 - 2026-11-29 · S11 Sidebar filters.

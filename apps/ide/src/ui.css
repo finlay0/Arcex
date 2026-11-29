@@ -902,3 +902,4 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 /* A setting found from Ctrl K is marked for a moment (X8). */
 .settings .found { animation: found 1.6s ease-out; border-radius: 10px; }
 @keyframes found { 0%, 40% { background: var(--hover); } 100% { background: transparent; } }
+.sronly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

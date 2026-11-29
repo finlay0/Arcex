@@ -464,19 +464,29 @@ export function App() {
   useEffect(() => {
     window.arcex?.setWorking?.(workingCount, settings?.keepAwake !== false);
   }, [workingCount, settings?.keepAwake]);
-  // Tell the user when a thread finishes or needs them while they are looking elsewhere.
+  // Tell the user when a thread finishes or needs them while they are looking elsewhere, and tell screen readers
+  // always (D13), in a polite live region that speaks without moving focus.
   const lastStates = useRef(new Map<string, Thread["state"]>());
+  const [announcement, setAnnouncement] = useState("");
   useEffect(() => {
+    const spoken: string[] = [];
     for (const t of store.threads) {
       const before = lastStates.current.get(t.id);
       lastStates.current.set(t.id, t.state);
-      if (!before || before === t.state || !settings?.notify || document.hasFocus()) continue;
+      if (!before || before === t.state) continue;
       const wasBusy = before === "working" || before === "starting" || before === "needs_you" || before === "stopping";
       // A failure says why when the reason has arrived, so "Failed" never reads like "Finished".
       const reason = [...(store.items[t.id] ?? [])].reverse().find((item) => item.kind === "error");
       const failed = t.state === "failed" || t.state === "interrupted" ? `${stateLabel(t)}${reason?.kind === "error" ? `: ${reason.text.slice(0, 160)}` : ""}` : null;
       const body = t.state === "needs_you" ? "Needs your OK to continue" : t.state === "idle" && wasBusy ? "Finished" : failed;
-      if (body && "Notification" in window && Notification.permission === "granted") new Notification(t.title, { body });
+      if (!body) continue;
+      spoken.push(`${t.title}: ${body}.`);
+      if (settings?.notify && !document.hasFocus() && "Notification" in window && Notification.permission === "granted") new Notification(t.title, { body });
+    }
+    if (spoken.length) {
+      // Emptied first, so the same words twice in a row are still read out.
+      setAnnouncement("");
+      setTimeout(() => setAnnouncement(spoken.join(" ")), 100);
     }
   }, [store.threads, settings?.notify]);
 
@@ -658,6 +668,7 @@ export function App() {
   return (
     <div className={window.arcex ? "app desktop" : "app"}>
       <div style={{ position: "absolute", width: 0, height: 0 }} dangerouslySetInnerHTML={{ __html: sprite }} />
+      <div className="sronly" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
 
       <aside className={sidebar ? "sidebar" : "sidebar shut"}>
         <div className="brand">
