@@ -166,6 +166,14 @@ export function openDb(dataDir: string) {
     dropItemsFrom(threadId: string, itemId: string) {
       db.prepare("DELETE FROM items WHERE thread_id = ? AND seq >= (SELECT seq FROM items WHERE thread_id = ? AND id = ?)").run(threadId, threadId, itemId);
     },
+    /** Attachment ids that messages and queued messages still point at, for clean-up (X9). */
+    attachmentsInUse(): Set<string> {
+      const ids = new Set<string>();
+      const take = (text: unknown) => { for (const match of String(text ?? "").matchAll(/"id":"([0-9a-f-]{36})","name"/g)) ids.add(match[1]!); };
+      for (const row of db.prepare("SELECT json FROM items WHERE json LIKE '%\"attachments\":[{%'").all()) take(row.json);
+      for (const row of db.prepare("SELECT queued FROM threads WHERE queued IS NOT NULL").all()) take(row.queued);
+      return ids;
+    },
     saveItem(threadId: string, item: Item) {
       const { seq } = nextSeq.get(threadId) as { seq: number };
       upsertItem.run(threadId, item.id, seq, JSON.stringify(item));

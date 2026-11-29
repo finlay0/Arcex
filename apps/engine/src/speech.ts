@@ -144,6 +144,16 @@ export function createSpeech(dataDir: string, emit: (state: SpeechState) => void
       if (typeof params.recordingId === "string") drop(params.recordingId);
       return { ok: true as const };
     },
+    /** Removes the downloaded model (X9). Dictation downloads it again when next used. */
+    async forget() {
+      if (recordings.size || download) throw new Error("wait for dictation to finish first");
+      clearTimeout(unloadTimer);
+      const current = model;
+      model = null;
+      await current?.then((m) => m.dispose()).catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+      set({ state: "missing", progress: 0, error: undefined });
+    },
     close() {
       clearTimeout(unloadTimer);
       for (const id of [...recordings.keys()]) drop(id);

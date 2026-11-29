@@ -4,6 +4,7 @@ import { createAttachments } from "./attachments.ts";
 import { mentionLinks, searchFiles } from "./mentions.ts";
 import { searchContents } from "./contentSearch.ts";
 import { MAX_PREVIEW, previewKind, previewLink, zipEntries } from "./previews.ts";
+import { clearStorage, pruneOnStart, storageReport, type InUse } from "./storage.ts";
 import { contentOf, questionsOf, summaryOf } from "./questions.ts";
 import { createDirectory } from "./directory.ts";
 import { listEditors, openIn } from "./editors.ts";
@@ -258,6 +259,13 @@ export function createEngine(
   const directory = createDirectory(about.dataDir);
   const projects = new Map<string, Project>(db.projects().map((p) => [p.id, p]));
   const threads = new Map<string, ThreadRow>(db.threads().map((t) => [t.id, t]));
+  // X9: what files are still needed, for clearing storage and the clean-up at start.
+  const inUse = (): InUse => ({ threads: new Set(threads.keys()), attachments: db.attachmentsInUse() });
+  try {
+    pruneOnStart(about.dataDir, inUse());
+  } catch {
+    // Clean-up never stops the engine from starting.
+  }
   const lives = new Map<string, Live>();
   /** Side questions being answered, by id: a throwaway copy of a thread's conversation. */
   const asides = new Map<string, { threadId: string; session: AgentSession | null; stop: AbortController }>();
@@ -1082,6 +1090,18 @@ export function createEngine(
       return { ok: true };
     },
 
+    "storage.get": () => storageReport(about.dataDir, inUse()),
+    async "storage.clear"(params) {
+      const kinds = ["attachments", "copies", "snapshots", "speech", "logs"] as const;
+      const kind = kinds.find((entry) => entry === params.kind);
+      if (!kind) throw new Error("that can't be cleared here");
+      if (kind === "speech") {
+        const before = (await storageReport(about.dataDir, inUse())).find((entry) => entry.kind === "speech")?.bytes ?? 0;
+        await speech.forget();
+        return { freed: before };
+      }
+      return { freed: await clearStorage(about.dataDir, kind, inUse()) };
+    },
     "settings.set"(params) {
       const next: Settings = { ...settings };
       if (params.name !== undefined) next.name = String(params.name).trim().slice(0, 60);

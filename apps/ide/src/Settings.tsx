@@ -1,12 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, Thread } from "@arcex/contracts";
+import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread } from "@arcex/contracts";
 import { Icon, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
 import { Account } from "./Account.tsx";
 import { OPEN_FEEDBACK } from "./Feedback.tsx";
 import { forgetModels } from "./ModelPicker.tsx";
 
-export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "shortcuts" | "about";
+export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "shortcuts" | "about";
 const SECTIONS: [Section, string][] = [
   ["profile", "Profile"],
   ["general", "General"],
@@ -19,6 +19,7 @@ const SECTIONS: [Section, string][] = [
   ["notifications", "Notifications"],
   ["projects", "Projects"],
   ["archived", "Archived threads"],
+  ["storage", "Storage"],
   ["shortcuts", "Shortcuts"],
   ["about", "About"],
 ];
@@ -384,6 +385,8 @@ export function SettingsView(props: {
             </>
           )}
 
+          {props.section === "storage" && <Storage fail={fail} />}
+
           {props.section === "about" && (
             <>
               <h2>About</h2>
@@ -401,6 +404,59 @@ export function SettingsView(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+const STORAGE: Record<StorageKind, { title: string; hint: string; clear?: string }> = {
+  attachments: { title: "Attached files", hint: "Copies of files you attached to messages. Ones no message or queue still uses go on their own after a week.", clear: "Clear unused" },
+  copies: { title: "Separate copies", hint: "Project copies that threads work in apart from the project folder. Copies of deleted threads can be cleared.", clear: "Clear unused" },
+  snapshots: { title: "Undo history", hint: "What each turn changed, so you can undo or rewind it. Entries for deleted threads go on their own.", clear: "Clear unused" },
+  speech: { title: "Dictation model", hint: "The speech model voice dictation runs on this computer. Clearing it is safe: it downloads again the next time you dictate.", clear: "Remove" },
+  agents: { title: "Added agents", hint: "Agents you added from the agent directory, and its list and icons. Remove an agent in Agents to free its space." },
+  logs: { title: "Logs", hint: "Arcex's own record of errors, for diagnostics. Older logs can be cleared.", clear: "Clear old" },
+  database: { title: "Threads and settings", hint: "Your projects, threads, messages and settings. Delete threads to make it smaller." },
+};
+
+const bytes = (size: number) => (size < 1024 ? `${size} B` : size < 1024 ** 2 ? `${Math.round(size / 1024)} KB` : size < 1024 ** 3 ? `${Math.round((size / 1024 ** 2) * 10) / 10} MB` : `${Math.round((size / 1024 ** 3) * 10) / 10} GB`);
+
+/** What Arcex keeps on this computer, and clearing what nothing needs (X9). */
+function Storage({ fail }: { fail(error: unknown): void }) {
+  const [list, setList] = useState<StorageEntry[] | null>(null);
+  const [busy, setBusy] = useState<StorageKind | null>(null);
+  const [freed, setFreed] = useState<{ kind: StorageKind; bytes: number } | null>(null);
+  const load = () => call("storage.get", {}).then(setList).catch(fail);
+  useEffect(() => void load(), []);
+  const clear = (kind: StorageKind) => {
+    setBusy(kind);
+    call("storage.clear", { kind })
+      .then((result) => {
+        setFreed({ kind, bytes: result.freed });
+        return load();
+      })
+      .catch(fail)
+      .finally(() => setBusy(null));
+  };
+  const all = list?.reduce((sum, entry) => sum + entry.bytes, 0) ?? 0;
+  return (
+    <>
+      <h2>Storage</h2>
+      <p className="sdesc">{list ? `Arcex keeps ${bytes(all)} on this computer, apart from your project folders.` : "Measuring…"}</p>
+      <div className="card">
+        {(list ?? []).map((entry) => {
+          const about = STORAGE[entry.kind];
+          const canClear = about.clear && (entry.kind === "speech" ? entry.bytes > 0 : entry.freeable > 0);
+          return (
+            <Row key={entry.kind} title={`${about.title} · ${bytes(entry.bytes)}`} hint={`${about.hint}${freed?.kind === entry.kind ? ` Freed ${bytes(freed.bytes)}.` : ""}`}>
+              {about.clear ? (
+                <button className="btn" disabled={!canClear || busy === entry.kind} onClick={() => clear(entry.kind)} title={canClear ? `Frees ${bytes(entry.kind === "speech" ? entry.bytes : entry.freeable)}` : "Nothing to clear"}>
+                  {busy === entry.kind ? "Clearing…" : about.clear}
+                </button>
+              ) : <span />}
+            </Row>
+          );
+        })}
+      </div>
+    </>
   );
 }
 

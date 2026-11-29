@@ -186,6 +186,9 @@ export type Item =
   /** Closes every turn: how it ended and how long it took. */
   | { id: string; kind: "end"; outcome: "done" | "stopped" | "failed" | "interrupted"; seconds: number };
 
+export type StorageKind = "attachments" | "copies" | "snapshots" | "speech" | "agents" | "logs" | "database";
+export type StorageEntry = { kind: StorageKind; bytes: number; files: number; freeable: number };
+
 export type FilePreview =
   | { kind: "image" | "pdf" | "audio" | "video" | "font"; url: string }
   | { kind: "zip"; entries: { name: string; size: number; folder: boolean }[]; total: number };
@@ -346,6 +349,10 @@ export type Requests = {
   "state.get": { params: Record<string, never>; result: { agents: Agent[]; projects: Project[]; threads: Thread[]; settings: Settings; about: About; drafts: Record<string, string> } };
   "draft.set": { params: DraftTarget & { text: string }; result: { ok: true } };
   "settings.set": { params: Partial<Settings>; result: Settings };
+  /** What Arcex keeps on this computer, by kind (X9). */
+  "storage.get": { params: Record<string, never>; result: StorageEntry[] };
+  /** Removes what nothing needs from one kind. */
+  "storage.clear": { params: { kind: StorageKind }; result: { freed: number } };
   /** Adds or changes a connector (matched by id), removes one, or starts one to list its tools. */
   "connectors.save": { params: { connector: Partial<Connector> }; result: Settings };
   /** Prompts that run on a schedule. Saving makes or updates the Windows task; removing deletes it. */

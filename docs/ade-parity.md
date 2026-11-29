@@ -228,7 +228,7 @@ Finlay, November 21, 2026: Arcex must work with every major model maker, not onl
 | X6 | Your own shortcuts | Change any keyboard shortcut (T3 `KeybindingsSettings`, Codex `/keymap`) | P2 | open | S5 shortcuts are fixed |
 | X7 | Text size and fonts | Interface zoom, message text size and the code font (T3 `TypographySettings`) | P2 | open | Ctrl + and Ctrl − at least |
 | X8 | Search settings | Type to find any setting, not only a section (T3 `settingsSearch`) | P2 | open | The palette lists sections only |
-| X9 | Storage and clean-up | See what Arcex keeps (attachments, separate copies, the dictation model, logs) and clear it; prune old attachments on its own (T3 `StorageSettings`, `storageCleanup`) | P1 | open | K2 attachments are never pruned today |
+| X9 | Storage and clean-up | See what Arcex keeps (attachments, separate copies, the dictation model, logs) and clear it; prune old attachments on its own (T3 `StorageSettings`, `storageCleanup`) | P1 | done | Settings › Storage lists what Arcex keeps (attached files, separate copies, undo history, the dictation model, added agents, logs, threads and settings) with sizes, and clears what nothing needs: attachments no message or queue points at (over an hour old, so a draft's aren't), copies and undo history of deleted threads, old logs, and the dictation model (downloaded again on next use). At start, unused attachments over a week old and undo history of deleted threads go on their own. Verified November 29: start-up removed a 10-day-old unused attachment and a deleted thread's history, Clear unused removed a 2-hour-old unused attachment and an orphan copy, and the attachment a message still used stayed |
 | X10 | Diagnostics | Logs, each agent process's memory and CPU, and a "copy a report" for X4 feedback (T3 `DiagnosticsSettings`, `ResourceTelemetryDiagnostics`) | P1 | open | |
 | X11 | First run | A welcome that finds the agents already installed, checks sign-in (M4), and opens a first project (T3 `FirstRunGate`, `WelcomePage`, `PermissionChecklist`) | P0 | done | `Welcome.tsx`: shown once, while there are no projects. Each built-in agent with Ready, Sign in needed (the agent's own first sign-in method, or Sign in through a terminal) or Not installed (How to install opens the maker's guide). Check again, then Continue (Continue anyway when none is ready) marks `welcomed` and moves the default agent to a ready one if the current default isn't. Then "What are we building?". Verified November 26 on an empty data folder: Claude, Codex, OpenCode Ready, Gemini with Log in with Google, Continue went to the new-project screen. macOS permission prompts come with D4 |
 
@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · X9 Storage: see what Arcex keeps and clear what nothing needs.
 - 2026-11-29 · D6 arcex:// links open a project or a new thread with a message filled in.
 - 2026-11-29 · D7 Keep the computer awake while threads work, and ask before quitting.
 - 2026-11-29 · P8 Rich previews: images, PDF, audio, video, fonts, ZIP, CSV, Markdown and notebooks.
