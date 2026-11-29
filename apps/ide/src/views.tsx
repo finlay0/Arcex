@@ -2557,40 +2557,111 @@ const DEVICES: Record<DeviceSize, { name: string; width: number; height: number 
   laptop: { name: "Laptop, 1280 × 800", width: 1280, height: 800 },
 };
 
-/** Shows the page at a device's real size, scaled down to fit the panel when it is bigger. */
-function DeviceStage({ size, turned, children }: { size: DeviceSize; turned: boolean; children: React.ReactNode }) {
+/**
+ * Shows the page at a device's real size, scaled down to fit the panel when it is bigger, and at the page zoom picked
+ * (P11): at 50% the page lays out as if the screen were twice as wide.
+ */
+function DeviceStage({ size, turned, zoom, children }: { size: DeviceSize; turned: boolean; zoom: number; children: React.ReactNode }) {
   const stage = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState({ width: 0, height: 0 });
+  const pad = size === "full" ? 0 : 32;
   useLayoutEffect(() => {
     const node = stage.current;
     if (!node) return;
-    const measure = () => setRoom({ width: node.clientWidth - 32, height: node.clientHeight - 32 });
+    const measure = () => setRoom({ width: node.clientWidth - pad, height: node.clientHeight - pad });
     measure();
     const watcher = new ResizeObserver(measure);
     watcher.observe(node);
     return () => watcher.disconnect();
-  }, [size]);
-  if (size === "full") return <div className="bstage">{children}</div>;
+  }, [size, pad]);
   const base = DEVICES[size];
-  const width = turned ? base.height : base.width;
-  const height = turned ? base.width : base.height;
-  const scale = room.width > 0 && room.height > 0 ? Math.min(1, room.width / width, room.height / height) : 1;
+  const width = size === "full" ? room.width : turned ? base.height : base.width;
+  const height = size === "full" ? room.height : turned ? base.width : base.height;
+  const fit = size === "full" || !(room.width > 0 && room.height > 0) ? 1 : Math.min(1, room.width / width, room.height / height);
+  const page = (
+    <div style={{ width: width / zoom, height: height / zoom, transform: `scale(${fit * zoom})`, transformOrigin: "0 0" }}>{children}</div>
+  );
+  if (size === "full") return <div className={zoom === 1 ? "bstage" : "bstage zoomed"} ref={stage}>{zoom === 1 ? children : room.width > 0 && page}</div>;
   return (
     <div className="bstage device" ref={stage}>
-      <div className="bdevice" style={{ width: width * scale, height: height * scale }} title={`${width} × ${height}${scale < 1 ? `, shown at ${Math.round(scale * 100)}%` : ""}`}>
-        <div style={{ width, height, transform: `scale(${scale})`, transformOrigin: "0 0" }}>{children}</div>
-      </div>
-      <span className="bsize">{width} × {height}{scale < 1 ? ` · ${Math.round(scale * 100)}%` : ""}</span>
+      <div className="bdevice" style={{ width: width * fit, height: height * fit }}>{page}</div>
+      <span className="bsize">{width} × {height}{fit < 1 ? ` · shown at ${Math.round(fit * 100)}%` : ""}{zoom !== 1 ? ` · page zoom ${Math.round(zoom * 100)}%` : ""}</span>
     </div>
   );
 }
+
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5];
+const recentKey = (projectId: string) => `arcex:recent-addresses:${projectId}`;
 
 function Browser({ project, found, fail }: { project: Project; found: string[]; fail(error: unknown): void }) {
   const [address, setAddress] = useState(project.previewUrl ?? "");
   const [nonce, setNonce] = useState(0);
   const [device, setDevice] = useState<DeviceSize>(() => (localStorage.getItem("arcex:device") as DeviceSize | null) ?? "full");
   const [turned, setTurned] = useState(false);
+  const [zoom, setZoom] = useState(1);
   useEffect(() => localStorage.setItem("arcex:device", device), [device]);
+  // Addresses used before in this project, offered as you type (P11).
+  const [recent, setRecent] = useState<string[]>([]);
+  useEffect(() => {
+    let list: string[] = [];
+    try {
+      list = JSON.parse(localStorage.getItem(recentKey(project.id)) ?? "[]") as string[];
+    } catch {
+      list = [];
+    }
+    if (project.previewUrl) list = [project.previewUrl, ...list.filter((url) => url !== project.previewUrl)].slice(0, 8);
+    localStorage.setItem(recentKey(project.id), JSON.stringify(list));
+    setRecent(list);
+  }, [project.id, project.previewUrl]);
+  // Whether anything answers there, so a stopped app shows a way to start it instead of a blank page (P11).
+  const [reach, setReach] = useState<"checking" | "yes" | "no">("checking");
+  const [waking, setWaking] = useState(false);
+  const processes = useStore().processes;
+  const [devScript, setDevScript] = useState<string | null>(null);
+  useEffect(() => {
+    if (!project.previewUrl) return;
+    let current = true;
+    setReach("checking");
+    call("project.probePreview", { projectId: project.id }).then((result) => current && setReach(result.reachable ? "yes" : "no")).catch(() => current && setReach("yes"));
+    return () => {
+      current = false;
+    };
+  }, [project.id, project.previewUrl, nonce]);
+  useEffect(() => {
+    if (reach !== "no") return;
+    let current = true;
+    call("project.scripts", { projectId: project.id })
+      .then((result) => current && setDevScript(["dev", "start", "serve", "preview"].find((name) => result.scripts.some((script) => script.name === name)) ?? null))
+      .catch(() => current && setDevScript(null));
+    return () => {
+      current = false;
+    };
+  }, [reach, project.id]);
+  // After starting the app, keep checking until it answers (up to a minute).
+  useEffect(() => {
+    if (!waking) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries++;
+      void call("project.probePreview", { projectId: project.id }).then((result) => {
+        if (result.reachable) {
+          setWaking(false);
+          setReach("yes");
+          setNonce((n) => n + 1);
+        } else if (tries >= 30) setWaking(false);
+      }).catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [waking, project.id]);
+  const devRunning = Object.values(processes).some((run) => run.projectId === project.id && run.name === devScript && run.state === "running");
+  const startApp = () => {
+    if (!devScript) return;
+    setWaking(true);
+    call("process.run", { projectId: project.id, script: devScript }).catch((error) => {
+      setWaking(false);
+      fail(error);
+    });
+  };
   const [picking, setPicking] = useState(false);
   useEffect(() => setAddress(project.previewUrl ?? ""), [project.previewUrl]);
   // Ends a pick left open when the tab closes or the project changes.
@@ -2633,11 +2704,15 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
         <label className="field">
           <input
             value={address}
+            list={`recent-${project.id}`}
             placeholder="Address of your running app, like localhost:3000"
             aria-label="Address of your running app"
             onChange={(event) => setAddress(event.target.value)}
             onKeyDown={(event) => event.key === "Enter" && go(address)}
           />
+          <datalist id={`recent-${project.id}`}>
+            {recent.map((url) => <option key={url} value={url} />)}
+          </datalist>
         </label>
         {window.arcex?.pickElement && (
           <button
@@ -2657,6 +2732,7 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
           items={[
             ...(Object.keys(DEVICES) as DeviceSize[]).map((size) => ({ label: DEVICES[size].name, checked: device === size, run: () => setDevice(size) })),
             ...(device !== "full" ? [{ label: "Turn sideways", checked: turned, run: () => setTurned(!turned) }] : []),
+            ...ZOOMS.map((value) => ({ label: `Page zoom ${Math.round(value * 100)}%`, checked: zoom === value, run: () => setZoom(value) })),
           ]}
         />
         <button className="icon" aria-label="Open in your own browser" disabled={!project.previewUrl} onClick={outside}>
@@ -2667,9 +2743,20 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
         <p className="preview-help">If the preview is blank, check that the app is running or <button className="link" onClick={outside}>open it in your browser</button>.</p>
       )}
       {project.previewUrl ? (
-        <DeviceStage size={device} turned={turned}>
-          <iframe key={nonce} name="arcex-preview" src={project.previewUrl} title="Your running app" />
-        </DeviceStage>
+        reach === "no" ? (
+          <div className="bempty">
+            <b>Nothing is answering at {project.previewUrl.replace(/^https?:\/\/|\/$/g, "")}</b>
+            <p>{waking ? "Starting your app. The page opens here as soon as it answers." : devRunning ? "Your app is starting or uses another address. Its output is under Details." : "Your app isn't running yet, or it uses another address."}</p>
+            <div className="btns">
+              {devScript && !devRunning && <button className="btn primary" disabled={waking} onClick={startApp}>{waking ? "Starting…" : "Start the app"}</button>}
+              <button className="btn" onClick={() => setNonce((n) => n + 1)}>Try again</button>
+            </div>
+          </div>
+        ) : (
+          <DeviceStage size={device} turned={turned} zoom={zoom}>
+            <iframe key={nonce} name="arcex-preview" src={project.previewUrl} title="Your running app" />
+          </DeviceStage>
+        )
       ) : (
         <div className="bempty">
           <b>See your app while you build it</b>

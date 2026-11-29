@@ -399,6 +399,8 @@ export type Requests = {
   /** Forgets the project and its threads. The folder and its files are left alone. */
   "project.remove": { params: { projectId: string }; result: { ok: true } };
   "project.setPreview": { params: { projectId: string; url: string | null }; result: Project };
+  /** Whether anything answers at the project's preview address (P11). */
+  "project.probePreview": { params: { projectId: string }; result: { reachable: boolean } };
   /** Lists one folder of the project. `dir` is relative to the project folder; empty means the top. */
   "project.files": { params: { projectId: string; dir?: string }; result: FileEntry[] };
   /** Finds project files and folders by a few letters of their path, best first. Empty query lists the top ones. */

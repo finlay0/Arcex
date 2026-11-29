@@ -907,3 +907,4 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 /* K16: files, folders and threads in the message as context. */
 .attached.context .ctxchip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; max-width: 220px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--raised); font-size: 13px; color: var(--ink-2); }
 .attached.context .ctxchip svg { width: 14px; height: 14px; flex: none; }
+.bstage.zoomed { overflow: hidden; display: block; }

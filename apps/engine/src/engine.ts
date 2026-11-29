@@ -1476,6 +1476,18 @@ export function createEngine(
       return { text: processes.output(text(params.processId, "run", 80)) };
     },
 
+    async "project.probePreview"(params) {
+      const project = projectOf(params.projectId);
+      if (!project.previewUrl) return { reachable: false };
+      // Any answer, even an error page, means a server is there; only no answer at all counts as unreachable.
+      const reachable = await fetch(project.previewUrl, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(4000) })
+        .then((response) => {
+          void response.body?.cancel();
+          return true;
+        })
+        .catch(() => false);
+      return { reachable };
+    },
     "project.setPreview"(params) {
       const project = projectOf(params.projectId);
       let url: string | null = null;
