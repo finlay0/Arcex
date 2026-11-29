@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import type { UsageReport } from "@arcex/contracts";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
@@ -6,7 +7,7 @@ import { Account } from "./Account.tsx";
 import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
 import { forgetModels } from "./ModelPicker.tsx";
 
-export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "diagnostics" | "shortcuts" | "about";
+export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "usage" | "diagnostics" | "shortcuts" | "about";
 const SECTIONS: [Section, string][] = [
   ["profile", "Profile"],
   ["general", "General"],
@@ -19,6 +20,7 @@ const SECTIONS: [Section, string][] = [
   ["notifications", "Notifications"],
   ["projects", "Projects"],
   ["archived", "Archived threads"],
+  ["usage", "Usage"],
   ["storage", "Storage"],
   ["diagnostics", "Diagnostics"],
   ["shortcuts", "Shortcuts"],
@@ -62,7 +64,7 @@ export const SETTINGS_INDEX: [Section, string, string][] = [
   ["connectors", "Connectors", "mcp servers tools integrations"],
   ["storage", "Storage", "disk space clear attachments cache"],
   ["diagnostics", "Report", "logs memory cpu processes debug"],
-  ["about", "Usage", "cost plan usage"],
+  ["usage", "Usage", "usage over time tokens turns days cost history"],
   ["about", "Your data", "privacy data local"],
   ["about", "Send feedback", "bug report issue"],
   ["archived", "Archived threads", "archive restore old threads"],
@@ -260,6 +262,8 @@ export function SettingsView(props: {
   draft(projectId: string, text: string): void;
   /** Shows a file of a project in the side panel. */
   openFile(projectId: string, path: string): void;
+  /** Opens a thread. */
+  openThread(threadId: string): void;
   fail(error: unknown): void;
 }) {
   const { settings, fail } = props;
@@ -478,6 +482,7 @@ export function SettingsView(props: {
           )}
 
           {props.section === "storage" && <Storage fail={fail} />}
+          {props.section === "usage" && <UsageView agents={props.agents} openThread={props.openThread} fail={fail} />}
           {props.section === "diagnostics" && <DiagnosticsView fail={fail} />}
 
           {props.section === "about" && (
@@ -513,6 +518,77 @@ const STORAGE: Record<StorageKind, { title: string; hint: string; clear?: string
 const bytes = (size: number) => (size < 1024 ? `${size} B` : size < 1024 ** 2 ? `${Math.round(size / 1024)} KB` : size < 1024 ** 3 ? `${Math.round((size / 1024 ** 2) * 10) / 10} MB` : `${Math.round((size / 1024 ** 3) * 10) / 10} GB`);
 
 /** Versions, what each running agent uses, and Arcex's own log (X10). */
+const span = (seconds: number) =>
+  seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min`;
+const tokenCount = (tokens: number) => (tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(1)}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens));
+
+/** H15: what agents did, by day and by thread. Time is how long turns ran; tokens show only where the agent reported them. */
+function UsageView({ agents, openThread, fail }: { agents: Agent[]; openThread(id: string): void; fail(error: unknown): void }) {
+  const [days, setDays] = useState<"7" | "14" | "30">("14");
+  const [report, setReport] = useState<UsageReport | null>(null);
+  const live = useStore().threads;
+  useEffect(() => {
+    let current = true;
+    call("usage.report", { days: Number(days) }).then((result) => current && setReport(result)).catch(fail);
+    return () => {
+      current = false;
+    };
+  }, [days]);
+  const name = (id: string) => agents.find((agent) => agent.id === id)?.name ?? id;
+  const calendar = Array.from({ length: Number(days) }, (_, back) => {
+    const day = new Date(Date.now() - (Number(days) - 1 - back) * 86_400_000);
+    return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+  });
+  const rows = report?.days ?? [];
+  const agentsUsed = [...new Set(rows.map((row) => row.agent))];
+  const perDay = calendar.map((day) => {
+    const own = rows.filter((row) => row.day === day);
+    return { day, seconds: own.reduce((sum, row) => sum + row.seconds, 0), turns: own.reduce((sum, row) => sum + row.turns, 0), tokens: own.reduce((sum, row) => sum + row.tokens, 0), parts: own };
+  });
+  const most = Math.max(1, ...perDay.map((day) => day.seconds));
+  const total = perDay.reduce((sum, day) => ({ seconds: sum.seconds + day.seconds, turns: sum.turns + day.turns, tokens: sum.tokens + day.tokens }), { seconds: 0, turns: 0, tokens: 0 });
+  return (
+    <>
+      <h2>Usage</h2>
+      <p className="sdesc">How much your agents worked, from Arcex's own record of each turn. Time is how long turns ran. Tokens show where the agent reports them. Your plan's limits are on each agent's page under Agents.</p>
+      <div className="usagehead">
+        <Choice<"7" | "14" | "30"> value={days} options={[["7", "7 days"], ["14", "14 days"], ["30", "30 days"]]} onChange={setDays} />
+        {report && <span className="muted">{plural(total.turns, "turn")} · {span(total.seconds)}{total.tokens ? ` · ${tokenCount(total.tokens)} tokens` : ""}</span>}
+      </div>
+      {!report ? <p className="muted">Loading…</p> : report.since === null ? (
+        <p className="muted">Nothing yet. Arcex starts counting with the next turn an agent finishes.</p>
+      ) : (
+        <>
+          <div className="card usagechart" role="img" aria-label={`Agent time per day over the last ${days} days`}>
+            {perDay.map((day) => (
+              <div key={day.day} className="uday" title={`${new Date(`${day.day}T12:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}: ${day.turns ? `${plural(day.turns, "turn")}, ${span(day.seconds)}${day.tokens ? `, ${tokenCount(day.tokens)} tokens` : ""}${agentsUsed.length > 1 ? ` (${day.parts.map((part) => `${name(part.agent)} ${span(part.seconds)}`).join(", ")})` : ""}` : "nothing"}`}>
+                <div className="ubar">
+                  {day.parts.map((part) => (
+                    <span key={part.agent} className={`useg a${agentsUsed.indexOf(part.agent) % 3}`} style={{ height: `${(part.seconds / most) * 100}%` }} />
+                  ))}
+                </div>
+                <span className="ulabel">{Number(day.day.slice(8))}</span>
+              </div>
+            ))}
+          </div>
+          {agentsUsed.length > 1 && (
+            <p className="ulegend">{agentsUsed.map((agent, index) => <span key={agent}><i className={`useg a${index % 3}`} />{name(agent)}</span>)}</p>
+          )}
+          <h3>By thread</h3>
+          <div className="card">
+            {report.threads.map((row) => (
+              <Row key={row.threadId} title={live.find((t) => t.id === row.threadId)?.title ?? row.title} hint={`${name(row.agent)} · ${plural(row.turns, "turn")} · last ${ago(row.last)}${live.some((t) => t.id === row.threadId) ? "" : " · deleted"}`}>
+                <span className="ustat">{span(row.seconds)}{row.tokens ? ` · ${tokenCount(row.tokens)}` : ""}</span>
+                {live.some((t) => t.id === row.threadId) && <button className="btn" onClick={() => openThread(row.threadId)}>Open</button>}
+              </Row>
+            ))}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
 function DiagnosticsView({ fail }: { fail(error: unknown): void }) {
   const [info, setInfo] = useState<Diagnostics | null>(null);
   const [copied, setCopied] = useState(false);

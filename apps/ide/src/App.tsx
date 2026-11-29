@@ -952,6 +952,7 @@ export function App() {
               setOpenFile({ path, line: null, nonce: Date.now() });
             }}
             section={view.section}
+            openThread={(id) => window.dispatchEvent(new CustomEvent(OPEN_THREAD, { detail: id }))}
             go={(section) => setScreenRaw({ kind: "settings", section })}
             settings={settings}
             about={store.about}

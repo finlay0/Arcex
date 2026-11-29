@@ -186,6 +186,14 @@ export type Item =
   /** Closes every turn: how it ended and how long it took. */
   | { id: string; kind: "end"; outcome: "done" | "stopped" | "failed" | "interrupted"; seconds: number };
 
+/** H15: what agents did, by day and by thread, from Arcex's own record of each turn. Tokens only where the agent reported them. */
+export type UsageReport = {
+  days: { day: string; agent: ProviderId; turns: number; seconds: number; tokens: number }[];
+  threads: { threadId: string; title: string; agent: ProviderId; turns: number; seconds: number; tokens: number; last: number }[];
+  /** When Arcex started keeping this record. */
+  since: number | null;
+};
+
 export type Diagnostics = {
   version: string;
   system: string;
@@ -368,6 +376,7 @@ export type Requests = {
   "draft.set": { params: DraftTarget & { text: string }; result: { ok: true } };
   "settings.set": { params: Partial<Settings>; result: Settings };
   /** Versions, each running agent's memory and processor use, and the end of Arcex's log (X10). */
+  "usage.report": { params: { days: number }; result: UsageReport };
   "diagnostics.get": { params: Record<string, never>; result: Diagnostics };
   /** What Arcex keeps on this computer, by kind (X9). */
   "storage.get": { params: Record<string, never>; result: StorageEntry[] };

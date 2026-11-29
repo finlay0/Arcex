@@ -25,6 +25,7 @@ import { open, readFile, realpath, rename, rm, writeFile } from "node:fs/promise
 import os from "node:os";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
+import type { UsageReport } from "@arcex/contracts";
 import type { About, AgentTask, AskOption, Attachment, EventMessage, Item, Method, Project, Requests, Schedule, Settings, Thread, ThreadState, UsageLimit } from "@arcex/contracts";
 import { BUILTIN, SignInNeeded, agentList, listModels, signIn, startSession, type AgentSession, type Models } from "./agents.ts";
 import type { Db, ThreadRow } from "./db.ts";
@@ -870,6 +871,7 @@ export function createEngine(
     setState(thread, live.session ? "working" : "starting");
     put(thread, attached.length ? { id: randomUUID(), kind: "user", text: prompt, attachments: attached } : { id: randomUUID(), kind: "user", text: prompt });
     let outcome: ThreadState = "idle";
+    let turnTokens: { input: number | null; output: number | null; total: number | null } | null = null;
     const snapshotFile = path.join(snapshotsDir, `${thread.id}.index`);
     let before: string | null = null;
     try {
@@ -903,8 +905,11 @@ export function createEngine(
         thread.carry = null;
         db.saveThread(thread);
       }
-      const result = await session.prompt([...(undoNote ? [{ type: "text" as const, text: undoNote }] : []), ...files.blocks(prompt, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), prompt, session.promptCapabilities), ...threadContext(thread, prompt)]);
+      const result: acp.PromptResponse & { usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null } = await session.prompt([...(undoNote ? [{ type: "text" as const, text: undoNote }] : []), ...files.blocks(prompt, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), prompt, session.promptCapabilities), ...threadContext(thread, prompt)]);
       if (result.stopReason === "cancelled") outcome = "stopped";
+      // H15: tokens, when the agent reports them (an ACP addition not every agent sends yet).
+      const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null);
+      if (result.usage) turnTokens = { input: count(result.usage.inputTokens), output: count(result.usage.outputTokens), total: count(result.usage.totalTokens) };
       if (result.stopReason === "refusal" || result.stopReason === "max_tokens" || result.stopReason === "max_turn_requests") {
         const reason = result.stopReason === "refusal" ? "declined the request" : "reached a turn limit";
         throw new Error(`${reason}. Review the reply before continuing.`);
@@ -951,6 +956,11 @@ export function createEngine(
     const ended = (live.turnFailure ?? outcome) as ThreadState;
     const endings: Partial<Record<ThreadState, "stopped" | "failed" | "interrupted">> = { stopped: "stopped", failed: "failed", interrupted: "interrupted" };
     put(thread, { id: randomUUID(), kind: "end", seconds: Math.round((Date.now() - started) / 1000), outcome: endings[ended] ?? "done" });
+    try {
+      db.addUsage({ provider: thread.provider, threadId: thread.id, title: thread.title, seconds: (Date.now() - started) / 1000, input: turnTokens?.input ?? null, output: turnTokens?.output ?? null, total: turnTokens?.total ?? (turnTokens?.input != null && turnTokens.output != null ? turnTokens.input + turnTokens.output : null) });
+    } catch {
+      // The record is a convenience; a turn never fails over it.
+    }
     setState(thread, ended);
     tellParent(thread, ended);
     if (thread.provider === "codex") refreshCodexLimit();
@@ -1202,6 +1212,10 @@ export function createEngine(
         return { freed: before };
       }
       return { freed: await clearStorage(about.dataDir, kind, inUse()) };
+    },
+    "usage.report"(params) {
+      const days = Math.min(90, Math.max(1, Math.round(Number(params.days) || 14)));
+      return db.usageReport(days) as UsageReport;
     },
     "settings.set"(params) {
       const next: Settings = { ...settings };

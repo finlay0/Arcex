@@ -202,7 +202,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | H12 | Bring over existing setup | Import MCP servers, instructions and recent sessions from Claude Code or Codex (Codex `/import`) | P2 | open | Read only from the user's own config files; never credentials |
 | H13 | Connector sign-in and apps | MCP servers that need an OAuth sign-in, and MCP apps that draw their own UI in the thread (T3 `McpSignInAction`, `McpAppFrame`) | P2 | open | The sign-in must stay with the agent or the server, not Arcex |
 | H14 | Plugins | Install bundles of skills, commands and connectors from a marketplace (Claude plugins, Codex `/plugins`, Cursor marketplace) | P2 | decide | Which marketplace, and whether Arcex has its own |
-| H15 | Usage over time | A page showing each agent's use by day and thread (T3 `usage/`, Codex `/usage`) | P2 | open | Builds on K9 and X5 readings; nothing is estimated as money unless the agent reports it |
+| H15 | Usage over time | A page showing each agent's use by day and thread (T3 `usage/`, Codex `/usage`) | P2 | done | Settings > Usage: agent time per day over 7, 14 or 30 days (split by agent), turns and tokens where the agent reports them (Claude does), and the threads that used the most, kept after a thread is deleted. Counting starts with this build; wrap-ups and side questions aren't counted |
 
 ### Agents and model makers
 
@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · H15 Usage over time: agent time and tokens by day and by thread.
 - 2026-11-29 · S12 Drop a folder on the sidebar to add it; projects show their own icon.
 - 2026-11-29 · D8 The window remembers its size and place; an option keeps Arcex running in the tray.
 - 2026-11-29 · P11 Browser tab: recent addresses, page zoom, and a start-the-app card when nothing answers.

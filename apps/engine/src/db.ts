@@ -30,6 +30,11 @@ export function openDb(dataDir: string) {
     CREATE INDEX IF NOT EXISTS items_by_thread ON items (thread_id, seq);
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS usage (
+      at INTEGER NOT NULL, provider TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL,
+      seconds INTEGER NOT NULL, input INTEGER, output INTEGER, total INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS usage_by_time ON usage (at);
     CREATE TABLE IF NOT EXISTS drafts (
       project_id TEXT NOT NULL REFERENCES projects(id), thread_id TEXT NOT NULL, text TEXT NOT NULL,
       PRIMARY KEY (project_id, thread_id)
@@ -173,6 +178,24 @@ export function openDb(dataDir: string) {
       for (const row of db.prepare("SELECT json FROM items WHERE json LIKE '%\"attachments\":[{%'").all()) take(row.json);
       for (const row of db.prepare("SELECT queued FROM threads WHERE queued IS NOT NULL").all()) take(row.queued);
       return ids;
+    },
+    /** H15: one finished turn. Kept after its thread is deleted, so the totals stay true. */
+    addUsage(row: { provider: string; threadId: string; title: string; seconds: number; input: number | null; output: number | null; total: number | null }) {
+      db.prepare("INSERT INTO usage (at, provider, thread_id, title, seconds, input, output, total) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(Date.now(), row.provider, row.threadId, row.title.slice(0, 120), Math.max(0, Math.round(row.seconds)), row.input, row.output, row.total);
+    },
+    usageReport(days: number) {
+      const from = Date.now() - days * 86_400_000;
+      const byDay = db.prepare(`SELECT date(at / 1000, 'unixepoch', 'localtime') AS day, provider, COUNT(*) AS turns, SUM(seconds) AS seconds, COALESCE(SUM(total), 0) AS tokens
+        FROM usage WHERE at >= ? GROUP BY day, provider ORDER BY day`).all(from);
+      const byThread = db.prepare(`SELECT thread_id, MAX(title) AS title, MAX(provider) AS provider, COUNT(*) AS turns, SUM(seconds) AS seconds, COALESCE(SUM(total), 0) AS tokens, MAX(at) AS last
+        FROM usage WHERE at >= ? GROUP BY thread_id ORDER BY seconds DESC LIMIT 15`).all(from);
+      const first = db.prepare("SELECT MIN(at) AS at FROM usage").get() as { at: number | null };
+      return {
+        days: byDay.map((row) => ({ day: String(row.day), agent: String(row.provider), turns: Number(row.turns), seconds: Number(row.seconds), tokens: Number(row.tokens) })),
+        threads: byThread.map((row) => ({ threadId: String(row.thread_id), title: String(row.title), agent: String(row.provider), turns: Number(row.turns), seconds: Number(row.seconds), tokens: Number(row.tokens), last: Number(row.last) })),
+        since: first.at ?? null,
+      };
     },
     saveItem(threadId: string, item: Item) {
       const { seq } = nextSeq.get(threadId) as { seq: number };

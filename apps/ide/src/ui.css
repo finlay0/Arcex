@@ -911,3 +911,17 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 /* S12: a project's own icon, and a folder being dropped on the sidebar. */
 .picon { width: 16px; height: 16px; object-fit: contain; border-radius: 3px; flex: none; }
 .tree.dropping { outline: 1px dashed var(--ink-3); outline-offset: -4px; border-radius: 12px; background: var(--hover); }
+/* H15: usage over time. One ink colour; a second and third agent in lighter shades of it. */
+.usagehead { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; flex-wrap: wrap; }
+.usagechart { display: flex; align-items: stretch; gap: 4px; height: 190px; padding: 16px 16px 8px; }
+.uday { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.ubar { flex: 1; width: 100%; max-width: 26px; display: flex; flex-direction: column-reverse; border-radius: 4px 4px 0 0; overflow: hidden; border-bottom: 1px solid var(--line-2); }
+.useg { display: block; width: 100%; flex: none; }
+.useg.a0 { background: var(--ink); }
+.useg.a1 { background: var(--ink-3); }
+.useg.a2 { background: var(--ink-4); }
+.ulabel { font: 11px var(--mono); color: var(--ink-3); }
+.ulegend { display: flex; gap: 14px; font-size: 13px; color: var(--ink-2); margin: 8px 0 0; }
+.ulegend span { display: inline-flex; align-items: center; gap: 6px; }
+.ulegend i { width: 10px; height: 10px; border-radius: 3px; }
+.ustat { font: 13px var(--mono); color: var(--ink-2); white-space: nowrap; }
