@@ -2548,10 +2548,49 @@ export function pickedText(picked: PickedElement) {
 }
 
 /** Shows the user's running app next to the conversation. */
+type DeviceSize = "full" | "phone" | "tablet" | "laptop";
+/** P13: common screen sizes in CSS pixels (an iPhone 15, an iPad Air, a 13-inch laptop). */
+const DEVICES: Record<DeviceSize, { name: string; width: number; height: number }> = {
+  full: { name: "Fill the panel", width: 0, height: 0 },
+  phone: { name: "Phone, 390 × 844", width: 390, height: 844 },
+  tablet: { name: "Tablet, 820 × 1180", width: 820, height: 1180 },
+  laptop: { name: "Laptop, 1280 × 800", width: 1280, height: 800 },
+};
+
+/** Shows the page at a device's real size, scaled down to fit the panel when it is bigger. */
+function DeviceStage({ size, turned, children }: { size: DeviceSize; turned: boolean; children: React.ReactNode }) {
+  const stage = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const node = stage.current;
+    if (!node) return;
+    const measure = () => setRoom({ width: node.clientWidth - 32, height: node.clientHeight - 32 });
+    measure();
+    const watcher = new ResizeObserver(measure);
+    watcher.observe(node);
+    return () => watcher.disconnect();
+  }, [size]);
+  if (size === "full") return <div className="bstage">{children}</div>;
+  const base = DEVICES[size];
+  const width = turned ? base.height : base.width;
+  const height = turned ? base.width : base.height;
+  const scale = room.width > 0 && room.height > 0 ? Math.min(1, room.width / width, room.height / height) : 1;
+  return (
+    <div className="bstage device" ref={stage}>
+      <div className="bdevice" style={{ width: width * scale, height: height * scale }} title={`${width} × ${height}${scale < 1 ? `, shown at ${Math.round(scale * 100)}%` : ""}`}>
+        <div style={{ width, height, transform: `scale(${scale})`, transformOrigin: "0 0" }}>{children}</div>
+      </div>
+      <span className="bsize">{width} × {height}{scale < 1 ? ` · ${Math.round(scale * 100)}%` : ""}</span>
+    </div>
+  );
+}
+
 function Browser({ project, found, fail }: { project: Project; found: string[]; fail(error: unknown): void }) {
   const [address, setAddress] = useState(project.previewUrl ?? "");
   const [nonce, setNonce] = useState(0);
-  const [phone, setPhone] = useState(false);
+  const [device, setDevice] = useState<DeviceSize>(() => (localStorage.getItem("arcex:device") as DeviceSize | null) ?? "full");
+  const [turned, setTurned] = useState(false);
+  useEffect(() => localStorage.setItem("arcex:device", device), [device]);
   const [picking, setPicking] = useState(false);
   useEffect(() => setAddress(project.previewUrl ?? ""), [project.previewUrl]);
   // Ends a pick left open when the tab closes or the project changes.
@@ -2612,9 +2651,14 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
             <Icon name="target" />
           </button>
         )}
-        <button className="icon" aria-pressed={phone} aria-label="Phone size" disabled={!project.previewUrl} onClick={() => setPhone(!phone)}>
-          <Icon name="phone" />
-        </button>
+        <Menu
+          label="Screen size"
+          icon="phone"
+          items={[
+            ...(Object.keys(DEVICES) as DeviceSize[]).map((size) => ({ label: DEVICES[size].name, checked: device === size, run: () => setDevice(size) })),
+            ...(device !== "full" ? [{ label: "Turn sideways", checked: turned, run: () => setTurned(!turned) }] : []),
+          ]}
+        />
         <button className="icon" aria-label="Open in your own browser" disabled={!project.previewUrl} onClick={outside}>
           <Icon name="out" />
         </button>
@@ -2623,9 +2667,9 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
         <p className="preview-help">If the preview is blank, check that the app is running or <button className="link" onClick={outside}>open it in your browser</button>.</p>
       )}
       {project.previewUrl ? (
-        <div className={phone ? "bstage phone" : "bstage"}>
+        <DeviceStage size={device} turned={turned}>
           <iframe key={nonce} name="arcex-preview" src={project.previewUrl} title="Your running app" />
-        </div>
+        </DeviceStage>
       ) : (
         <div className="bempty">
           <b>See your app while you build it</b>

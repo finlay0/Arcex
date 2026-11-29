@@ -165,7 +165,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | P10 | Point at the page | Pick an element in the Browser tab, mark it up and send it to the agent with its selector and a screenshot (Cursor Design Mode, T3 preview annotations and `preview-pick-preload`) | P0 | done | The target button in the Browser tab (desktop app only). Hover outlines an element and names it; a click picks it without the page receiving the click, and a box beside it asks "What should change here?". Enter puts a screenshot of that part of the page (the outline kept in it) in the message box as an attachment, with a line saying which page and element, the note, and the selector, size, colours and opening tag for the agent. Esc or the button again cancels. All of the picker lives in a closed shadow root that is removed afterwards. Verified November 26: the picker script on a test page in the browser pane (button picked, form not submitted, selector `body > main > form > button.cta.big`, note returned, Esc left nothing behind) and the message box receiving the text and image. The Electron capture was not run, since it needs the visible desktop window |
 | P11 | Browser tab polish | Find in page, zoom, recent addresses, a helpful "can't reach the page" with Start the dev server, the agent's cursor shown while it drives (T3 `preview/`) | P2 | open | |
 | P12 | Panels as tabs and windows | Drag panel tabs to reorder, and pop one into its own window (Claude Code tab, November 23) | P2 | open | P4 covers resize and split |
-| P13 | Phone-size preview | Show the Browser tab at phone and tablet sizes (T3 device panel goes further, with real emulators) | P2 | open | Start with viewport presets |
+| P13 | Phone-size preview | Show the Browser tab at phone and tablet sizes (T3 device panel goes further, with real emulators) | P2 | done | Screen size menu in the Browser tab: fill the panel, phone 390 × 844, tablet 820 × 1180 or laptop 1280 × 800, turned sideways if wanted, at real size scaled down to fit with the scale shown. Remembered. No emulators |
 
 ### Sidebar and sessions
 
@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · P13 Phone, tablet and laptop sizes in the Browser tab.
 - 2026-11-29 · K16 Files, folders and threads as context chips; drag them into the message box.
 - 2026-11-29 · G12 A new separate copy gets the project's .env files and its packages.
 - 2026-11-29 · D13 Screen readers hear when a thread finishes or needs you.
