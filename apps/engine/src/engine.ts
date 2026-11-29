@@ -1134,6 +1134,9 @@ export function createEngine(
       if (params.research !== undefined) next.research = params.research === true;
       if (params.wrapUp !== undefined) next.wrapUp = params.wrapUp === true;
       if (params.keepAwake !== undefined) next.keepAwake = params.keepAwake === true;
+      if (params.zoom !== undefined && Number.isFinite(Number(params.zoom))) next.zoom = Math.min(175, Math.max(70, Math.round(Number(params.zoom))));
+      if (params.textSize !== undefined && ["small", "default", "large"].includes(params.textSize)) next.textSize = params.textSize;
+      if (params.codeFont !== undefined) next.codeFont = String(params.codeFont).replace(/[^\w .-]/g, "").trim().slice(0, 60);
       if (params.welcomed !== undefined) next.welcomed = params.welcomed === true;
       if (params.resume !== undefined) next.resume = params.resume === true;
       settings = next;

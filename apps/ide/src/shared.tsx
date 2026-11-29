@@ -4,7 +4,7 @@ import type { Agent, Thread, UsageLimit } from "@arcex/contracts";
 declare global {
   interface Window {
     /** Present only inside the desktop shell. */
-    arcex?: { pickFolder(title?: string): Promise<string | null>; setTheme(theme: string): void; setWorking?(count: number, keepAwake: boolean): void; onOpenLink?(callback: (url: string) => void): void; openExternal(url: string): void; ensureEngine(): Promise<void>;
+    arcex?: { pickFolder(title?: string): Promise<string | null>; setTheme(theme: string): void; setWorking?(count: number, keepAwake: boolean): void; setZoom?(factor: number): void; onZoomKey?(callback: (step: number) => void): void; onOpenLink?(callback: (url: string) => void): void; openExternal(url: string): void; ensureEngine(): Promise<void>;
       checkForUpdate?(): Promise<UpdateInfo | null>;
       update?(): Promise<{ ok?: true; error?: string; detail?: string }>;
       onUpdateReady?(callback: () => void): void;
@@ -68,6 +68,9 @@ export const Loader = ({ work = false }: { work?: boolean }) => (
     </g>
   </svg>
 );
+
+/** Interface sizes Ctrl + and Ctrl − step through (X7). */
+export const ZOOM_STEPS = [70, 80, 90, 100, 110, 125, 150, 175];
 
 export const busy = (thread: Thread) => thread.state === "working" || thread.state === "starting" || thread.state === "needs_you" || thread.state === "stopping";
 export const stateLabel = (thread: Thread) => ({

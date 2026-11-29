@@ -300,6 +300,21 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     const result = await dialog.showOpenDialog(win, { title: typeof title === "string" && title ? title.slice(0, 100) : "Choose your project folder", properties: ["openDirectory"] });
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });
+  // X7: the client owns the interface size. The window's own zoom keys are passed to it instead (0 means reset),
+  // and the drawn title bar's height follows the size so the window buttons stay in line with it.
+  ipcMain.on("set-zoom", (event, factor) => {
+    if (event.sender !== win.webContents) return;
+    const zoom = Math.min(1.75, Math.max(0.7, Number(factor) || 1));
+    win.webContents.setZoomFactor(zoom);
+    win.setTitleBarOverlay({ height: Math.round(63 * zoom) });
+  });
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
+    const step = input.key === "=" || input.key === "+" ? 1 : input.key === "-" ? -1 : input.key === "0" ? 0 : null;
+    if (step === null) return;
+    event.preventDefault();
+    win.webContents.send("zoom-key", step);
+  });
   ipcMain.on("set-theme", (_event, theme) => {
     const dark = theme === "dark";
     win.setTitleBarOverlay({ color: dark ? "#0e0e10" : "#fafafa", symbolColor: dark ? "#f4f4f5" : "#111113" });

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
-import { Icon, ago, limitText, nameOf, plural } from "./shared.tsx";
+import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
 import { Account } from "./Account.tsx";
 import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
@@ -309,6 +309,17 @@ export function SettingsView(props: {
                 <Row title="Theme" hint="System follows your Windows setting.">
                   <Choice value={settings.theme} options={[["light", "Light"], ["dark", "Dark"], ["system", "System"]]} onChange={(theme) => set({ theme })} />
                 </Row>
+                <Row title="Interface size" hint="Ctrl + and Ctrl − change it anywhere, Ctrl 0 goes back to 100%.">
+                  <select className="textfield narrow" aria-label="Interface size" value={settings.zoom ?? 100} onChange={(event) => set({ zoom: Number(event.target.value) })}>
+                    {[...new Set([...ZOOM_STEPS, settings.zoom ?? 100])].sort((a, b) => a - b).map((size) => <option key={size} value={size}>{size}%</option>)}
+                  </select>
+                </Row>
+                <Row title="Conversation text" hint="The size of messages and answers.">
+                  <Choice value={settings.textSize ?? "default"} options={[["small", "Small"], ["default", "Default"], ["large", "Large"]]} onChange={(textSize) => set({ textSize })} />
+                </Row>
+                <Row title="Code font" hint="The name of a font on this computer, like Cascadia Code or Consolas. Leave empty for Arcex's own.">
+                  <SavedField value={settings.codeFont ?? ""} placeholder="Geist Mono" max={60} save={(codeFont) => set({ codeFont })} />
+                </Row>
               </div>
             </>
           )}
@@ -372,6 +383,8 @@ export function SettingsView(props: {
                   ["Previous or next thread", "Alt ↑ ↓"],
                   ["Reopen the thread you last left", "Ctrl Shift T"],
                   ["Search in the project's files", "Ctrl Shift F"],
+                  ["Make everything bigger or smaller", "Ctrl + / Ctrl −"],
+                  ["Back to the usual size", "Ctrl 0"],
                   ["Search threads, messages, settings and actions", "Ctrl K"],
                   ["Find in this thread", "Ctrl F"],
                   ["Type a message", "Ctrl L"],

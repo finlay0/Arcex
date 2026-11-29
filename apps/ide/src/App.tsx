@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProviderStatus, Thread } from "@arcex/contracts";
 import type { Choice } from "./ModelPicker.tsx";
 import { SettingsView, initials, type Section } from "./Settings.tsx";
-import { Icon, Menu, Resizer, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
+import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
 import { call, loadItems, reconnect, saveDraft, useStore } from "./store.ts";
 import { ToolboxView } from "./Toolbox.tsx";
@@ -310,6 +310,38 @@ export function App() {
     document.documentElement.dataset.theme = theme;
     window.arcex?.setTheme(theme);
   }, [theme]);
+
+  // X7: interface size, conversation text size and the code font.
+  const zoom = settings?.zoom ?? 100;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  useEffect(() => {
+    const root = document.documentElement;
+    if (window.arcex?.setZoom) window.arcex.setZoom(zoom / 100);
+    else root.style.setProperty("zoom", zoom === 100 ? "" : String(zoom / 100));
+    root.dataset.text = settings?.textSize ?? "default";
+    const font = settings?.codeFont?.trim();
+    if (font) root.style.setProperty("--mono", `"${font}", "Geist Mono", ui-monospace, monospace`);
+    else root.style.removeProperty("--mono");
+  }, [zoom, settings?.textSize, settings?.codeFont]);
+  useEffect(() => {
+    const step = (direction: number) => {
+      const sizes = ZOOM_STEPS;
+      const current = zoomRef.current;
+      const next = direction === 0 ? 100 : direction > 0 ? sizes.find((size) => size > current) ?? sizes.at(-1)! : [...sizes].reverse().find((size) => size < current) ?? sizes[0]!;
+      if (next !== current) call("settings.set", { zoom: next }).catch(() => {});
+    };
+    window.arcex?.onZoomKey?.(step);
+    const onKey = (event: KeyboardEvent) => {
+      if (window.arcex?.onZoomKey || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const direction = event.key === "=" || event.key === "+" ? 1 : event.key === "-" ? -1 : event.key === "0" ? 0 : null;
+      if (direction === null) return;
+      event.preventDefault();
+      step(direction);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     if (project) localStorage.setItem("arcex:project", project.id);

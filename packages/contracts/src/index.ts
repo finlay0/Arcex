@@ -257,6 +257,12 @@ export type Settings = {
   wrapUp: boolean;
   /** The first-run welcome has been seen (or skipped). */
   welcomed: boolean;
+  /** Interface size in percent, 70 to 175 (X7). Ctrl + and Ctrl − change it. */
+  zoom: number;
+  /** Size of the text in conversations (X7). */
+  textSize: "small" | "default" | "large";
+  /** A font installed on the computer for code, or empty for Arcex's own (X7). */
+  codeFont: string;
   /** The desktop app keeps the computer from sleeping while a thread works (D7). */
   keepAwake: boolean;
   /** Threads that were working when Arcex closed or its engine stopped carry on by themselves when it starts again. */

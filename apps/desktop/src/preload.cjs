@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld("arcex", {
     ipcRenderer.on("open-link", (_event, url) => callback(String(url)));
     ipcRenderer.send("links-ready");
   },
+  // Interface size (X7). The window's Ctrl + / Ctrl − / Ctrl 0 come back to the client, which saves the size and sets it.
+  setZoom: (factor) => ipcRenderer.send("set-zoom", Number(factor) || 1),
+  onZoomKey: (callback) => {
+    ipcRenderer.removeAllListeners("zoom-key");
+    ipcRenderer.on("zoom-key", (_event, step) => callback(Number(step) || 0));
+  },
   // Lets the window's own buttons match the theme the client is showing.
   setTheme: (theme) => ipcRenderer.send("set-theme", theme === "dark" ? "dark" : "light"),
 });
