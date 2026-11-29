@@ -11,6 +11,7 @@ import { Welcome } from "./Welcome.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { OPEN_FILE } from "./md.tsx";
 import { Feedback, OPEN_FEEDBACK } from "./Feedback.tsx";
+import { copyThread, saveThread } from "./exportThread.ts";
 import { Conversation, NewProject, OPEN_BESIDE, OPEN_PREVIEW, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
 
 /** What the main column is showing. */
@@ -420,6 +421,8 @@ export function App() {
     ...(t.folders.length < 5 ? [{ label: "Add a folder…", run: () => void addThreadFolder(t, fail) }] : []),
     { label: "Fork", run: () => void forkThread(t.id).catch(fail) },
     { label: "Fork into a separate copy", run: () => void forkThread(t.id, undefined, true).catch(fail) },
+    { label: "Copy as Markdown", run: () => void copyThread(t, projectName(t.projectId)).catch(fail) },
+    { label: "Save as Markdown…", run: () => void saveThread(t, projectName(t.projectId)).catch(fail) },
     { label: "Send feedback about this thread…", run: () => setFeedback({ threadId: t.id }) },
     { label: t.pinned ? "Unpin" : "Pin to top", run: () => void call("thread.update", { threadId: t.id, pinned: !t.pinned }).catch(fail) },
     { label: "Archive", run: () => void call("thread.update", { threadId: t.id, archived: true }).catch(fail) },
