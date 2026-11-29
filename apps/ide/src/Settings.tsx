@@ -42,6 +42,7 @@ export const SETTINGS_INDEX: [Section, string, string][] = [
   ["general", "Terminal", "shell console command line"],
   ["general", "Wrap-ups after each turn", "recap summary next steps title"],
   ["general", "Keep the computer awake while agents work", "sleep power awake"],
+  ["general", "Keep running when the window closes", "tray background minimise close"],
   ["general", "Pick up after Arcex closes", "resume restart continue"],
   ["general", "Research library", "products examples radar"],
   ["notifications", "Notify me", "notifications alerts sound finished needs you"],
@@ -318,6 +319,11 @@ export function SettingsView(props: {
                 <Row title="Keep the computer awake while agents work" hint="In the desktop app, the computer doesn't go to sleep while a thread is working, so long jobs finish. The screen can still turn off. Closing Arcex while threads work asks first.">
                   <Switch on={settings.keepAwake !== false} onChange={(keepAwake) => set({ keepAwake })} label="Keep the computer awake while agents work" />
                 </Row>
+                {window.arcex && (
+                  <Row title="Keep running when the window closes" hint="Closing the window leaves Arcex in the tray by the clock, so threads keep working. Open it again from there, or choose Quit Arcex there to stop it.">
+                    <Switch on={settings.background === true} onChange={(background) => set({ background })} label="Keep running when the window closes" />
+                  </Row>
+                )}
                 <Row title="Pick up after Arcex closes" hint="Threads that were working when Arcex closed or stopped carry on by themselves when it opens again (within a day). The thread says when this happens. It uses your plan as the turn would have.">
                   <Switch on={settings.resume !== false} onChange={(resume) => set({ resume })} label="Pick up after Arcex closes" />
                 </Row>

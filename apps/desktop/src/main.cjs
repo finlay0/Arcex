@@ -1,5 +1,5 @@
 // Desktop shell: starts the engine, then shows the client the engine serves.
-const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, powerSaveBlocker, safeStorage, screen, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
@@ -256,9 +256,21 @@ if (!scheduled && primary) app.whenReady().then(async () => {
       if (result.response !== 0) return app.quit();
     }
   }
+  // D8: the window opens where it was, at the size it was, if that place is still on a screen.
+  const statePath = path.join(app.getPath("userData"), "window-state.json");
+  let saved = null;
+  try {
+    saved = JSON.parse(require("node:fs").readFileSync(statePath, "utf8"));
+  } catch {
+    saved = null;
+  }
+  const onScreen = (bounds) => screen.getAllDisplays().some(({ workArea: area }) =>
+    bounds.x < area.x + area.width - 100 && bounds.x + bounds.width > area.x + 100 && bounds.y >= area.y - 10 && bounds.y < area.y + area.height - 100);
+  const place = saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) && saved.width >= 600 && saved.height >= 400 && onScreen(saved)
+    ? { x: Math.round(saved.x), y: Math.round(saved.y), width: Math.round(saved.width), height: Math.round(saved.height) }
+    : { width: 1440, height: 900 };
   const win = new BrowserWindow({
-    width: 1440,
-    height: 900,
+    ...place,
     minWidth: 1100,
     minHeight: 680,
     backgroundColor: "#0b0b0c",
@@ -272,7 +284,56 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
   });
   win.setMenuBarVisibility(false);
+  if (saved?.maximized && place.x !== undefined) win.maximize();
   mainWindow = win;
+  let saveTimer = null;
+  const writeState = () => {
+    clearTimeout(saveTimer);
+    if (win.isDestroyed() || win.isMinimized()) return;
+    try {
+      require("node:fs").writeFileSync(statePath, JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
+    } catch {
+      // Not saved: the window opens at the usual size next time.
+    }
+  };
+  const saveState = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(writeState, 400);
+  };
+  for (const change of ["resize", "move", "maximize", "unmaximize"]) win.on(change, saveState);
+
+  // D8: with "Keep running when closed" on, closing hides the window to the tray, so threads keep working.
+  let background = false;
+  let tray = null;
+  const showWindow = () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  };
+  const ensureTray = async () => {
+    if (tray) return;
+    const icon = packaged ? await app.getFileIcon(process.execPath, { size: "small" }) : nativeImage.createFromPath(path.join(__dirname, "..", "resources", "icon.png")).resize({ width: 16, height: 16 });
+    if (tray || !background) return;
+    tray = new Tray(icon);
+    tray.setToolTip("Arcex");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open Arcex", click: showWindow },
+      { type: "separator" },
+      { label: "Quit Arcex", click: () => { quitFromTray = true; app.quit(); } },
+    ]));
+    tray.on("click", showWindow);
+  };
+  let quitFromTray = false;
+  ipcMain.on("background", (event, on) => {
+    if (!fromWorkspace(event)) return;
+    background = on === true;
+    if (background) void ensureTray();
+    else if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  });
   agentBrowser.watch(win);
 
   ipcMain.handle("ensure-engine", async (event) => {
@@ -340,7 +401,13 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   });
   let closeConfirmed = false;
   win.on("close", (event) => {
-    if (closeConfirmed || working === 0 || process.env.ARCEX_SHOT) return;
+    writeState();
+    if (background && tray && !quitting && !process.env.ARCEX_SHOT) {
+      event.preventDefault();
+      win.hide();
+      return;
+    }
+    if (closeConfirmed || quitFromTray || working === 0 || process.env.ARCEX_SHOT) return;
     event.preventDefault();
     void dialog.showMessageBox(win, {
       type: "question",

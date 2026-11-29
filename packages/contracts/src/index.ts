@@ -263,6 +263,8 @@ export type Settings = {
   textSize: "small" | "default" | "large";
   /** A font installed on the computer for code, or empty for Arcex's own (X7). */
   codeFont: string;
+  /** Closing the desktop window keeps Arcex running in the tray, so threads carry on (D8). */
+  background: boolean;
   /** The desktop app keeps the computer from sleeping while a thread works (D7). */
   keepAwake: boolean;
   /** Threads that were working when Arcex closed or its engine stopped carry on by themselves when it starts again. */

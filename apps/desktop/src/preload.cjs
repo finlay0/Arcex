@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld("arcex", {
   openExternal: (url) => ipcRenderer.send("open-external", String(url)),
   // How many threads are working, so the app can keep the computer awake and ask before quitting (D7).
   setWorking: (count, keepAwake) => ipcRenderer.send("working", Number(count) || 0, keepAwake !== false),
+  // D8: closing the window keeps Arcex running in the tray.
+  setBackground: (on) => ipcRenderer.send("background", on === true),
   // arcex:// links (D6): the client listens, then says it is ready for one.
   onOpenLink: (callback) => {
     ipcRenderer.removeAllListeners("open-link");
