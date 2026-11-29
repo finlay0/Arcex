@@ -113,6 +113,11 @@ export function App() {
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // C24: deleting or archiving a thread offers Undo for a few seconds. A delete archives first and removes for good
+  // when the time is up, so Undo just brings it back.
+  const [undo, setUndo] = useState<{ text: string; undo(): void } | null>(null);
+  const pendingDeletes = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const lastClosed = useRef<string | null>(null);
   const [palette, setPalette] = useState(false);
   // The feedback dialog, about a thread or about Arcex in general (null).
   const [feedback, setFeedback] = useState<{ threadId: string | null } | null>(null);
@@ -293,6 +298,17 @@ export function App() {
     const timer = setTimeout(() => setToast(null), 6000);
     return () => clearTimeout(timer);
   }, [toast]);
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(null), 8000);
+    return () => clearTimeout(timer);
+  }, [undo]);
+  // Deletes waiting on their Undo go through when the window closes.
+  useEffect(() => {
+    const flush = () => { for (const [id, timer] of pendingDeletes.current) { clearTimeout(timer); void call("thread.remove", { threadId: id }).catch(() => {}); } };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, []);
 
   const overlayRef = useRef(overlay);
   overlayRef.current = overlay;
@@ -305,6 +321,19 @@ export function App() {
   const detailsDefault = useRef(settings?.showDetails ?? true);
   detailsDefault.current = settings?.showDetails ?? true;
   // Alt+Up and Alt+Down step through threads in sidebar order: projects as listed, pinned first, then newest.
+  // Ctrl+Shift+T opens the thread you last left, archived or not.
+  const reopenRef = useRef(() => {});
+  reopenRef.current = () => {
+    const t = store.threads.find((entry) => entry.id === lastClosed.current);
+    if (!t) return;
+    if (t.archived && !pendingDeletes.current.has(t.id)) void call("thread.update", { threadId: t.id, archived: false }).catch(fail);
+    if (!pendingDeletes.current.has(t.id)) openThread(t);
+  };
+  const leftThread = useRef<string | null>(null);
+  useEffect(() => {
+    if (leftThread.current && leftThread.current !== thread?.id) lastClosed.current = leftThread.current;
+    leftThread.current = thread?.id ?? null;
+  }, [thread?.id]);
   const stepThread = useRef((_by: number) => {});
   stepThread.current = (by: number) => {
     const order = store.projects.flatMap((p) => live.filter((t) => t.projectId === p.id).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt));
@@ -329,6 +358,7 @@ export function App() {
       else if (event.key === "k") setPalette((open) => !open);
       else if (event.key === "/") screenRef.current({ kind: "settings", section: "shortcuts" });
       else if (event.key === "l") (document.querySelector(".composer textarea") as HTMLTextAreaElement | null)?.focus();
+      else if (event.shiftKey && event.key.toLowerCase() === "t") reopenRef.current();
       else if (event.key === "`" && terminalOn.current) {
         setPanel(true);
         setTab("terminal");
@@ -402,6 +432,42 @@ export function App() {
     setExpanded((open) => new Set(open).add(project.id));
     setScreen({ kind: "thread", threadId: created.id });
   };
+  const leaveIfOpen = (t: Thread) => {
+    lastClosed.current = t.id;
+    if (thread?.id === t.id) setScreen({ kind: "thread", threadId: null });
+  };
+  const archiveThread = async (t: Thread) => {
+    try {
+      await call("thread.update", { threadId: t.id, archived: true });
+      leaveIfOpen(t);
+      setUndo({ text: `Archived “${t.title}”.`, undo: () => void call("thread.update", { threadId: t.id, archived: false }).then(() => openThread(t)).catch(fail) });
+    } catch (error) {
+      fail(error);
+    }
+  };
+  const deleteThread = async (t: Thread) => {
+    // A working thread can't be archived, so it is removed at once, as before.
+    if (busy(t)) return void call("thread.remove", { threadId: t.id }).catch(fail);
+    try {
+      if (!t.archived) await call("thread.update", { threadId: t.id, archived: true });
+      leaveIfOpen(t);
+      const wasArchived = t.archived;
+      pendingDeletes.current.set(t.id, setTimeout(() => {
+        pendingDeletes.current.delete(t.id);
+        void call("thread.remove", { threadId: t.id }).catch(fail);
+      }, 8000));
+      setUndo({
+        text: `Deleted “${t.title}”.`,
+        undo: () => {
+          clearTimeout(pendingDeletes.current.get(t.id));
+          pendingDeletes.current.delete(t.id);
+          if (!wasArchived) void call("thread.update", { threadId: t.id, archived: false }).then(() => openThread(t)).catch(fail);
+        },
+      });
+    } catch (error) {
+      fail(error);
+    }
+  };
   const threadMenu = (t: Thread) => [
     {
       label: "Rename",
@@ -425,8 +491,8 @@ export function App() {
     { label: "Save as Markdown…", run: () => void saveThread(t, projectName(t.projectId)).catch(fail) },
     { label: "Send feedback about this thread…", run: () => setFeedback({ threadId: t.id }) },
     { label: t.pinned ? "Unpin" : "Pin to top", run: () => void call("thread.update", { threadId: t.id, pinned: !t.pinned }).catch(fail) },
-    { label: "Archive", run: () => void call("thread.update", { threadId: t.id, archived: true }).catch(fail) },
-    { label: "Delete", danger: true, run: () => void call("thread.remove", { threadId: t.id }).catch(fail) },
+    { label: "Archive", run: () => void archiveThread(t) },
+    { label: "Delete", danger: true, run: () => void deleteThread(t) },
   ];
 
   // Everything Ctrl+K can reach. Threads waiting on the user come first, so one place lists them all.
@@ -850,6 +916,12 @@ export function App() {
       )}
       {feedback && <Feedback threadId={feedback.threadId} close={() => setFeedback(null)} />}
       {toast && <div className="toast" role="alert">{toast}</div>}
+      {undo && !toast && (
+        <div className="toast undotoast" role="status">
+          <span>{undo.text}</span>
+          <button className="link" onClick={() => { undo.undo(); setUndo(null); }}>Undo</button>
+        </div>
+      )}
     </div>
   );
 }

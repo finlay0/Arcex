@@ -346,6 +346,7 @@ export function SettingsView(props: {
                 {([
                   ["New thread", "Ctrl N"],
                   ["Previous or next thread", "Alt ↑ ↓"],
+                  ["Reopen the thread you last left", "Ctrl Shift T"],
                   ["Search threads, messages, settings and actions", "Ctrl K"],
                   ["Find in this thread", "Ctrl F"],
                   ["Type a message", "Ctrl L"],

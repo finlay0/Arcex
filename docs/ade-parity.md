@@ -98,7 +98,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | C21 | Export a thread | Save or copy the conversation as Markdown (Codex `/export`, T3 `copySnapshot`) | P2 | done | Thread menu Copy as Markdown and Save as Markdown… (the desktop app asks where): your messages, replies, one line per step, answered questions, changed files, notes and recaps; thinking stays out. Verified November 29 by copying a Bash-tool thread |
 | C22 | Work toward a goal | Set a goal that the agent keeps working on across turns until it is met, with pause, resume and elapsed time (Codex `/goal`, Claude `/goal`) | P1 | decide | Keeps spending the user's plan without a message each turn, so Finlay decides how it is shown and capped first |
 | C23 | Pick up after a crash or quit | Threads that were working when Arcex closed carry on when it opens again (Codex session recovery, November 10: active in the last 24 hours) | P1 | done | Threads that were working in the last day send a visible "carry on" message when the engine starts, with a note in the thread and a Settings switch (on by default, since it spends plan). One already picked up once that stops again is left on Try again, so a turn that crashes the engine can't loop. A thread waiting on the user's answer, or being stopped, isn't resumed. Unsent drafts were already kept in the database. Verified with Claude Haiku: killed mid-command, resumed with its memory, guard held on a second kill |
-| C24 | Undo a delete or archive | A toast with Undo after deleting or archiving a thread, and reopen the last closed view (T3 `SidebarThreadUndoNotice`, `ReopenClosedViewShortcut`) | P2 | open | Delete is permanent today, after a confirm |
+| C24 | Undo a delete or archive | A toast with Undo after deleting or archiving a thread, and reopen the last closed view (T3 `SidebarThreadUndoNotice`, `ReopenClosedViewShortcut`) | P2 | done | Archive and Delete show "Archived/Deleted … Undo" for 8 seconds. A delete archives the thread first and removes it for good when the time is up (or when the window closes); a working thread is still removed at once. Ctrl+Shift+T reopens the thread you last left, unarchiving it if needed. Verified November 29: Undo restored a deleted thread, Ctrl+Shift+T brought back an archived one, and a delete with no Undo was gone after 8 seconds |
 
 ### Composer
 
@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · C24 Undo after deleting or archiving a thread, and Ctrl+Shift+T to reopen.
 - 2026-11-29 · C21 Copy or save a thread as Markdown.
 - 2026-11-29 · C20 Fork a thread, whole or from any message, optionally into a separate copy.
 - 2026-11-26 · C23 pick up after a crash or quit; D9 recover screen.
