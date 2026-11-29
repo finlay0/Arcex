@@ -20,7 +20,7 @@ import { openCodeSeesImages } from "./modelInputs.ts";
 import { cleanConnector, connectorServers, MAX_CONNECTORS, testConnector } from "./connectors.ts";
 import { bringIn, copyChanges, copyDiff, createCopy, removeCopy, setUpCopy } from "./worktrees.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -233,6 +233,28 @@ function readContent(step: Step, content: acp.ToolCallContent[] | null | undefin
 
 /** Drives the Browser tab of the desktop app. Absent when the client runs in an ordinary browser. */
 export type BrowserBridge = { act(action: string, args: Record<string, unknown>): Promise<unknown> };
+
+/** Where web projects usually keep their icon, most specific first. Only small plain images are used. */
+const ICON_PLACES = [
+  "public/favicon.svg", "public/favicon.png", "public/favicon.ico", "public/icon.svg", "public/icon.png",
+  "app/icon.svg", "app/icon.png", "app/favicon.ico", "src/app/icon.svg", "src/app/icon.png", "src/app/favicon.ico",
+  "static/favicon.svg", "static/favicon.png", "static/favicon.ico", "favicon.svg", "favicon.png", "favicon.ico",
+];
+const ICON_TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+
+function projectIcon(cwd: string): { mime: string; bytes: Buffer } | null {
+  for (const place of ICON_PLACES) {
+    const file = path.join(cwd, place);
+    try {
+      const info = statSync(file, { throwIfNoEntry: false });
+      if (!info?.isFile() || info.size === 0 || info.size > 512 * 1024) continue;
+      return { mime: ICON_TYPES[path.extname(file)]!, bytes: readFileSync(file) };
+    } catch {
+      // Unreadable: try the next place.
+    }
+  }
+  return null;
+}
 
 export function createEngine(
   db: Db, about: About, connector: { script: string; toolboxFile: string }, emit: (message: EventMessage) => void,
@@ -2197,6 +2219,11 @@ ${question}`;
     agentIcon: (id: string) => directory.icon(id),
     /** A stored image for a thumbnail, or null. */
     attachmentImage: (id: string) => files.image(id),
+    /** S12: the project's own site icon (its favicon), for the sidebar, or null. */
+    projectIcon: (id: string) => {
+      const project = projects.get(id);
+      return project ? projectIcon(project.cwd) : null;
+    },
     handle: (method: string, params: unknown): Promise<unknown> => {
       const handler = (handlers as Record<string, ((params: never) => unknown) | undefined>)[method];
       if (!Object.hasOwn(handlers, method) || !handler) return Promise.reject(new Error("unknown request"));

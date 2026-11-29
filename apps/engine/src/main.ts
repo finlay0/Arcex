@@ -205,6 +205,17 @@ const server = createServer((request, response) => {
   }
   const previewed = /^\/preview\/([\w-]{20,40})\//.exec(pathname);
   if (previewed && request.method === "GET") return void servePreview(previewed[1]!, request, response);
+  const projectIcon = /^\/project-icons\/([0-9a-f-]{36})$/.exec(pathname);
+  if (projectIcon && request.method === "GET") {
+    // S12: a project's favicon. SVGs get a policy that keeps them a picture.
+    const icon = engine.projectIcon(projectIcon[1]!);
+    if (!icon) return void response.writeHead(404).end("Not found");
+    response.writeHead(200, {
+      "content-type": icon.mime, "x-content-type-options": "nosniff", "cache-control": "private, max-age=300",
+      ...(icon.mime === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
+    });
+    return void response.end(icon.bytes);
+  }
   const attached = /^\/attachments\/([0-9a-f-]{36})$/.exec(pathname);
   if (attached && request.method === "GET") {
     // Thumbnails of images the user attached. Only plain image types are ever served.

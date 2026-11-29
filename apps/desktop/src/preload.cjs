@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 // The only desktop ability the client gets directly. Everything else goes through the engine.
 contextBridge.exposeInMainWorld("arcex", {
@@ -19,6 +19,14 @@ contextBridge.exposeInMainWorld("arcex", {
   openExternal: (url) => ipcRenderer.send("open-external", String(url)),
   // How many threads are working, so the app can keep the computer awake and ask before quitting (D7).
   setWorking: (count, keepAwake) => ipcRenderer.send("working", Number(count) || 0, keepAwake !== false),
+  // S12: where a dropped file or folder is on disk.
+  pathOf: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || null;
+    } catch {
+      return null;
+    }
+  },
   // D8: closing the window keeps Arcex running in the tray.
   setBackground: (on) => ipcRenderer.send("background", on === true),
   // arcex:// links (D6): the client listens, then says it is ready for one.

@@ -82,6 +82,13 @@ ${info.notes}` : ""}`
   );
 }
 
+/** S12: a project's own site icon when it has one, else a folder. */
+function ProjectIcon({ id }: { id: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <Icon name="folder" />;
+  return <img className="i picon" src={`${import.meta.env.DEV ? "http://127.0.0.1:4517" : ""}/project-icons/${id}`} alt="" onError={() => setFailed(true)} />;
+}
+
 type SidebarFilter = { show: "all" | "working" | "needs" | "unread"; onlyProject: boolean };
 const FILTER_NAMES: Record<SidebarFilter["show"], string> = { all: "All threads", working: "Working", needs: "Needs you", unread: "Unread" };
 
@@ -156,6 +163,26 @@ export function App() {
     }
   });
   const [showSnoozed, setShowSnoozed] = useState<Set<string>>(new Set());
+  // S12: folders dropped on the sidebar become projects (or open, if they already are one).
+  const [folderDrop, setFolderDrop] = useState(false);
+  const addDroppedFolders = async (dropped: File[]) => {
+    const same = (a: string, b: string) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
+    for (const file of dropped.slice(0, 10)) {
+      const folder = window.arcex?.pathOf?.(file);
+      if (!folder) continue;
+      const known = store.projects.find((p) => same(p.cwd, folder));
+      if (known) {
+        newThreadIn(known.id);
+        continue;
+      }
+      try {
+        const made = await call("project.create", { goal: "", cwd: folder });
+        newThreadIn(made.id);
+      } catch (error) {
+        fail(file.type || /\.[a-z0-9]{1,6}$/i.test(file.name) ? `${file.name} is a file. Drop a folder to add it as a project.` : error);
+      }
+    }
+  };
   // Sidebar filter (S11): which threads show, and whether only the open project does. Remembered.
   const [filter, setFilter] = useState<SidebarFilter>(() => {
     try {
@@ -696,7 +723,24 @@ export function App() {
             <Icon name="search" /> Search <kbd>Ctrl K</kbd>
           </button>
         </nav>
-        <div className="tree">
+        <div
+          className={folderDrop ? "tree dropping" : "tree"}
+          onDragOver={(event) => {
+            if (!window.arcex?.pathOf || !event.dataTransfer.types.includes("Files")) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+            setFolderDrop(true);
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFolderDrop(false);
+          }}
+          onDrop={(event) => {
+            if (!window.arcex?.pathOf || !event.dataTransfer.files.length) return;
+            event.preventDefault();
+            setFolderDrop(false);
+            void addDroppedFolders([...event.dataTransfer.files]);
+          }}
+        >
           <div className="label heading">
             <span className="trunc">{filtering || filter.onlyProject ? `Projects · ${[filter.onlyProject ? "this one" : "", filtering ? FILTER_NAMES[filter.show].toLowerCase() : ""].filter(Boolean).join(", ")}` : "Projects"}</span>
             <span className="headtools">
@@ -738,7 +782,7 @@ export function App() {
                       })
                     }
                   >
-                    <Icon name="chev" /> <Icon name="folder" /> <span className="trunc">{p.name}</span>
+                    <Icon name="chev" /> <ProjectIcon id={p.id} /> <span className="trunc">{p.name}</span>
                     {pinnedProjects.includes(p.id) && <span className="pinmark" role="img" aria-label="Pinned"><Icon name="pin" /></span>}
                     {!open && attention && <span className={attention} />}
                     {!open && !attention && all.length > 0 && <span className="when">{all.length}</span>}
