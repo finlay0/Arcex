@@ -12,6 +12,7 @@ import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { OPEN_FILE } from "./md.tsx";
 import { Feedback, OPEN_FEEDBACK } from "./Feedback.tsx";
 import { copyThread, saveThread } from "./exportThread.ts";
+import { OPEN_FILE_SEARCH, SearchFiles } from "./SearchFiles.tsx";
 import { Conversation, NewProject, OPEN_BESIDE, OPEN_PREVIEW, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
 
 /** What the main column is showing. */
@@ -121,6 +122,12 @@ export function App() {
   const [palette, setPalette] = useState(false);
   // The feedback dialog, about a thread or about Arcex in general (null).
   const [feedback, setFeedback] = useState<{ threadId: string | null } | null>(null);
+  const [fileSearch, setFileSearch] = useState(false);
+  useEffect(() => {
+    const show = () => setFileSearch(true);
+    window.addEventListener(OPEN_FILE_SEARCH, show);
+    return () => window.removeEventListener(OPEN_FILE_SEARCH, show);
+  }, []);
   useEffect(() => {
     const open = (event: Event) => setFeedback({ threadId: (event as CustomEvent<string | null>).detail ?? null });
     window.addEventListener(OPEN_FEEDBACK, open);
@@ -359,6 +366,7 @@ export function App() {
       else if (event.key === "/") screenRef.current({ kind: "settings", section: "shortcuts" });
       else if (event.key === "l") (document.querySelector(".composer textarea") as HTMLTextAreaElement | null)?.focus();
       else if (event.shiftKey && event.key.toLowerCase() === "t") reopenRef.current();
+      else if (event.shiftKey && event.key.toLowerCase() === "f") setFileSearch(true);
       else if (event.key === "`" && terminalOn.current) {
         setPanel(true);
         setTab("terminal");
@@ -522,7 +530,8 @@ export function App() {
       ] : []),
       { id: "toolbox", group: "Actions", label: "Open the toolbox", icon: "box", run: () => setScreen({ kind: "toolbox" }) },
       { id: "schedules", group: "Actions", label: "Schedules", icon: "bell", run: () => setScreen({ kind: "schedules" }) },
-      ...(thread ? [{ id: "fork", group: "Actions", label: "Fork this thread", icon: "branch", run: () => void forkThread(thread.id).catch(fail) }] : []),
+      ...(project ? [{ id: "grep", group: "Actions", label: "Search in files", icon: "search", run: () => setFileSearch(true) }] : []),
+    ...(thread ? [{ id: "fork", group: "Actions", label: "Fork this thread", icon: "branch", run: () => void forkThread(thread.id).catch(fail) }] : []),
     { id: "feedback", group: "Actions", label: thread ? "Send feedback about this thread" : "Send feedback", icon: "chat", run: () => setFeedback({ threadId: thread?.id ?? null }) },
       ...(["dark", "light", "system"] as const).filter((value) => value !== settings?.theme).map((value) => ({
         id: `theme:${value}`, group: "Actions", label: value === "system" ? "Match the system theme" : `Switch to ${value} theme`, icon: value === "light" ? "sun" : "moon",
@@ -915,6 +924,7 @@ export function App() {
         />
       )}
       {feedback && <Feedback threadId={feedback.threadId} close={() => setFeedback(null)} />}
+      {fileSearch && project && <SearchFiles projectId={project.id} projectName={project.name} close={() => setFileSearch(false)} />}
       {toast && <div className="toast" role="alert">{toast}</div>}
       {undo && !toast && (
         <div className="toast undotoast" role="status">

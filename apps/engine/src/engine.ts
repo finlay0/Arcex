@@ -2,6 +2,7 @@
 import { createSpeech } from "./speech.ts";
 import { createAttachments } from "./attachments.ts";
 import { mentionLinks, searchFiles } from "./mentions.ts";
+import { searchContents } from "./contentSearch.ts";
 import { contentOf, questionsOf, summaryOf } from "./questions.ts";
 import { createDirectory } from "./directory.ts";
 import { listEditors, openIn } from "./editors.ts";
@@ -15,9 +16,9 @@ import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedul
 import { openCodeSeesImages } from "./modelInputs.ts";
 import { cleanConnector, connectorServers, MAX_CONNECTORS, testConnector } from "./connectors.ts";
 import { bringIn, copyChanges, copyDiff, createCopy, removeCopy } from "./worktrees.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
-import { open, readFile, realpath, writeFile } from "node:fs/promises";
+import { open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -1482,12 +1483,38 @@ export function createEngine(
         const { bytesRead } = await handle.read(buffer, 0, stats.size, 0);
         const bytes = buffer.subarray(0, bytesRead);
         if (bytes.subarray(0, 8000).includes(0)) return { path: relative, size: stats.size, binary: true };
-        return { path: relative, size: stats.size, text: bytes.toString("utf8") };
+        return { path: relative, size: stats.size, text: bytes.toString("utf8"), hash: createHash("sha1").update(bytes).digest("hex") };
       } finally {
         await handle.close();
       }
     },
 
+    async "project.writeFile"(params) {
+      const project = projectOf(params.projectId);
+      if (typeof params.path !== "string" || !params.path || params.path.length > 1000) throw new Error("pick a file");
+      if (typeof params.text !== "string" || params.text.length > 1024 * 1024) throw new Error("that's too much text for one file here");
+      const root = await realpath(project.cwd);
+      const file = await realpath(path.resolve(project.cwd, params.path)).catch(() => null);
+      if (!file || (file !== root && !file.startsWith(root + path.sep))) throw new Error("that file is outside the project or gone");
+      if (typeof params.expect === "string") {
+        const now = await readFile(file).catch(() => null);
+        if (!now || createHash("sha1").update(now).digest("hex") !== params.expect) return { changed: true as const };
+      }
+      // Written beside the file and moved over it, so a failure never leaves half a file.
+      const temp = `${file}.arcex-${randomUUID().slice(0, 8)}`;
+      const bytes = Buffer.from(params.text, "utf8");
+      await writeFile(temp, bytes);
+      await rename(temp, file).catch(async (error) => {
+        await rm(temp, { force: true }).catch(() => {});
+        throw error;
+      });
+      return { hash: createHash("sha1").update(bytes).digest("hex") };
+    },
+    async "project.grep"(params) {
+      const project = projectOf(params.projectId);
+      const query = text(params.query, "search", 200);
+      return searchContents(project.cwd, query, params.matchCase === true);
+    },
     "project.search"(params) {
       const project = projectOf(params.projectId);
       const query = typeof params.query === "string" ? params.query.slice(0, 200) : "";

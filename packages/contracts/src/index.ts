@@ -421,7 +421,11 @@ export type Requests = {
   "terminal.write": { params: { id: string; data: string }; result: { ok: true } };
   "terminal.resize": { params: { id: string; cols: number; rows: number }; result: { ok: true } };
   "terminal.close": { params: { id: string }; result: { ok: true } };
-  "project.readFile": { params: { projectId: string; path: string }; result: { path: string; size: number; text?: string; binary?: boolean; tooLarge?: boolean } };
+  "project.readFile": { params: { projectId: string; path: string }; result: { path: string; size: number; text?: string; binary?: boolean; tooLarge?: boolean; /** Of the text as read, for writeFile's check. */ hash?: string } };
+  /** Saves a file edited by hand. With `expect`, refuses (`changed: true`) when the file no longer matches that hash, such as after the agent edited it. */
+  "project.writeFile": { params: { projectId: string; path: string; text: string; expect?: string }; result: { changed?: true; hash?: string } };
+  /** Text across the project's files, up to 300 lines. */
+  "project.grep": { params: { projectId: string; query: string; matchCase?: boolean }; result: { matches: { path: string; line: number; text: string }[]; truncated: boolean } };
   "project.search": { params: { projectId: string; query: string }; result: FileMatch[] };
   "project.changes": { params: { projectId: string }; result: Change[] };
   /** Files the current branch changed since it grew from its base, and one file's diff across the branch. */

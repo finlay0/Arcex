@@ -1298,14 +1298,21 @@ function Files({ project, refresh, view }: { project: Project; refresh: string; 
   );
 }
 
-/** One file, read-only, with line numbers and grey syntax tones. Esc or Back returns to the details. */
+/** One file, with line numbers and grey syntax tones, and Edit to change it by hand (P7). Esc or Back returns to the details. */
 function FileView({ project, path, line: focus, refresh, back, fail }: { project: Project; path: string; line?: number | null; refresh: string; back(): void; fail(error: unknown): void }) {
   type Loaded = Requests["project.readFile"]["result"];
   const [file, setFile] = useState<Loaded | { error: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  // Editing: the draft, and whether the file changed underneath it (such as the agent editing it meanwhile).
+  const [edit, setEdit] = useState<{ draft: string; state: "editing" | "saving" | "changed" } | null>(null);
+  const editing = useRef(false);
+  editing.current = edit !== null;
   const code = useRef<HTMLDivElement>(null);
+  useEffect(() => setEdit(null), [project.id, path]);
   useEffect(() => {
     let current = true;
+    // While editing, a refresh doesn't replace the text; the save checks for changes instead.
+    if (editing.current) return;
     call("project.readFile", { projectId: project.id, path })
       .then((result) => { if (current) setFile(result); })
       .catch((error: Error) => { if (current) setFile({ error: error.message }); });
@@ -1315,13 +1322,33 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
     const onKey = (event: KeyboardEvent) => {
       // Only when focus is in the panel (or nowhere), so Esc in a menu or the message box stays theirs.
       const target = event.target as Element | null;
-      if (event.key === "Escape" && !event.defaultPrevented && (target === document.body || target?.closest?.(".panel"))) back();
+      if (event.key === "Escape" && !event.defaultPrevented && !editing.current && (target === document.body || target?.closest?.(".panel"))) back();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [back]);
   const lines = useMemo(() => (file && "text" in file && file.text !== undefined ? highlight(file.text, languageOf(path)) : null), [file, path]);
   const name = path.split(/[\\/]/).pop() ?? path;
+  const loaded = file && "text" in file && file.text !== undefined ? file : null;
+  const save = (force: boolean) => {
+    if (!edit || !loaded) return;
+    setEdit({ ...edit, state: "saving" });
+    call("project.writeFile", { projectId: project.id, path, text: edit.draft, ...(force ? {} : { expect: loaded.hash }) })
+      .then((result) => {
+        if (result.changed) return setEdit({ ...edit, state: "changed" });
+        setFile({ ...loaded, text: edit.draft, size: new Blob([edit.draft]).size, hash: result.hash });
+        setEdit(null);
+        window.dispatchEvent(new Event(FILES_CHANGED));
+      })
+      .catch((error) => {
+        setEdit({ ...edit, state: "editing" });
+        fail(error);
+      });
+  };
+  const reload = () => {
+    setEdit(null);
+    call("project.readFile", { projectId: project.id, path }).then(setFile).catch((error: Error) => setFile({ error: error.message }));
+  };
   // Opened from a reply that named a line: bring that line into view.
   useEffect(() => {
     if (focus && lines) code.current?.querySelector(`tr:nth-child(${focus})`)?.scrollIntoView({ block: "center" });
@@ -1332,7 +1359,18 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
         <button className="icon" aria-label="Back to project details" title="Back" onClick={back}><Icon name="back" /></button>
         <span className="fvname trunc" title={path}><b>{name}</b>{path !== name && <span className="muted"> {path.slice(0, -name.length - 1)}</span>}</span>
         <OpenIn project={project} path={path} fail={fail} compact />
-        {lines && (
+        {lines && !edit && (
+          <button className="icon" aria-label="Edit this file" title="Edit" onClick={() => setEdit({ draft: loaded?.text ?? "", state: "editing" })}>
+            <Icon name="edit" />
+          </button>
+        )}
+        {edit && (
+          <>
+            <button className="btn" onClick={() => setEdit(null)}>Cancel</button>
+            <button className="btn primary" disabled={edit.state !== "editing" || edit.draft === loaded?.text} onClick={() => save(false)}>{edit.state === "saving" ? "Saving…" : "Save"}</button>
+          </>
+        )}
+        {lines && !edit && (
           <button className="icon" aria-label={copied ? "Copied" : "Copy file contents"} title="Copy" onClick={() => {
             if (file && "text" in file && file.text !== undefined) void navigator.clipboard.writeText(file.text);
             setCopied(true);
@@ -1346,6 +1384,42 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
         : "error" in file ? <p className="muted fvnote">Couldn't open this file: {file.error}</p>
         : file.tooLarge ? <p className="muted fvnote">This file is {Math.round(file.size / 1024 / 1024 * 10) / 10} MB, too large to show here.</p>
         : file.binary ? <p className="muted fvnote">This file isn't text, so it can't be shown here.</p>
+        : edit ? (
+          <div className="fvedit">
+            {edit.state === "changed" && (
+              <div className="undoask">
+                <p>{name} changed since you opened it, maybe by an agent. Saving now replaces those changes with yours.</p>
+                <div className="btns">
+                  <button className="btn primary" onClick={() => save(true)}>Save mine anyway</button>
+                  <button className="btn" onClick={reload}>Discard mine and reload</button>
+                </div>
+              </div>
+            )}
+            <textarea
+              className="fvtext"
+              aria-label={`Edit ${name}`}
+              spellCheck={false}
+              autoFocus
+              wrap="off"
+              value={edit.draft}
+              onChange={(event) => setEdit({ draft: event.target.value, state: edit.state === "changed" ? "changed" : "editing" })}
+              onKeyDown={(event) => {
+                if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+                  event.preventDefault();
+                  if (edit.state === "editing" && edit.draft !== loaded?.text) save(false);
+                } else if (event.key === "Escape" && edit.draft === loaded?.text) setEdit(null);
+                else if (event.key === "Tab" && !event.shiftKey) {
+                  event.preventDefault();
+                  const area = event.currentTarget;
+                  const at = area.selectionStart;
+                  const next = `${edit.draft.slice(0, at)}  ${edit.draft.slice(area.selectionEnd)}`;
+                  setEdit({ ...edit, draft: next });
+                  requestAnimationFrame(() => area.setSelectionRange(at + 2, at + 2));
+                }
+              }}
+            />
+          </div>
+        )
         : lines && (
           <div className="fvcode" role="region" aria-label={`Contents of ${name}`} tabIndex={0} ref={code}>
             <table>
