@@ -899,3 +899,6 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 .ghname .textfield { width: 100%; height: 32px; }
 .ghform .fbattach { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .flow > .earlier { display: block; margin: 4px auto 16px; font-size: 13px; color: var(--ink-3); }
+/* A setting found from Ctrl K is marked for a moment (X8). */
+.settings .found { animation: found 1.6s ease-out; border-radius: 10px; }
+@keyframes found { 0%, 40% { background: var(--hover); } 100% { background: transparent; } }

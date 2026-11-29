@@ -28,9 +28,62 @@ const SECTIONS: [Section, string][] = [
 export const initials = (name: string) =>
   name.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0]!.toUpperCase()).join("") || "?";
 
+export const SECTION_NAMES = Object.fromEntries(SECTIONS) as Record<Section, string>;
+
+/**
+ * Every setting Ctrl K can find (X8): its section, the row's title as shown, and other words people may type.
+ * The title must match the row's title, so the palette can scroll to the row.
+ */
+export const SETTINGS_INDEX: [Section, string, string][] = [
+  ["profile", "Name", "profile account your name"],
+  ["general", "New threads start with", "default agent model provider claude codex gemini"],
+  ["general", "Send messages with", "enter ctrl enter submit keyboard"],
+  ["general", "Open the details panel at start", "right panel side panel details"],
+  ["general", "Terminal", "shell console command line"],
+  ["general", "Wrap-ups after each turn", "recap summary next steps title"],
+  ["general", "Keep the computer awake while agents work", "sleep power awake"],
+  ["general", "Pick up after Arcex closes", "resume restart continue"],
+  ["general", "Research library", "products examples radar"],
+  ["notifications", "Notify me", "notifications alerts sound finished needs you"],
+  ["appearance", "Theme", "dark light mode system colours"],
+  ["appearance", "Interface size", "zoom scale bigger smaller"],
+  ["appearance", "Conversation text", "font size text size messages"],
+  ["appearance", "Code font", "monospace typeface font family"],
+  ["projects", "Instructions for agents", "agents.md claude.md rules project instructions"],
+  ["projects", "Folder", "project folder path location"],
+  ["projects", "What you're building", "project goal description"],
+  ["voice", "Dictation", "voice speech microphone talk"],
+  ["voice", "Speech model", "whisper download voice model"],
+  ["agents", "Plan limit", "usage quota subscription"],
+  ["agents", "Sign in", "login log in account agent"],
+  ["skills", "Hooks", "hooks automation commands"],
+  ["memory", "Your instructions, in every project", "personal instructions memory always"],
+  ["connectors", "Connectors", "mcp servers tools integrations"],
+  ["storage", "Storage", "disk space clear attachments cache"],
+  ["diagnostics", "Report", "logs memory cpu processes debug"],
+  ["about", "Usage", "cost plan usage"],
+  ["about", "Your data", "privacy data local"],
+  ["about", "Send feedback", "bug report issue"],
+  ["archived", "Archived threads", "archive restore old threads"],
+  ["shortcuts", "Shortcuts", "keyboard keys hotkeys"],
+];
+
+/** Scrolls to a setting found from Ctrl K and marks it for a moment. */
+export function showSetting(title: string, tries = 10): void {
+  const row = [...document.querySelectorAll<HTMLElement>("[data-setting], .settings h2, .settings h3")].find((node) => (node.dataset.setting ?? node.textContent) === title);
+  if (!row) {
+    if (tries > 0) setTimeout(() => showSetting(title, tries - 1), 50);
+    return;
+  }
+  row.scrollIntoView({ block: "center" });
+  row.classList.remove("found");
+  void row.offsetWidth;
+  row.classList.add("found");
+}
+
 function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="srow">
+    <div className="srow" data-setting={title || undefined}>
       <div>
         <b>{title}</b>
         {hint && <p>{hint}</p>}

@@ -3,7 +3,7 @@ import { Icon } from "./shared.tsx";
 import { call } from "./store.ts";
 
 /** One thing the palette can do: open a thread, run an action, jump to a setting. */
-export type PaletteEntry = { id: string; group: string; label: string; hint?: string; icon: string; keys?: string; run(): void };
+export type PaletteEntry = { id: string; group: string; label: string; hint?: string; icon: string; keys?: string; /** More words it is found by. */ words?: string; /** Only listed once something is typed. */ searchOnly?: boolean; run(): void };
 
 // Lower is better. -1 means no match. Same order as the slash menu: the start, then a word start, then anywhere.
 function score(text: string, query: string): number {
@@ -48,7 +48,8 @@ export function Palette(props: { entries: PaletteEntry[]; threadEntry(threadId: 
     // Groups keep the order they were given in; matches are ranked inside each group.
     const groups = [...new Set(props.entries.map((entry) => entry.group))];
     const ranked = props.entries
-      .map((entry, index) => ({ entry, index, rank: Math.min(...[entry.label, entry.hint ?? ""].map((text, field) => { const s = score(text, needle); return s < 0 ? 99 : s + field * 4; })) }))
+      .filter((entry) => needle || !entry.searchOnly)
+      .map((entry, index) => ({ entry, index, rank: Math.min(...[entry.label, entry.hint ?? "", entry.words ?? ""].map((text, field) => { const s = score(text, needle); return s < 0 ? 99 : s + field * 4; })) }))
       .filter((row) => row.rank < 99)
       .sort((a, b) => groups.indexOf(a.entry.group) - groups.indexOf(b.entry.group) || a.rank - b.rank || a.index - b.index)
       .map((row) => row.entry);

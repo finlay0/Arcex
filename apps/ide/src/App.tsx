@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProviderStatus, Thread } from "@arcex/contracts";
 import type { Choice } from "./ModelPicker.tsx";
-import { SettingsView, initials, type Section } from "./Settings.tsx";
+import { SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
 import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
 import { call, loadItems, reconnect, saveDraft, useStore } from "./store.ts";
@@ -637,6 +637,10 @@ export function App() {
       settingsAt("shortcuts", "Keyboard shortcuts", "sliders"),
       settingsAt("profile", "Profile and account", "chat"),
       settingsAt("about", "About Arcex", "spark"),
+      ...SETTINGS_INDEX.map(([section, label, words]) => ({
+        id: `setting:${section}:${label}`, group: "Settings", label, hint: SECTION_NAMES[section], words, icon: "gear", searchOnly: true,
+        run: () => { setScreen({ kind: "settings", section }); showSetting(label); },
+      })),
     ];
   };
 
