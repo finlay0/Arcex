@@ -10,6 +10,7 @@ import { TerminalTab } from "./TerminalTab.tsx";
 import { Stash } from "./Stash.tsx";
 import { Aside } from "./Aside.tsx";
 import { useMentionMenu } from "./MentionMenu.tsx";
+import { ContextChips, MENTION_TYPE, dragMention, dropMention, fileMention, showThreadMentions } from "./ContextChips.tsx";
 import { AttachmentChip, useAttachments } from "./Attachments.tsx";
 import { Md } from "./md.tsx";
 import { MediaPreview, RichText, richKind, useRichMode } from "./Previews.tsx";
@@ -397,6 +398,7 @@ function AskCard({ thread, item, actions, active }: { thread: Thread; item: Ask;
 /** The user's message, with copy and edit on hover. Edit puts it back in the message box to change and send again. */
 function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(turn: Turn): void }) {
   const text = turn.user ?? "";
+  const allThreads = useStore().threads;
   const [copied, setCopied] = useState(false);
   // Rewind asks first, then once more if files changed after the agent's turns.
   const [rewind, setRewind] = useState<{ step: "confirm" } | { step: "working" } | { step: "changedSince"; files: string[] } | { step: "error"; text: string } | null>(null);
@@ -414,7 +416,7 @@ function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(t
   return (
     <>
       <div className="you">
-        <Md text={text} />
+        <Md text={text.includes("@thread/") ? showThreadMentions(text, allThreads) : text} />
         <div className="youacts">
           <button className="icon" aria-label={copied ? "Copied" : "Copy message"} title="Copy" onClick={() => {
             void navigator.clipboard.writeText(text);
@@ -668,6 +670,7 @@ export function Conversation(props: {
   connected: boolean;
 }) {
   const { project, thread, actions } = props;
+  const allThreads = useStore().threads;
   const list = useMemo(() => turns(props.items), [props.items]);
   const target = project ? { projectId: project.id, threadId: thread?.id } : null;
   const draftKey = thread?.id ?? project?.id;
@@ -830,10 +833,23 @@ export function Conversation(props: {
   };
 
   const composer = (
-    <div className={files.dragging ? "composer dropping" : "composer"} {...files.dropProps}>
+    <div
+      className={files.dragging ? "composer dropping" : "composer"}
+      {...files.dropProps}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes(MENTION_TYPE)) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        } else files.dropProps.onDragOver(event);
+      }}
+      onDrop={(event) => {
+        if (!dropMention(event, draft, setDraft)) files.dropProps.onDrop(event);
+      }}
+    >
       {slash.menu}
       {mention.menu}
       {files.chips}
+      <ContextChips draft={draft} setDraft={setDraft} threads={allThreads} />
       <AutoText
         autoFocus
         rows={thread ? 1 : 2}
@@ -1304,14 +1320,14 @@ function Files({ project, refresh, view }: { project: Project; refresh: string; 
       const path = dir ? `${dir}/${entry.name}` : entry.name;
       if (entry.kind === "file") {
         return (
-          <button key={path} className="file" title={path} onClick={() => view(path)}>
+          <button key={path} className="file" title={path} draggable onDragStart={(event) => dragMention(event, fileMention(path))} onClick={() => view(path)}>
             <Icon name="file" /> <span className="trunc">{entry.name}</span>
           </button>
         );
       }
       return (
         <div key={path}>
-          <button className="file" aria-expanded={open.has(path)} onClick={() => toggle(path)}>
+          <button className="file" aria-expanded={open.has(path)} draggable onDragStart={(event) => dragMention(event, fileMention(path, true))} onClick={() => toggle(path)}>
             <svg className="i chev" aria-hidden="true"><use href="#chev" /></svg>
             <Icon name="folder" /> <span className="trunc">{entry.name}</span>
           </button>

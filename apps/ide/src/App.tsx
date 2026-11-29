@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProviderStatus, Thread } from "@arcex/contracts";
 import type { Choice } from "./ModelPicker.tsx";
+import { dragMention, threadMention } from "./ContextChips.tsx";
 import { SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
 import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
@@ -787,7 +788,7 @@ export function App() {
                     }
                     return (
                       <div key={t.id} className={t.parentId && shownIds.has(t.parentId) ? "row thread side" : "row thread"} aria-current={t.id === thread?.id}>
-                        <button className="thread-select" aria-current={t.id === thread?.id} title={stateLabel(t) || t.title} onClick={() => openThread(t)}>
+                        <button className="thread-select" aria-current={t.id === thread?.id} title={stateLabel(t) || t.title} draggable onDragStart={(event) => dragMention(event, threadMention(t.id))} onClick={() => openThread(t)}>
                           <Icon name="chat" />
                           <span className={dot === "dot unread" ? "trunc unread" : "trunc"}>{t.title}</span>
                           {dot ? <span className={dot} aria-label={stateLabel(t) || "New activity"} role="img" /> : isSnoozed(t) ? <span className="when" title={`Snoozed until ${new Date(snoozed[t.id]!).toLocaleString()}`}>snoozed</span> : t.pinned ? <span className="pinmark" role="img" aria-label="Pinned"><Icon name="pin" /></span> : <span className="when">{ago(t.updatedAt)}</span>}

@@ -92,8 +92,7 @@ export async function setUpCopy(projectDir: string, copy: Copy, signal: AbortSig
       signal.removeEventListener("abort", stop);
       resolve({ copied, command, ok, output: (output + extra).trim() });
     };
-    child.on("error", (error) => done(false, `
-${error.message}`));
+    child.on("error", (error) => done(false, `\n${error.message}`));
     child.on("close", (code) => done(code === 0));
   });
 }

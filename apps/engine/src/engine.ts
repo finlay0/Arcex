@@ -805,6 +805,38 @@ export function createEngine(
     db.saveThread(thread);
   }
 
+  /**
+   * K16: "@thread/1a2b3c4d" in a message brings in that thread of the same project: its latest recap and its most
+   * recent messages, as a note the agent reads with the message. Bounded, and only threads the user can see.
+   */
+  function threadContext(thread: ThreadRow, prompt: string): { type: "text"; text: string }[] {
+    const ids = [...new Set([...prompt.matchAll(/@thread\/([0-9a-f]{8})/g)].map((match) => match[1]!))].slice(0, 5);
+    const notes: { type: "text"; text: string }[] = [];
+    for (const id of ids) {
+      const other = [...threads.values()].find((entry) => entry.id.startsWith(id) && entry.projectId === thread.projectId && entry.id !== thread.id);
+      if (!other) continue;
+      const items = db.items(other.id);
+      const wrap = [...items].reverse().find((item) => item.kind === "wrap");
+      const said = items
+        .filter((item) => item.kind === "user" || item.kind === "say")
+        .map((item) => (item.kind === "user" ? `User: ${item.text}` : item.kind === "say" ? `Agent: ${item.text}` : ""))
+        .join("\n\n");
+      const recent = said.length > 6000 ? `…${said.slice(-6000)}` : said;
+      notes.push({
+        type: "text",
+        text: `(Note from Arcex: by @thread/${id} the user means another thread in this project, "${other.title}". ${wrap?.kind === "wrap" && wrap.recap ? `Its latest recap: ${wrap.recap}\n\n` : ""}Its most recent messages, oldest first:\n\n${recent || "(none yet)"})`,
+      });
+    }
+    return notes;
+  }
+
+  /** "@thread/1a2b3c4d" written as that thread's title, for a new thread's first name. */
+  const namedThreads = (prompt: string, projectId: string) =>
+    prompt.replace(/@thread\/([0-9a-f]{8})/g, (token, id: string) => {
+      const other = [...threads.values()].find((entry) => entry.id.startsWith(id) && entry.projectId === projectId);
+      return other ? `"${other.title}"` : token;
+    });
+
   async function run(thread: ThreadRow, prompt: string, attached: Attachment[] = []) {
     const project = projectOf(thread.projectId);
     const live = liveOf(thread.id);
@@ -849,7 +881,7 @@ export function createEngine(
         thread.carry = null;
         db.saveThread(thread);
       }
-      const result = await session.prompt([...(undoNote ? [{ type: "text" as const, text: undoNote }] : []), ...files.blocks(prompt, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), prompt, session.promptCapabilities)]);
+      const result = await session.prompt([...(undoNote ? [{ type: "text" as const, text: undoNote }] : []), ...files.blocks(prompt, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), prompt, session.promptCapabilities), ...threadContext(thread, prompt)]);
       if (result.stopReason === "cancelled") outcome = "stopped";
       if (result.stopReason === "refusal" || result.stopReason === "max_tokens" || result.stopReason === "max_turn_requests") {
         const reason = result.stopReason === "refusal" ? "declined the request" : "reached a turn limit";
@@ -1744,7 +1776,7 @@ export function createEngine(
       const prompt = message(params.text, attached);
       const now = Date.now();
       const thread: ThreadRow = {
-        id: randomUUID(), projectId: project.id, provider: params.provider, model, choices, queued: [], title: prompt ? titleFrom(prompt) : attached[0]!.name.slice(0, 60),
+        id: randomUUID(), projectId: project.id, provider: params.provider, model, choices, queued: [], title: prompt ? titleFrom(namedThreads(prompt, project.id)) : attached[0]!.name.slice(0, 60),
         state: "starting", archived: false, pinned: false, folders: [], sessionId: null, worktree: null, carry: null, createdAt: now, updatedAt: now,
       };
       // A separate copy is made before the thread exists, so a failure leaves nothing behind.
@@ -2020,7 +2052,7 @@ ${question}`;
         const attached = files.resolve(params.attachments);
         const text = message(params.text, attached);
         const project = projectOf(thread.projectId);
-        const outcome = await session.steer([...files.blocks(text, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), text, session.promptCapabilities)]).catch(() => "later" as const);
+        const outcome = await session.steer([...files.blocks(text, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), text, session.promptCapabilities), ...threadContext(thread, text)]).catch(() => "later" as const);
         if (outcome === "steered" && lives.get(thread.id)?.session === session) {
           // The reply so far ends here, so what the agent says next shows after the new message.
           endSay(thread);

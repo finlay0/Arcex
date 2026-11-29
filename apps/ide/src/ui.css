@@ -903,3 +903,6 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 .settings .found { animation: found 1.6s ease-out; border-radius: 10px; }
 @keyframes found { 0%, 40% { background: var(--hover); } 100% { background: transparent; } }
 .sronly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* K16: files, folders and threads in the message as context. */
+.attached.context .ctxchip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; max-width: 220px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--raised); font-size: 13px; color: var(--ink-2); }
+.attached.context .ctxchip svg { width: 14px; height: 14px; flex: none; }

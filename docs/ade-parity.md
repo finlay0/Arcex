@@ -119,7 +119,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | K13 | Expand an attached image | Click a thumbnail to see it full size (T3 `ExpandedImageDialog`) | P2 | done | Clicking a sent image opens it full size over the app; a click or Esc closes it. Verified November 22 with a pasted image (Claude Haiku answered "Orange") |
 | K14 | Send to several models | Run one prompt on two agents or models side by side (T3 `useMultipleModelSend`) | P2 | done | On a new thread, the Compare button (layers icon) adds "and <agent · model>" to the message box. Sending starts two threads with the same message and attachments, the first on screen and the second beside it in split view. Both work in the same project folder. Compare switches off after sending. Verified November 22: "Reply with only your model name" to Haiku 5.5 and Sonnet 5.5 answered side by side. Two models only, for now |
 | K15 | Predicted next message | Grey autocomplete of the next message as you type (Codex composer predictions) | P2 | decide | Needs a model call per keystroke pause, so it spends usage. Ask Finlay (the "intelligence must just work" rule) |
-| K16 | Context chips | Mentions, files, a thread or a terminal selection shown as chips in the box; drag a file from the tree or a thread from the sidebar in as context (T3 `FileTagChip`, `ThreadContextDrag`, `TerminalContextInlineChip`) | P2 | open | Extends K3, which inserts plain text |
+| K16 | Context chips | Mentions, files, a thread or a terminal selection shown as chips in the box; drag a file from the tree or a thread from the sidebar in as context (T3 `FileTagChip`, `ThreadContextDrag`, `TerminalContextInlineChip`) | P2 | done | Drag a file or folder from the tree, or a thread from the sidebar, into the box; files picked with @ count too. They show as chips above the box with a remove button. A thread goes in as @thread/id and the agent gets its latest recap and recent messages; sent messages show its title. No terminal-selection chip (the terminal is hidden by default) |
 | K17 | Screenshot to the message | A shortcut that captures part of the screen straight into the message box (T3 SnapShot) | P2 | open | Vibe coders show problems by screenshot. Needs screen-capture permission on macOS |
 
 ### Approvals and safety
@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-11-29 · K16 Files, folders and threads as context chips; drag them into the message box.
 - 2026-11-29 · G12 A new separate copy gets the project's .env files and its packages.
 - 2026-11-29 · D13 Screen readers hear when a thread finishes or needs you.
 - 2026-11-29 · X8 Ctrl K finds single settings.
