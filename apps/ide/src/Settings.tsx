@@ -82,7 +82,21 @@ function SavedField({ value, placeholder, max, save }: { value: string; placehol
  * The project's standing instructions for agents, edited in place. AGENTS.md is the shared file; CLAUDE.md and
  * GEMINI.md get their own tab only when the project already has them with more than an import of AGENTS.md.
  */
+/** H11: what the agent is asked when it writes a project's instructions (Codex and Claude call this /init). */
+export const INIT_PROMPT = "Look around this project and write an AGENTS.md file at its top level: standing instructions for AI coding agents working here. Cover what the project is, how to install, build and run it, the main folders, how to check a change works (tests, build, lint), and conventions you can see in the code. Keep it short and specific to this project, under about 60 lines of plain Markdown, and only state what you found in the files. If AGENTS.md already exists, improve it and keep what the user wrote. If there is no CLAUDE.md, also create one containing just the line @AGENTS.md so Claude reads the same file. Don't change any other files.";
+
 function Instructions({ projectId, fail }: { projectId: string; fail(error: unknown): void }) {
+  const { settings } = useStore();
+  const [starting, setStarting] = useState(false);
+  // H11: a visible thread, with the user's default agent, writes the file; it uses their plan like any thread.
+  const writeForMe = () => {
+    if (!settings) return;
+    setStarting(true);
+    call("thread.create", { projectId, provider: settings.defaultProvider, model: settings.defaultModel, text: INIT_PROMPT })
+      .then((thread) => window.dispatchEvent(new CustomEvent("arcex:open-thread", { detail: thread.id })))
+      .catch(fail)
+      .finally(() => setStarting(false));
+  };
   const [files, setFiles] = useState<{ name: InstructionFile; text: string | null }[] | null>(null);
   const [editing, setEditing] = useState<InstructionFile | null>(null);
   const [draft, setDraft] = useState("");
@@ -116,7 +130,12 @@ function Instructions({ projectId, fail }: { projectId: string; fail(error: unkn
   return (
     <div className="instructions">
       <Row title="Instructions for agents" hint={note || hint}>
-        {!editing && <button className="btn" disabled={!files} onClick={() => open("AGENTS.md")}>{agents?.text?.trim() ? "Edit" : "Write instructions"}</button>}
+        {!editing && (
+          <span className="control">
+            {files && !agents?.text?.trim() && <button className="btn" disabled={starting} onClick={writeForMe} title="Starts a thread where your default agent looks at the project and writes AGENTS.md. It uses your plan like any thread.">{starting ? "Starting…" : "Have an agent write them"}</button>}
+            <button className="btn" disabled={!files} onClick={() => open("AGENTS.md")}>{agents?.text?.trim() ? "Edit" : "Write them yourself"}</button>
+          </span>
+        )}
       </Row>
       {editing && (
         <div className="ieditor">
