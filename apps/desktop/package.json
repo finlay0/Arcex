@@ -33,6 +33,14 @@
     "npmRebuild": false,
     "electronDist": "node_modules/electron/dist",
     "electronVersion": "45.3.0",
+    "protocols": [
+      {
+        "name": "Arcex",
+        "schemes": [
+          "arcex"
+        ]
+      }
+    ],
     "win": {
       "target": [
         "nsis"

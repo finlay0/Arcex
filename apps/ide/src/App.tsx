@@ -13,7 +13,10 @@ import { OPEN_FILE } from "./md.tsx";
 import { Feedback, OPEN_FEEDBACK } from "./Feedback.tsx";
 import { copyThread, saveThread } from "./exportThread.ts";
 import { OPEN_FILE_SEARCH, SearchFiles } from "./SearchFiles.tsx";
-import { Conversation, NewProject, OPEN_BESIDE, OPEN_PREVIEW, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
+import { ADD_TO_DRAFT, Conversation, NewProject, OPEN_BESIDE, OPEN_PREVIEW, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
+
+/** An arcex:// link to open, from the desktop app. */
+const OPEN_LINK = "arcex:open-link";
 
 /** What the main column is showing. */
 type Screen =
@@ -378,6 +381,34 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // D6: arcex://new?project=<folder or name>&prompt=<text> opens a new thread in that project with the message filled
+  // in (never sent); arcex://open?project=... just opens the project. A link can come from any web page, so it only
+  // ever fills the box.
+  const linkRef = useRef((_url: string) => {});
+  linkRef.current = (raw: string) => {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return fail("That Arcex link isn't valid.");
+    }
+    const action = (url.hostname || url.pathname.replace(/^\/+/, "").split("/")[0] || "").toLowerCase();
+    if (url.protocol !== "arcex:" || (action !== "new" && action !== "open")) return fail("That Arcex link isn't one Arcex knows.");
+    const wanted = (url.searchParams.get("project") ?? "").trim().slice(0, 1000);
+    const norm = (value: string) => value.replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
+    const target = wanted ? store.projects.find((p) => norm(p.cwd) === norm(wanted)) ?? store.projects.find((p) => p.name.toLowerCase() === wanted.toLowerCase()) : null;
+    if (wanted && !target) return fail(`The link is for “${wanted.slice(0, 80)}”, which isn't one of your projects. Add it first, then open the link again.`);
+    if (target) pickProject(target.id);
+    setScreen({ kind: "thread", threadId: null });
+    const prompt = (url.searchParams.get("prompt") ?? "").slice(0, 5000);
+    if (action === "new" && prompt.trim()) setTimeout(() => window.dispatchEvent(new CustomEvent(ADD_TO_DRAFT, { detail: prompt })), 150);
+  };
+  useEffect(() => {
+    const onLink = (event: Event) => linkRef.current(String((event as CustomEvent<string>).detail));
+    window.addEventListener(OPEN_LINK, onLink);
+    if (store.status === "ready") window.arcex?.onOpenLink?.((url) => window.dispatchEvent(new CustomEvent(OPEN_LINK, { detail: url })));
+    return () => window.removeEventListener(OPEN_LINK, onLink);
+  }, [store.status]);
   // D7: the desktop app keeps the computer awake while threads work, and asks before quitting.
   const workingCount = store.threads.filter((t) => busy(t)).length;
   useEffect(() => {

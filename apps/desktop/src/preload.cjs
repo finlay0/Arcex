@@ -19,6 +19,12 @@ contextBridge.exposeInMainWorld("arcex", {
   openExternal: (url) => ipcRenderer.send("open-external", String(url)),
   // How many threads are working, so the app can keep the computer awake and ask before quitting (D7).
   setWorking: (count, keepAwake) => ipcRenderer.send("working", Number(count) || 0, keepAwake !== false),
+  // arcex:// links (D6): the client listens, then says it is ready for one.
+  onOpenLink: (callback) => {
+    ipcRenderer.removeAllListeners("open-link");
+    ipcRenderer.on("open-link", (_event, url) => callback(String(url)));
+    ipcRenderer.send("links-ready");
+  },
   // Lets the window's own buttons match the theme the client is showing.
   setTheme: (theme) => ipcRenderer.send("set-theme", theme === "dark" ? "dark" : "light"),
 });

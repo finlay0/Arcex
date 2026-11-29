@@ -211,11 +211,27 @@ if (scheduled) {
 // One Arcex at a time (D6): a second launch brings the open window forward instead of starting another engine.
 const primary = scheduled || app.requestSingleInstanceLock();
 if (!primary) app.quit();
-app.on("second-instance", () => {
+// arcex:// links (D6) open a project or a new thread with a message filled in, never sent. The installer registers
+// the scheme; Windows hands the link to a new launch, which passes it here.
+const linkOf = (argv) => argv.find((arg) => typeof arg === "string" && /^arcex:\/\//i.test(arg) && arg.length < 8000) ?? null;
+let pendingLink = linkOf(process.argv);
+let windowReady = false;
+const sendLink = () => {
+  if (!pendingLink || !windowReady || !mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("open-link", pendingLink);
+  pendingLink = null;
+};
+if (packaged && !scheduled) app.setAsDefaultProtocolClient("arcex");
+app.on("second-instance", (_event, argv) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  const link = linkOf(argv);
+  if (link) {
+    pendingLink = link;
+    sendLink();
+  }
 });
 
 if (!scheduled && primary) app.whenReady().then(async () => {
@@ -333,6 +349,15 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   win.webContents.setWindowOpenHandler(({ url }) => {
     openOutside(url);
     return { action: "deny" };
+  });
+  // The client asks for a link it may have been opened with once it is listening.
+  ipcMain.on("links-ready", (event) => {
+    if (!fromWorkspace(event)) return;
+    windowReady = true;
+    sendLink();
+  });
+  win.webContents.on("did-start-navigation", (_event, _url, _inPlace, mainFrame) => {
+    if (mainFrame) windowReady = false;
   });
   await win.loadURL(url);
   // ARCEX_SHOT=<file.png> saves a picture of the window and quits. Used to check the desktop build.
