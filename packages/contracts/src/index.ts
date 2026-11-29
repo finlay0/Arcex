@@ -186,6 +186,10 @@ export type Item =
   /** Closes every turn: how it ended and how long it took. */
   | { id: string; kind: "end"; outcome: "done" | "stopped" | "failed" | "interrupted"; seconds: number };
 
+export type FilePreview =
+  | { kind: "image" | "pdf" | "audio" | "video" | "font"; url: string }
+  | { kind: "zip"; entries: { name: string; size: number; folder: boolean }[]; total: number };
+
 export type PlanEntry = { content: string; status: "pending" | "in_progress" | "completed" };
 
 /** One entry in a project folder. */
@@ -421,7 +425,7 @@ export type Requests = {
   "terminal.write": { params: { id: string; data: string }; result: { ok: true } };
   "terminal.resize": { params: { id: string; cols: number; rows: number }; result: { ok: true } };
   "terminal.close": { params: { id: string }; result: { ok: true } };
-  "project.readFile": { params: { projectId: string; path: string }; result: { path: string; size: number; text?: string; binary?: boolean; tooLarge?: boolean; /** Of the text as read, for writeFile's check. */ hash?: string } };
+  "project.readFile": { params: { projectId: string; path: string }; result: { path: string; size: number; text?: string; binary?: boolean; tooLarge?: boolean; /** Of the text as read, for writeFile's check. */ hash?: string; /** Images, PDF, media and fonts load from `url`; a ZIP lists its entries. */ preview?: FilePreview } };
   /** Saves a file edited by hand. With `expect`, refuses (`changed: true`) when the file no longer matches that hash, such as after the agent edited it. */
   "project.writeFile": { params: { projectId: string; path: string; text: string; expect?: string }; result: { changed?: true; hash?: string } };
   /** Text across the project's files, up to 300 lines. */

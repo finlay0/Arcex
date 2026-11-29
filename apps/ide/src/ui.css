@@ -863,3 +863,24 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 .fsline:hover, .fsline:focus-visible { background: var(--chrome); }
 .fsline .ln { color: var(--ink-3); min-width: 32px; text-align: right; flex: none; }
 .fsline mark { background: var(--ink-4); color: var(--ink); border-radius: 3px; }
+/* Rich file previews (P8). */
+.fvmode { font-size: 13px; }
+.pvmedia { padding: 12px; display: flex; justify-content: center; }
+.pvmedia audio, .pvmedia video { width: 100%; max-width: 640px; }
+.pvimage img { max-width: 100%; max-height: 70vh; object-fit: contain; background: repeating-conic-gradient(var(--chrome) 0 25%, transparent 0 50%) 0 0 / 16px 16px; border-radius: 6px; }
+.pvpdf { flex: 1; width: 100%; min-height: 60vh; border: 0; background: var(--chrome); }
+.pvfont { padding: 16px; display: flex; flex-direction: column; gap: 10px; color: var(--ink); overflow-wrap: anywhere; }
+.pvfont p { margin: 0; }
+.pvzip, .pvtable, .pvmd, .pvnotebook { overflow: auto; padding: 8px 12px 24px; }
+.pvzip table, .pvtable table { border-collapse: collapse; font-size: 12.5px; width: 100%; }
+.pvzip td { padding: 3px 6px; border-bottom: 1px solid var(--line); max-width: 0; }
+.pvzip td.muted { width: 90px; text-align: right; white-space: nowrap; }
+.pvtable th, .pvtable td { padding: 3px 8px; border: 1px solid var(--line); white-space: nowrap; text-align: left; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.pvtable th { position: sticky; top: 0; background: var(--chrome); font-weight: 600; }
+.pvtable .ln { color: var(--ink-3); text-align: right; }
+.nbcell { margin-bottom: 12px; }
+.nbcode, .nbout { margin: 0; padding: 8px 10px; border-radius: 8px; font: 12.5px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.nbcode { background: var(--chrome); border: 1px solid var(--line-2); }
+.nbout { color: var(--ink-2); }
+.nbout.error { color: var(--ink); }
+.nbimage { max-width: 100%; margin-top: 6px; border-radius: 6px; }

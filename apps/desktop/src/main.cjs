@@ -251,7 +251,8 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     // The client draws the title bar. Windows keeps its own minimise, maximise and close buttons on top of it.
     titleBarStyle: "hidden",
     titleBarOverlay: { color: "#0e0e10", symbolColor: "#f4f4f5", height: 63 },
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, "preload.cjs") },
+    // plugins: Chromium's PDF viewer, for PDF previews in the file viewer (P8).
+    webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
   });
   win.setMenuBarVisibility(false);
   mainWindow = win;

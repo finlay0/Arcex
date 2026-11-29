@@ -12,6 +12,7 @@ import { Aside } from "./Aside.tsx";
 import { useMentionMenu } from "./MentionMenu.tsx";
 import { AttachmentChip, useAttachments } from "./Attachments.tsx";
 import { Md } from "./md.tsx";
+import { MediaPreview, RichText, richKind, useRichMode } from "./Previews.tsx";
 import { highlight, languageOf } from "./highlight.ts";
 import { AutoText, Icon, Loader, Menu, Resizer, STARTERS, ago, limitText, busy, dotClass, nameOf, onEnter, plural, prefs, stateLabel, type Actions, type PickedElement } from "./shared.tsx";
 import { call, clearSentDraft, saveDraft, useStore } from "./store.ts";
@@ -1330,6 +1331,10 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
   const lines = useMemo(() => (file && "text" in file && file.text !== undefined ? highlight(file.text, languageOf(path)) : null), [file, path]);
   const name = path.split(/[\\/]/).pop() ?? path;
   const loaded = file && "text" in file && file.text !== undefined ? file : null;
+  const rich = richKind(path);
+  const [richOn, setRichOn] = useRichMode(rich);
+  // Opened at a line, the source shows so the line can be found.
+  const showRich = !!rich && richOn && !focus;
   const save = (force: boolean) => {
     if (!edit || !loaded) return;
     setEdit({ ...edit, state: "saving" });
@@ -1359,6 +1364,9 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
         <button className="icon" aria-label="Back to project details" title="Back" onClick={back}><Icon name="back" /></button>
         <span className="fvname trunc" title={path}><b>{name}</b>{path !== name && <span className="muted"> {path.slice(0, -name.length - 1)}</span>}</span>
         <OpenIn project={project} path={path} fail={fail} compact />
+        {lines && rich && !edit && (
+          <button className="link fvmode" onClick={() => setRichOn(!showRich)} title={showRich ? "Show the source" : "Show it drawn"}>{showRich ? "Source" : "Preview"}</button>
+        )}
         {lines && !edit && (
           <button className="icon" aria-label="Edit this file" title="Edit" onClick={() => setEdit({ draft: loaded?.text ?? "", state: "editing" })}>
             <Icon name="edit" />
@@ -1383,6 +1391,7 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
       {!file ? <p className="muted fvnote">Loading…</p>
         : "error" in file ? <p className="muted fvnote">Couldn't open this file: {file.error}</p>
         : file.tooLarge ? <p className="muted fvnote">This file is {Math.round(file.size / 1024 / 1024 * 10) / 10} MB, too large to show here.</p>
+        : file.preview ? <MediaPreview preview={file.preview} name={name} />
         : file.binary ? <p className="muted fvnote">This file isn't text, so it can't be shown here.</p>
         : edit ? (
           <div className="fvedit">
@@ -1420,6 +1429,7 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
             />
           </div>
         )
+        : lines && showRich && loaded?.text !== undefined ? <RichText kind={rich!} text={loaded.text} />
         : lines && (
           <div className="fvcode" role="region" aria-label={`Contents of ${name}`} tabIndex={0} ref={code}>
             <table>

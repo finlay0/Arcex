@@ -1,5 +1,5 @@
 // Engine entry point: serves the built client and one WebSocket that speaks @arcex/contracts.
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import os from "node:os";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { openDb } from "./db.ts";
 import { createEngine } from "./engine.ts";
+import { previewFile } from "./previews.ts";
 import { TOOLBOX } from "./toolbox.ts";
 import { createAccountClient } from "./account.ts";
 
@@ -154,6 +155,28 @@ function agentRoute(request: IncomingMessage, response: import("node:http").Serv
   });
 }
 
+/** A project file the side panel previews (P8), by a link only the app's own connection hands out. Ranges let media seek. */
+function servePreview(token: string, request: IncomingMessage, response: import("node:http").ServerResponse) {
+  const link = previewFile(token);
+  const size = link ? statSync(link.file, { throwIfNoEntry: false })?.size : undefined;
+  if (!link || size === undefined) return void response.writeHead(404).end("Not found");
+  const headers: Record<string, string | number> = {
+    "content-type": link.mime, "x-content-type-options": "nosniff", "cache-control": "private, no-store", "accept-ranges": "bytes",
+    // An SVG opened on its own could run script on this origin; this keeps it a picture.
+    ...(link.mime === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
+  };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(String(request.headers.range ?? ""));
+  if (range && size > 0) {
+    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (start > end || start >= size) return void response.writeHead(416, { "content-range": `bytes */${size}` }).end();
+    response.writeHead(206, { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+    return void createReadStream(link.file, { start, end }).pipe(response);
+  }
+  response.writeHead(200, { ...headers, "content-length": size });
+  createReadStream(link.file).pipe(response);
+}
+
 function localHost(host: string | undefined) {
   const address = server.address();
   return address && typeof address === "object" &&
@@ -179,6 +202,8 @@ const server = createServer((request, response) => {
     });
     return;
   }
+  const previewed = /^\/preview\/([\w-]{20,40})\//.exec(pathname);
+  if (previewed && request.method === "GET") return void servePreview(previewed[1]!, request, response);
   const attached = /^\/attachments\/([0-9a-f-]{36})$/.exec(pathname);
   if (attached && request.method === "GET") {
     // Thumbnails of images the user attached. Only plain image types are ever served.

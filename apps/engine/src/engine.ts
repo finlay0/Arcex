@@ -3,6 +3,7 @@ import { createSpeech } from "./speech.ts";
 import { createAttachments } from "./attachments.ts";
 import { mentionLinks, searchFiles } from "./mentions.ts";
 import { searchContents } from "./contentSearch.ts";
+import { MAX_PREVIEW, previewKind, previewLink, zipEntries } from "./previews.ts";
 import { contentOf, questionsOf, summaryOf } from "./questions.ts";
 import { createDirectory } from "./directory.ts";
 import { listEditors, openIn } from "./editors.ts";
@@ -1475,6 +1476,11 @@ export function createEngine(
       const stats = statSync(file);
       if (!stats.isFile()) throw new Error("that isn't a file");
       const relative = path.relative(root, file).split(path.sep).join("/");
+      const preview = previewKind(file);
+      if (preview && stats.size <= MAX_PREVIEW) {
+        if (preview.kind === "zip") return { path: relative, size: stats.size, binary: true, preview: { kind: "zip" as const, ...(await zipEntries(file, stats.size)) } };
+        return { path: relative, size: stats.size, binary: true, preview: { kind: preview.kind, url: previewLink(file, preview.mime) } };
+      }
       const LIMIT = 1024 * 1024;
       if (stats.size > LIMIT) return { path: relative, size: stats.size, tooLarge: true };
       const handle = await open(file, "r");
