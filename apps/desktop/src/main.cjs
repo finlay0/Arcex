@@ -480,8 +480,6 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   // ARCEX_SHOT=<file.png> saves a picture of the window and quits. Used to check the desktop build.
   if (process.env.ARCEX_SHOT) {
     console.log("[shot] client loaded");
-    // macOS naps a hidden app, which stops its timers; a check keeps it awake.
-    powerSaveBlocker.start("prevent-app-suspension");
     // A check that can't finish says so instead of hanging the build that runs it.
     setTimeout(() => {
       console.error("[shot] no picture after 30 s");

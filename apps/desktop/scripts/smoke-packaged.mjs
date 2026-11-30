@@ -131,13 +131,14 @@ for (const adapter of ["claude-agent-acp", "codex-acp"]) {
 }
 
 // 5: the whole app, with a hidden window.
-await check("app opens a window (hidden) and draws the client", async () => {
+await check("app opens a window and draws the client", async () => {
   const shot = path.join(out, "smoke.png");
   rmSync(shot, { force: true });
   await new Promise((resolve, reject) => {
+    // A Mac stalls a window that was never shown, so there (a build machine's screen, which nobody sees) it shows.
     const env = {
       ...process.env,
-      ARCEX_HIDDEN: "1",
+      ...(process.platform === "darwin" ? {} : { ARCEX_HIDDEN: "1" }),
       ARCEX_SHOT: shot,
       ARCEX_DATA_DIR: path.join(scratch, "app-data"),
       ARCEX_USER_DATA: path.join(scratch, "window"),
