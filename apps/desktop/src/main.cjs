@@ -35,6 +35,8 @@ function loginShellPath() {
   process.env.PATH = [...new Set(parts)].join(":");
 }
 loginShellPath();
+// Build checks (ARCEX_SHOT) on a Mac build machine: Chromium's keychain would wait on a prompt nobody can answer.
+if (process.env.ARCEX_SHOT && process.platform === "darwin") app.commandLine.appendSwitch("use-mock-keychain");
 
 // ── Updating a build that runs from source.
 // Arcex is being built from inside Arcex, so "Update" means: take the latest code (pulled from GitHub when this
@@ -484,14 +486,17 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     const fs = require("node:fs");
     const within = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
     console.log("[shot] client loaded");
+    // A beat every 2 s shows in the build log whether this process kept running.
+    let beats = 0;
+    setInterval(() => console.log(`[shot] still running (${(beats += 2)} s)`), 2000).unref();
     await new Promise((resolve) => setTimeout(resolve, 2500));
     // ARCEX_SHOT_JS runs first, to move the app to the screen being checked.
     if (process.env.ARCEX_SHOT_JS) await win.webContents.executeJavaScript(process.env.ARCEX_SHOT_JS);
-    const text = await within(win.webContents.executeJavaScript("document.body.innerText.slice(0, 2000)"), 10_000);
+    const text = await within(win.webContents.executeJavaScript("document.body.innerText.slice(0, 2000)").catch(() => null), 10_000);
     fs.writeFileSync(`${process.env.ARCEX_SHOT}.txt`, typeof text === "string" ? text : "");
     console.log(`[shot] page text: ${typeof text === "string" ? text.length : "none"}`);
     // stayHidden: macOS draws nothing for a window that was never shown unless the capture asks it to.
-    const picture = await within(win.webContents.capturePage(undefined, { stayHidden: true }), 15_000);
+    const picture = await within(win.webContents.capturePage(undefined, { stayHidden: true }).catch((error) => (console.log(`[shot] capture failed: ${error.message}`), null)), 15_000);
     if (picture) fs.writeFileSync(process.env.ARCEX_SHOT, picture.toPNG());
     console.log(picture ? "[shot] saved" : "[shot] no picture after 15 s");
     app.quit();
