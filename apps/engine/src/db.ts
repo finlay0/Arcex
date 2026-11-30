@@ -8,7 +8,7 @@ import type { Item, Project, QueuedMessage, Settings, Thread, Schedule } from "@
 /** `named`: the user renamed the thread, so its agent no longer titles it. */
 export type ThreadRow = Thread & { sessionId: string | null; worktree: Copy | null; carry: string | null; named?: boolean };
 
-export const DEFAULT_SETTINGS: Settings = { name: "", theme: "dark", defaultProvider: "claude", sendWith: "enter", defaultModel: null, agents: [], showDetails: true, notify: true, research: false, terminal: false, connectors: [], wrapUp: true, keepAwake: true, background: false, zoom: 100, textSize: "default", codeFont: "", welcomed: false, resume: true };
+export const DEFAULT_SETTINGS: Settings = { name: "", theme: "dark", defaultProvider: "claude", sendWith: "enter", defaultModel: null, agents: [], showDetails: true, notify: true, research: false, terminal: false, connectors: [], wrapUp: true, keepAwake: true, background: false, goals: true, goalTurns: 10, zoom: 100, textSize: "default", codeFont: "", welcomed: false, resume: true };
 
 export function openDb(dataDir: string) {
   mkdirSync(dataDir, { recursive: true });
@@ -52,6 +52,7 @@ export function openDb(dataDir: string) {
   if (!columns.includes("carry")) db.exec("ALTER TABLE threads ADD COLUMN carry TEXT");
   if (!columns.includes("parent")) db.exec("ALTER TABLE threads ADD COLUMN parent TEXT");
   if (!columns.includes("named")) db.exec("ALTER TABLE threads ADD COLUMN named INTEGER NOT NULL DEFAULT 0");
+  if (!columns.includes("goal")) db.exec("ALTER TABLE threads ADD COLUMN goal TEXT");
   if (!columns.includes("state")) db.exec("ALTER TABLE threads ADD COLUMN state TEXT NOT NULL DEFAULT 'idle'");
   // Threads that were mid-turn when the engine stopped (a crash, or Arcex closed), from the last day. The engine can pick
   // them up again (C23). One waiting on the user's answer, or being stopped, is left for the user.
@@ -83,6 +84,7 @@ export function openDb(dataDir: string) {
     carry: (row.carry as string | null) ?? null,
     parentId: (row.parent as string | null) ?? null,
     named: row.named === 1,
+    goal: row.goal ? (JSON.parse(row.goal as string) as Thread["goal"]) : null,
     sessionId: (row.session_id as string | null) ?? null,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
@@ -142,8 +144,8 @@ export function openDb(dataDir: string) {
       ).run(t.id, t.projectId, t.provider, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.title, t.sessionId, t.createdAt, t.updatedAt, t.state);
     },
     saveThread(t: ThreadRow) {
-      db.prepare("UPDATE threads SET title = ?, archived = ?, pinned = ?, folders = ?, copy = ?, carry = ?, parent = ?, named = ?, model = ?, choices = ?, queued = ?, session_id = ?, updated_at = ?, state = ? WHERE id = ?").run(
-        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.id,
+      db.prepare("UPDATE threads SET title = ?, archived = ?, pinned = ?, folders = ?, copy = ?, carry = ?, parent = ?, named = ?, goal = ?, model = ?, choices = ?, queued = ?, session_id = ?, updated_at = ?, state = ? WHERE id = ?").run(
+        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.goal ? JSON.stringify(t.goal) : null, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.id,
       );
     },
     removeThread(id: string) {

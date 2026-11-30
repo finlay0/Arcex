@@ -853,6 +853,53 @@ export function createEngine(
     return notes;
   }
 
+  /**
+   * C22: goals. "/goal <what>" starts one: the agent works toward it, and after each clean turn Arcex asks it to keep
+   * going until it ends a reply with GOAL MET, the turn limit is reached, or the user pauses or stops it. Each turn
+   * shows in the thread like any other and uses the plan the same way.
+   */
+  const GOAL_MARK = /(^|\n)\s*\**GOAL MET\**\s*$/i;
+  const goalCommand = (text: string) => (settings.goals ? /^\/goal\s+([\s\S]{3,})$/i.exec(text.trim())?.[1]?.trim() ?? null : null);
+
+  function goalTurn(thread: ThreadRow, first: boolean) {
+    const goal = thread.goal!;
+    goal.turns += 1;
+    const note = `(Note from Arcex: the user set a goal for you to work toward over as many turns as it takes: "${goal.text}". ${first ? "Start now." : `This is turn ${goal.turns} of at most ${goal.maxTurns}. Carry on from where you stopped.`} Check your work as you go. When the goal is fully met and checked, end your reply with the line GOAL MET. Otherwise end with what you'll do next, and Arcex will ask you to continue.)`;
+    thread.carry = [thread.carry, note].filter(Boolean).join("\n\n");
+    db.saveThread(thread);
+    void run(thread, first ? `Goal: ${goal.text}` : `Keep going toward the goal (turn ${goal.turns} of ${goal.maxTurns})`);
+  }
+
+  function startGoal(thread: ThreadRow, text: string) {
+    thread.goal = { text: text.slice(0, 2000), state: "working", turns: 0, maxTurns: settings.goalTurns ?? 10, startedAt: Date.now(), seconds: 0 };
+    goalTurn(thread, true);
+  }
+
+  function afterGoalTurn(thread: ThreadRow, ended: ThreadState, seconds: number) {
+    const goal = thread.goal!;
+    goal.seconds += Math.round(seconds);
+    const items = db.items(thread.id);
+    const lastUser = items.map((item) => item.kind).lastIndexOf("user");
+    const met = items.slice(lastUser + 1).some((item) => item.kind === "say" && GOAL_MARK.test(item.text.trim()));
+    const minutes = goal.seconds < 90 ? `${goal.seconds}s` : `${Math.round(goal.seconds / 60)} min`;
+    if (ended !== "idle") {
+      goal.state = "paused";
+      put(thread, { id: randomUUID(), kind: "note", text: `Goal paused: the turn didn't finish. Resume it when you're ready.` });
+    } else if (met) {
+      goal.state = "met";
+      put(thread, { id: randomUUID(), kind: "note", text: `Goal met after ${goal.turns === 1 ? "1 turn" : `${goal.turns} turns`} (${minutes}).` });
+    } else if (goal.turns >= goal.maxTurns) {
+      goal.state = "limit";
+      put(thread, { id: randomUUID(), kind: "note", text: `Goal stopped after ${goal.turns} turns (${minutes}), the most allowed, without the agent saying it was met. Resume to allow ${goal.maxTurns} more.` });
+    }
+    db.saveThread(thread);
+    emit({ event: "thread", thread: publicThread(thread) });
+    // A message the user queued goes first; the goal carries on after it.
+    if (goal.state === "working" && !thread.queued.length) setTimeout(() => {
+      if (threads.has(thread.id) && thread.goal?.state === "working" && !busyState(thread)) goalTurn(thread, false);
+    }, 1500);
+  }
+
   /** "@thread/1a2b3c4d" written as that thread's title, for a new thread's first name. */
   const namedThreads = (prompt: string, projectId: string) =>
     prompt.replace(/@thread\/([0-9a-f]{8})/g, (token, id: string) => {
@@ -965,6 +1012,11 @@ export function createEngine(
     tellParent(thread, ended);
     if (thread.provider === "codex") refreshCodexLimit();
     if (ended === "idle" && !thread.queued.length) void wrapTurn(thread, project);
+    if (thread.goal?.state === "working" && threads.has(thread.id)) afterGoalTurn(thread, ended, (Date.now() - started) / 1000);
+    else if (thread.goal?.state === "paused" && threads.has(thread.id)) {
+      thread.goal.seconds += Math.round((Date.now() - started) / 1000);
+      db.saveThread(thread);
+    }
     // The next waiting message goes out only after a clean finish. After a stop or a failure the user decides.
     if (ended === "idle" && thread.queued.length && threads.has(thread.id)) {
       const [next, ...rest] = thread.queued;
@@ -1213,6 +1265,25 @@ export function createEngine(
       }
       return { freed: await clearStorage(about.dataDir, kind, inUse()) };
     },
+    "thread.goal"(params) {
+      const thread = threadOf(params.threadId);
+      const goal = thread.goal;
+      if (!goal) throw new Error("this thread has no goal");
+      if (params.action === "pause" && goal.state === "working") goal.state = "paused";
+      else if (params.action === "stop") goal.state = "stopped";
+      else if (params.action === "resume" && goal.state !== "working" && goal.state !== "met") {
+        if (!settings.goals) throw new Error("goals are turned off in Settings");
+        if (goal.state === "limit") goal.maxTurns = goal.turns + (settings.goalTurns ?? 10);
+        goal.state = "working";
+        if (!busyState(thread)) {
+          goalTurn(thread, false);
+          return publicThread(thread);
+        }
+      }
+      db.saveThread(thread);
+      emit({ event: "thread", thread: publicThread(thread) });
+      return publicThread(thread);
+    },
     "usage.report"(params) {
       const days = Math.min(90, Math.max(1, Math.round(Number(params.days) || 14)));
       return db.usageReport(days) as UsageReport;
@@ -1231,6 +1302,8 @@ export function createEngine(
       if (params.wrapUp !== undefined) next.wrapUp = params.wrapUp === true;
       if (params.keepAwake !== undefined) next.keepAwake = params.keepAwake === true;
       if (params.background !== undefined) next.background = params.background === true;
+      if (params.goals !== undefined) next.goals = params.goals === true;
+      if (params.goalTurns !== undefined && Number.isFinite(Number(params.goalTurns))) next.goalTurns = Math.min(50, Math.max(1, Math.round(Number(params.goalTurns))));
       if (params.zoom !== undefined && Number.isFinite(Number(params.zoom))) next.zoom = Math.min(175, Math.max(70, Math.round(Number(params.zoom))));
       if (params.textSize !== undefined && ["small", "default", "large"].includes(params.textSize)) next.textSize = params.textSize;
       if (params.codeFont !== undefined) next.codeFont = String(params.codeFont).replace(/[^\w .-]/g, "").trim().slice(0, 60);
@@ -1838,7 +1911,11 @@ export function createEngine(
       db.insertThread(thread);
       if (thread.worktree || thread.parentId) db.saveThread(thread);
       threads.set(thread.id, thread);
-      void run(thread, prompt, attached);
+      const goalText = attached.length ? null : goalCommand(prompt);
+      if (goalText) {
+        thread.title = titleFrom(goalText);
+        startGoal(thread, goalText);
+      } else void run(thread, prompt, attached);
       db.clearSentDraft(project.id, "", params.text);
       return publicThread(thread);
     },
@@ -2121,6 +2198,12 @@ ${question}`;
       }
       if (busyState(thread)) throw new Error("this thread is still working");
       if (changingModels.has(thread.id)) throw new Error("wait for the model to finish switching");
+      const goalText = params.attachments?.length ? null : goalCommand(String(params.text ?? ""));
+      if (goalText) {
+        startGoal(thread, goalText);
+        db.clearSentDraft(thread.projectId, thread.id, params.text);
+        return { ok: true };
+      }
       const attached = files.resolve(params.attachments);
       void run(thread, message(params.text, attached), attached);
       db.clearSentDraft(thread.projectId, thread.id, params.text);

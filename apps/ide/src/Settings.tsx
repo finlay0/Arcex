@@ -45,6 +45,7 @@ export const SETTINGS_INDEX: [Section, string, string][] = [
   ["general", "Terminal", "shell console command line"],
   ["general", "Wrap-ups after each turn", "recap summary next steps title"],
   ["general", "Keep the computer awake while agents work", "sleep power awake"],
+  ["general", "Goals", "goal keep going until done loop autonomous turns"],
   ["general", "Keep running when the window closes", "tray background minimise close"],
   ["general", "Pick up after Arcex closes", "resume restart continue"],
   ["general", "Research library", "products examples radar"],
@@ -324,6 +325,16 @@ export function SettingsView(props: {
                 <Row title="Keep the computer awake while agents work" hint="In the desktop app, the computer doesn't go to sleep while a thread is working, so long jobs finish. The screen can still turn off. Closing Arcex while threads work asks first.">
                   <Switch on={settings.keepAwake !== false} onChange={(keepAwake) => set({ keepAwake })} label="Keep the computer awake while agents work" />
                 </Row>
+                <Row title="Goals" hint={'Type /goal and what done looks like, and the agent keeps taking turns until it says the goal is met. Every turn shows in the thread and uses your plan like a message you send. You can pause or stop it any time.'}>
+                  <Switch on={settings.goals !== false} onChange={(goals) => set({ goals })} label="Goals" />
+                </Row>
+                {settings.goals !== false && (
+                  <Row title="Most turns per goal" hint="After this many turns without the goal met, it stops and asks you.">
+                    <select className="textfield narrow" aria-label="Most turns per goal" value={settings.goalTurns ?? 10} onChange={(event) => set({ goalTurns: Number(event.target.value) })}>
+                      {[3, 5, 10, 20, 30, 50].map((turns) => <option key={turns} value={turns}>{turns} turns</option>)}
+                    </select>
+                  </Row>
+                )}
                 {window.arcex && (
                   <Row title="Keep running when the window closes" hint="Closing the window leaves Arcex in the tray by the clock, so threads keep working. Open it again from there, or choose Quit Arcex there to stop it.">
                     <Switch on={settings.background === true} onChange={(background) => set({ background })} label="Keep running when the window closes" />

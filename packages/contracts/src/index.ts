@@ -94,6 +94,9 @@ export type Project = {
 };
 
 /** `needs_you` means an agent is waiting on an approval. */
+/** C22. `limit`: it used every turn it was allowed without saying the goal was met. */
+export type Goal = { text: string; state: "working" | "paused" | "met" | "stopped" | "limit"; turns: number; maxTurns: number; startedAt: number; seconds: number };
+
 export type ThreadState = "idle" | "starting" | "working" | "needs_you" | "stopping" | "stopped" | "interrupted" | "failed";
 
 export type Thread = {
@@ -126,6 +129,8 @@ export type Thread = {
   tasks?: AgentTask[];
   /** How full the agent's context window is, as its last report gave it. Missing until the agent reports it. */
   context?: { used: number; size: number };
+  /** C22: a goal the agent keeps taking turns toward until it says it is met, or the turn limit is reached. */
+  goal?: Goal | null;
   createdAt: number;
   updatedAt: number;
 };
@@ -271,6 +276,10 @@ export type Settings = {
   textSize: "small" | "default" | "large";
   /** A font installed on the computer for code, or empty for Arcex's own (X7). */
   codeFont: string;
+  /** "/goal" in a message starts a goal the agent works toward turn after turn (C22). Each turn uses the plan. */
+  goals: boolean;
+  /** The most turns one goal may take before it stops and asks (C22). */
+  goalTurns: number;
   /** Closing the desktop window keeps Arcex running in the tray, so threads carry on (D8). */
   background: boolean;
   /** The desktop app keeps the computer from sleeping while a thread works (D7). */
@@ -376,6 +385,8 @@ export type Requests = {
   "draft.set": { params: DraftTarget & { text: string }; result: { ok: true } };
   "settings.set": { params: Partial<Settings>; result: Settings };
   /** Versions, each running agent's memory and processor use, and the end of Arcex's log (X10). */
+  /** C22: pause, resume or stop a thread's goal. */
+  "thread.goal": { params: { threadId: string; action: "pause" | "resume" | "stop" }; result: Thread };
   "usage.report": { params: { days: number }; result: UsageReport };
   "diagnostics.get": { params: Record<string, never>; result: Diagnostics };
   /** What Arcex keeps on this computer, by kind (X9). */

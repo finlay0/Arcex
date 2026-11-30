@@ -847,6 +847,7 @@ export function Conversation(props: {
         if (!dropMention(event, draft, setDraft)) files.dropProps.onDrop(event);
       }}
     >
+      {thread?.goal && ["working", "paused", "limit"].includes(thread.goal.state) && <GoalBar thread={thread} fail={actions.fail} />}
       {slash.menu}
       {mention.menu}
       {files.chips}
@@ -2549,6 +2550,29 @@ export function pickedText(picked: PickedElement) {
 }
 
 /** Shows the user's running app next to the conversation. */
+/** C22: the goal a thread is working toward, how far along it is, and the controls for it. */
+function GoalBar({ thread, fail }: { thread: Thread; fail(error: unknown): void }) {
+  const goal = thread.goal!;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (goal.state !== "working") return;
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, [goal.state]);
+  const act = (action: "pause" | "resume" | "stop") => void call("thread.goal", { threadId: thread.id, action }).catch(fail);
+  const minutes = Math.max(1, Math.round((now - goal.startedAt) / 60_000));
+  const status = goal.state === "working" ? `Turn ${goal.turns} of ${goal.maxTurns}` : goal.state === "paused" ? "Paused" : `Used all ${goal.maxTurns} turns`;
+  return (
+    <div className="goalbar" role="status">
+      <Icon name="target" />
+      <span className="trunc" title={goal.text}><b>Goal</b> {goal.text}</span>
+      <span className="goalmeta" title="Each turn uses your plan, like a message you send">{status} · {minutes} min · uses your plan</span>
+      {goal.state === "working" ? <button className="btn ghost" onClick={() => act("pause")}>Pause</button> : <button className="btn ghost" onClick={() => act("resume")}>{goal.state === "limit" ? "Allow more turns" : "Resume"}</button>}
+      <button className="icon" aria-label="Stop working toward this goal" title="Stop the goal" onClick={() => act("stop")}><Icon name="x" /></button>
+    </div>
+  );
+}
+
 type DeviceSize = "full" | "phone" | "tablet" | "laptop";
 /** P13: common screen sizes in CSS pixels (an iPhone 15, an iPad Air, a 13-inch laptop). */
 const DEVICES: Record<DeviceSize, { name: string; width: number; height: number }> = {

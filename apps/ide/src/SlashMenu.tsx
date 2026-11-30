@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { SlashCommand } from "@arcex/contracts";
 import { useAgentCommands } from "./ModelPicker.tsx";
+import { useStore } from "./store.ts";
 
 /**
  * The menu of an agent's slash commands, shown above the message box while the user types "/" and a name.
  * Arrow keys move, Enter or Tab picks, Escape closes. Picking puts "/name " in the box, ready for input.
  */
+const GOAL_COMMAND: SlashCommand = { name: "goal", description: "Arcex: keep working, turn after turn, until this is done (each turn uses your plan)", hint: "what done looks like" };
+
 export function useSlashMenu(agentId: string, draft: string, setDraft: (value: string) => void) {
-  const commands = useAgentCommands(agentId);
+  const agentCommands = useAgentCommands(agentId);
+  const goals = useStore().settings?.goals !== false;
+  // C22: Arcex's own /goal comes first, in place of any the agent has, while goals are on.
+  const commands = goals ? [GOAL_COMMAND, ...agentCommands.filter((command) => command.name !== "goal")] : agentCommands;
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const list = useRef<HTMLUListElement>(null);
