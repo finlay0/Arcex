@@ -286,6 +286,8 @@ export type Settings = {
   keepAwake: boolean;
   /** Threads that were working when Arcex closed or its engine stopped carry on by themselves when it starts again. */
   resume: boolean;
+  /** Which versions an installed Arcex updates to: finished ones, or beta versions as well (D2). */
+  updateTrack: "stable" | "beta";
 };
 
 /** When a schedule runs, in local time ("09:00"). `day` is 0 for Sunday to 6 for Saturday. */

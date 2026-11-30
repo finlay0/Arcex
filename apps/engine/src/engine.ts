@@ -1309,6 +1309,7 @@ export function createEngine(
       if (params.codeFont !== undefined) next.codeFont = String(params.codeFont).replace(/[^\w .-]/g, "").trim().slice(0, 60);
       if (params.welcomed !== undefined) next.welcomed = params.welcomed === true;
       if (params.resume !== undefined) next.resume = params.resume === true;
+      if (params.updateTrack !== undefined && ["stable", "beta"].includes(params.updateTrack)) next.updateTrack = params.updateTrack;
       settings = next;
       db.saveSettings(settings);
       emit({ event: "settings", settings, agents: agentList(settings) });

@@ -497,6 +497,7 @@ export function App() {
     window.arcex?.setWorking?.(workingCount, settings?.keepAwake !== false);
   }, [workingCount, settings?.keepAwake]);
   useEffect(() => window.arcex?.setBackground?.(settings?.background === true), [settings?.background]);
+  useEffect(() => window.arcex?.setUpdateTrack?.(settings?.updateTrack ?? "stable"), [settings?.updateTrack]);
   // Tell the user when a thread finishes or needs them while they are looking elsewhere, and tell screen readers
   // always (D13), in a polite live region that speaks without moving focus.
   const lastStates = useRef(new Map<string, Thread["state"]>());

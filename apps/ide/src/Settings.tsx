@@ -340,6 +340,11 @@ export function SettingsView(props: {
                     <Switch on={settings.background === true} onChange={(background) => set({ background })} label="Keep running when the window closes" />
                   </Row>
                 )}
+                {window.arcex?.setUpdateTrack && (
+                  <Row title="Updates" hint="Beta versions arrive sooner and may have rough edges. Switching back to Stable waits for the next finished version rather than going back a version.">
+                    <Choice value={settings.updateTrack ?? "stable"} options={[["stable", "Stable"], ["beta", "Beta"]]} onChange={(updateTrack) => set({ updateTrack })} />
+                  </Row>
+                )}
                 <Row title="Pick up after Arcex closes" hint="Threads that were working when Arcex closed or stopped carry on by themselves when it opens again (within a day). The thread says when this happens. It uses your plan as the turn would have.">
                   <Switch on={settings.resume !== false} onChange={(resume) => set({ resume })} label="Pick up after Arcex closes" />
                 </Row>

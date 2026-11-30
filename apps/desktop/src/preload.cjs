@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld("arcex", {
   },
   // D8: closing the window keeps Arcex running in the tray.
   setBackground: (on) => ipcRenderer.send("background", on === true),
+  // Installed builds that update themselves: stable versions only, or betas as well (D2). Absent elsewhere.
+  ...(ipcRenderer.sendSync("updates-installed") === true ? { setUpdateTrack: (track) => ipcRenderer.send("update-track", track === "beta" ? "beta" : "stable") } : {}),
   // arcex:// links (D6): the client listens, then says it is ready for one.
   onOpenLink: (callback) => {
     ipcRenderer.removeAllListeners("open-link");

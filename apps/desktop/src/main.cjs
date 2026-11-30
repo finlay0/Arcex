@@ -373,6 +373,11 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     await ensureEngine();
   });
   const fromWorkspace = (event) => event.sender === win.webContents && event.senderFrame?.parent === null && event.senderFrame.url.startsWith(engineUrl);
+  // Whether this copy updates itself from the release feed, and which versions it takes (D2).
+  ipcMain.on("updates-installed", (event) => (event.returnValue = !!installed?.setTrack));
+  ipcMain.on("update-track", (event, track) => {
+    if (fromWorkspace(event)) installed?.setTrack?.(track === "beta" ? "beta" : "stable");
+  });
   ipcMain.handle("update-check", (event) => (!fromWorkspace(event) ? null : installed ? installed.check() : checkForUpdate()));
   ipcMain.handle("update-app", (event) => {
     if (!fromWorkspace(event)) return { error: "Only the Arcex workspace can update." };

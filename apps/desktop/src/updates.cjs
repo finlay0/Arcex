@@ -35,6 +35,15 @@ function createInstalledUpdates(getWindow) {
       if (!state.ready && Date.now() - lastCheck > CHECK_EVERY) look();
       return { behind: 0, changed: false, version: state.version, ready: state.ready, percent: state.percent, notes: state.notes };
     },
+    /** Stable versions only, or betas too. Changing it looks again straight away; it never goes back a version. */
+    setTrack(track) {
+      const beta = track === "beta";
+      if (autoUpdater.allowPrerelease === beta) return;
+      autoUpdater.allowPrerelease = beta;
+      autoUpdater.channel = beta ? "beta" : "latest";
+      autoUpdater.allowDowngrade = false;
+      if (!state.ready) look();
+    },
     install() {
       if (!state.ready) return { error: "No update is downloaded yet." };
       // Silent install, then open Arcex again. Runs after this reply reaches the window.
