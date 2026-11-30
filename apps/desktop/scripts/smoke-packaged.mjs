@@ -123,8 +123,9 @@ await check("terminal starts a shell", async () => {
 for (const adapter of ["claude-agent-acp", "codex-acp"]) {
   await check(`${adapter} answers initialize`, async () => {
     const request = `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`;
-    // The engine always names the user's own Claude Code and Codex (vendorCli.ts); initialize doesn't run them.
-    const output = await node([path.join(resources, "engine", "adapters", `${adapter}.mjs`)], { input: request, until: /"protocolVersion"/, env: { CLAUDE_CODE_EXECUTABLE: "claude", CODEX_PATH: "codex" } });
+    // The engine always names the user's own Claude Code and Codex (vendorCli.ts). Codex's adapter starts Codex
+    // straight away, so it must be installed where this runs (the workflow installs it); Claude's waits for a session.
+    const output = await node([path.join(resources, "engine", "adapters", `${adapter}.mjs`)], { input: request, until: /"protocolVersion"/, env: { CLAUDE_CODE_EXECUTABLE: "claude", CODEX_PATH: process.env.CODEX_PATH ?? "codex" } });
     return output.match(/"protocolVersion":\d+/)?.[0] ?? "answered";
   });
 }
@@ -143,10 +144,14 @@ await check("app opens a window (hidden) and draws the client", async () => {
       ARCEX_ENGINE_PORT: "0",
     };
     delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(exe, process.platform === "linux" ? ["--no-sandbox"] : [], { env, stdio: "ignore" });
+    const child = spawn(exe, process.platform === "linux" ? ["--no-sandbox"] : [], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output = (output + chunk).slice(-3000)));
+    child.stderr.on("data", (chunk) => (output = (output + chunk).slice(-3000)));
     const timer = setTimeout(() => {
       child.kill();
-      reject(new Error("the app didn't save its picture within 60 s"));
+      reject(new Error(`the app didn't save its picture within 60 s. Its output:
+${output}`));
     }, 60_000);
     child.on("exit", () => {
       clearTimeout(timer);

@@ -33,6 +33,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Electron's own program (its install script doesn't run here)
         run: node apps/desktop/node_modules/electron/install.js && ls apps/desktop/node_modules/electron/dist
+      - name: Codex, which its adapter starts at once (signed out is fine)
+        run: npm install -g @openai/codex
       - name: Linux packages for the AppImage and a screen to draw on
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfuse2 xvfb
