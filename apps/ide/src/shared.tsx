@@ -8,6 +8,8 @@ declare global {
       checkForUpdate?(): Promise<UpdateInfo | null>;
       update?(): Promise<{ ok?: true; error?: string; detail?: string }>;
       onUpdateReady?(callback: () => void): void;
+      /** The desktop's operating system ("win32", "darwin", "linux"). */
+      platform?: string;
       pickElement?(): Promise<PickedElement | null>;
       cancelPick?(): Promise<void> };
   }

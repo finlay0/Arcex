@@ -135,6 +135,10 @@ kbd { font: 11.500px "Geist", sans-serif; white-space: nowrap; flex: none; }
 .main { min-width: 0; min-height: 0; display: grid; grid-template-rows: 64px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); background: var(--page); }
 .top { display: flex; align-items: center; gap: 8px; padding: 0 16px 0 18px; border-bottom: 1px solid var(--line); -webkit-app-region: drag; }
 .desktop .top { padding-right: 150px; }
+/* macOS: the window buttons sit top left (trafficLightPosition in main.cjs), so the room goes there instead. */
+.desktop.mac .top { padding-right: 16px; }
+.desktop.mac .brand { padding-left: 84px; }
+.desktop.mac.noside .top { padding-left: 88px; }
 .top h1 { margin: 0; font-size: 16px; font-weight: 500; }
 .top .sub { color: var(--ink-2); font-size: 16px; margin-left: 6px; flex: 0 1 auto; }
 .top .slash { color: var(--ink-4); }

@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Schedule, ScheduleWhen } from "@arcex/contracts";
 
 /**
- * Prompts that run on a schedule. Finlay chose (November 22) to have them run even when Arcex is closed: on Windows,
- * each schedule gets a task in Task Scheduler that starts the engine with no window, runs the prompt as a normal
- * thread, and exits when it's done. When Arcex is open, the run goes to the open engine instead. Elsewhere, or if the
- * task can't be made, the open engine runs schedules itself.
+ * Prompts that run on a schedule. Finlay chose (November 22) to have them run even when Arcex is closed: each schedule
+ * gets a task in Task Scheduler (Windows) or a launchd agent (macOS) that starts the engine with no window, runs the
+ * prompt as a normal thread, and exits when it's done. When Arcex is open, the run goes to the open engine instead.
+ * Elsewhere, or if the task can't be made, the open engine runs schedules itself.
  */
 
 /** How to start this engine from a scheduled task. */
@@ -112,8 +112,9 @@ function schtasks(args: string[]): Promise<{ ok: boolean; output: string }> {
   });
 }
 
-/** Creates or replaces the schedule's task. Throws with Task Scheduler's reason when it can't. */
+/** Creates or replaces the schedule's task. Throws with the system's reason when it can't. */
 export async function saveTask(schedule: Schedule, launch: Launch): Promise<void> {
+  if (process.platform === "darwin") return saveAgent(schedule, launch);
   const file = path.join(os.tmpdir(), `arcex-task-${schedule.id}.xml`);
   // Task Scheduler reads its XML as UTF-16.
   await writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(taskXml(schedule, launch), "utf16le")]));
@@ -126,5 +127,74 @@ export async function saveTask(schedule: Schedule, launch: Launch): Promise<void
 }
 
 export async function removeTask(id: string): Promise<void> {
+  if (process.platform === "darwin") return removeAgent(id);
   await schtasks(["/Delete", "/F", "/TN", taskName(id)]);
+}
+
+// macOS: a launchd agent per schedule in ~/Library/LaunchAgents. launchd runs a calendar job that was missed while the
+// Mac slept once it wakes, which matches the Windows task's catch-up.
+const agentLabel = (id: string) => `dev.arcex.schedule-${id}`;
+const agentFile = (id: string) => path.join(os.homedir(), "Library", "LaunchAgents", `${agentLabel(id)}.plist`);
+const plistText = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const plistString = (value: string) => `<string>${plistText(value)}</string>`;
+const plistDict = (entries: Record<string, number>) => `<dict>${Object.entries(entries).map(([key, value]) => `<key>${key}</key><integer>${value}</integer>`).join("")}</dict>`;
+
+function calendar(when: ScheduleWhen): string {
+  if (when.kind === "hourly") return `<key>StartInterval</key><integer>${when.every * 3600}</integer>`;
+  const [hours, minutes] = when.time.split(":").map(Number) as [number, number];
+  const at = { Hour: hours, Minute: minutes };
+  if (when.kind === "daily") return `<key>StartCalendarInterval</key>${plistDict(at)}`;
+  const days = when.kind === "weekly" ? [when.day] : [1, 2, 3, 4, 5];
+  return `<key>StartCalendarInterval</key><array>${days.map((day) => plistDict({ Weekday: day, ...at })).join("")}</array>`;
+}
+
+/** The agent: start the engine for this schedule, with the PATH Arcex has, so the user's agents are found. */
+export function agentPlist(schedule: Schedule, launch: Launch): string {
+  const args = [launch.node, ...launch.args, "--run-schedule", schedule.id, "--data-dir", launch.dataDir];
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>${plistString(agentLabel(schedule.id))}
+  <key>ProgramArguments</key><array>${args.map(plistString).join("")}</array>
+  <key>WorkingDirectory</key>${plistString(launch.cwd)}
+  <key>EnvironmentVariables</key><dict><key>PATH</key>${plistString(process.env.PATH ?? "/usr/bin:/bin")}</dict>
+  ${calendar(schedule.when)}
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>
+`;
+}
+
+function launchctl(args: string[]): Promise<{ ok: boolean; output: string }> {
+  return new Promise((resolve) => {
+    const child = spawn("launchctl", args);
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    child.on("error", (error) => resolve({ ok: false, output: error.message }));
+    child.on("close", (code) => resolve({ ok: code === 0, output: output.trim() }));
+  });
+}
+
+const domain = () => `gui/${process.getuid?.() ?? 501}`;
+
+async function saveAgent(schedule: Schedule, launch: Launch): Promise<void> {
+  await removeAgent(schedule.id);
+  // A schedule that's switched off keeps no agent; switching it on makes one again.
+  if (!schedule.on) return;
+  await mkdir(path.dirname(agentFile(schedule.id)), { recursive: true });
+  await writeFile(agentFile(schedule.id), agentPlist(schedule, launch));
+  const result = await launchctl(["bootstrap", domain(), agentFile(schedule.id)]);
+  if (!result.ok) {
+    await rm(agentFile(schedule.id), { force: true }).catch(() => {});
+    throw new Error(result.output.trim().split("\n").pop()?.slice(0, 300) || "launchd refused it");
+  }
+}
+
+async function removeAgent(id: string): Promise<void> {
+  await launchctl(["bootout", `${domain()}/${agentLabel(id)}`]);
+  await rm(agentFile(id), { force: true }).catch(() => {});
 }

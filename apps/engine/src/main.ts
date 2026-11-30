@@ -113,9 +113,9 @@ const engine = createEngine(openDb(dataDir), about, connector, (message) => {
   for (const socket of sockets) socket.send(data);
 }, account, {
   browser: browserBridge,
-  // On Windows, schedules get a Task Scheduler task that starts this engine the same way it runs now.
-  // Installed, Arcex.exe starts the engine itself when given --run-schedule (ARCEX_APP_EXE comes from the desktop shell).
-  ...(process.platform === "win32"
+  // On Windows and macOS, schedules get a task (Task Scheduler or launchd) that starts this engine the same way it runs
+  // now. Installed, the app starts the engine itself when given --run-schedule (ARCEX_APP_EXE comes from the shell).
+  ...(process.platform === "win32" || process.platform === "darwin"
     ? { launch: process.env.ARCEX_APP_EXE
       ? { node: process.env.ARCEX_APP_EXE, args: [], cwd: path.dirname(process.env.ARCEX_APP_EXE), dataDir }
       : { node: process.execPath, args: ["--import", "tsx", "src/main.ts"], cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), dataDir } }

@@ -48,8 +48,12 @@ run("pnpm", ["--filter", "@arcex/engine", "deploy", "--prod", "--legacy", "--con
 for (const extra of ["src", "tests", "tsconfig.json", "apps"]) rmSync(path.join(stage, "engine", extra), { recursive: true, force: true });
 prune(path.join(stage, "engine"));
 // Claude Code's and Codex's own programs (over 800 MB): the installed app runs the user's copies instead (vendorCli.ts).
-for (const vendor of ["@anthropic-ai/claude-agent-sdk-win32-x64", "@anthropic-ai/claude-agent-sdk-win32-arm64", "@openai/codex", "@openai/codex-win32-x64", "@openai/codex-win32-arm64"]) {
-  rmSync(path.join(stage, "engine", "node_modules", vendor), { recursive: true, force: true });
+for (const scope of ["@anthropic-ai", "@openai"]) {
+  const dir = path.join(stage, "engine", "node_modules", scope);
+  if (!existsSync(dir)) continue;
+  for (const name of readdirSync(dir)) {
+    if (/^claude-agent-sdk-|^codex($|-)/.test(name)) rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
 }
 
 /**
@@ -129,7 +133,11 @@ if (onlyStage) process.exit(0);
 
 const feed = process.env.ARCEX_RELEASE_FEED ?? `https://github.com/${RELEASES}/releases/latest/download`;
 if (publish && process.env.ARCEX_RELEASE_FEED) throw new Error("A published build must use the public feed; unset ARCEX_RELEASE_FEED.");
-const builder = ["exec", "electron-builder", "--win", "nsis", "--publish", "never", "-c.publish.provider=generic", `-c.publish.url=${feed}`];
+// Each system builds its own app: Windows the installer, macOS a disk image and a zip for this Mac's chip, Linux an
+// AppImage. Native packages (the terminal, dictation) are the build machine's, so a Mac build is made on a Mac.
+const target = process.platform === "win32" ? ["--win", "nsis"] : process.platform === "darwin" ? ["--mac", "dmg", "zip", `--${process.arch}`] : ["--linux", "AppImage"];
+if (publish && process.platform !== "win32") throw new Error("Only Windows builds are published so far; Mac builds wait for signing (D3).");
+const builder = ["exec", "electron-builder", ...target, "--publish", "never", "-c.publish.provider=generic", `-c.publish.url=${feed}`];
 // The notes go into latest.yml, which is where installed copies read them for the Update button's tooltip.
 // A file, because electron-builder runs through the shell here and would split the text at its spaces.
 if (notes) {

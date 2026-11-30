@@ -27,6 +27,7 @@
     },
     "files": [
       "src/**/*",
+      "resources/icon.png",
       "package.json"
     ],
     "asar": true,
@@ -55,6 +56,31 @@
       "shortcutName": "Arcex",
       "createDesktopShortcut": false
     },
-    "afterPack": "scripts/after-pack.cjs"
+    "afterPack": "scripts/after-pack.cjs",
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "resources/icon.png",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "Arcex-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Arcex uses the microphone for voice dictation in the message box. Speech becomes text on this Mac."
+      }
+    },
+    "dmg": {
+      "title": "Arcex"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "resources/icon.png",
+      "category": "Development",
+      "artifactName": "Arcex-${version}-linux-${arch}.${ext}"
+    }
   }
 }

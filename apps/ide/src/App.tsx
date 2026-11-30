@@ -699,7 +699,7 @@ export function App() {
   const needle = query.trim().toLowerCase();
 
   return (
-    <div className={window.arcex ? "app desktop" : "app"}>
+    <div className={["app", window.arcex && "desktop", window.arcex?.platform === "darwin" && "mac", !sidebar && "noside"].filter(Boolean).join(" ")}>
       <div style={{ position: "absolute", width: 0, height: 0 }} dangerouslySetInnerHTML={{ __html: sprite }} />
       <div className="sronly" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
 

@@ -1,6 +1,6 @@
 // Desktop shell: starts the engine, then shows the client the engine serves.
 const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, powerSaveBlocker, safeStorage, screen, shell } = require("electron");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
 const path = require("node:path");
@@ -16,7 +16,25 @@ else if (packaged) app.setPath("userData", path.join(app.getPath("appData"), "Ar
 const engineDir = packaged ? path.join(process.resourcesPath, "engine") : path.resolve(__dirname, "../../engine");
 const repoDir = path.resolve(__dirname, "../../..");
 const { createInstalledUpdates } = require("./updates.cjs");
-const installed = packaged ? createInstalledUpdates(() => mainWindow) : null;
+// macOS only installs updates into a signed app (D3), so an unsigned Mac build doesn't look for them.
+const installed = !packaged ? null : process.platform === "darwin"
+  ? { check: () => ({ behind: 0, changed: false }), install: () => ({ error: "Download the new version from the Arcex releases page." }) }
+  : createInstalledUpdates(() => mainWindow);
+
+// macOS and Linux start an app from the Dock or Finder with a bare PATH (/usr/bin:/bin), so the agents people installed
+// with Homebrew, npm or their own installers (claude, codex, node) wouldn't be found. The login shell knows the real one.
+function loginShellPath() {
+  if (process.platform === "win32") return;
+  const shellPath = process.env.SHELL || (process.platform === "darwin" ? "/bin/zsh" : "/bin/bash");
+  const marker = "__ARCEX_PATH__";
+  const result = spawnSync(shellPath, ["-ilc", `printf '${marker}%s' "$PATH"`], { encoding: "utf8", timeout: 5000, env: { ...process.env, ELECTRON_RUN_AS_NODE: "" } });
+  const found = String(result.stdout ?? "").split(marker).pop()?.trim() ?? "";
+  const home = app.getPath("home");
+  const extra = [path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const parts = [...found.split(":"), ...(process.env.PATH ?? "").split(":"), ...extra].filter((part) => part && part.startsWith("/"));
+  process.env.PATH = [...new Set(parts)].join(":");
+}
+loginShellPath();
 
 // ── Updating a build that runs from source.
 // Arcex is being built from inside Arcex, so "Update" means: take the latest code (pulled from GitHub when this
@@ -223,6 +241,13 @@ const sendLink = () => {
   pendingLink = null;
 };
 if (packaged && !scheduled) app.setAsDefaultProtocolClient("arcex");
+app.on("open-url", (event, link) => {
+  event.preventDefault();
+  if (!/^arcex:\/\//i.test(link) || link.length >= 8000) return;
+  pendingLink = link;
+  sendLink();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+});
 app.on("second-instance", (_event, argv) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -279,7 +304,10 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     show: !process.env.ARCEX_HIDDEN,
     // The client draws the title bar. Windows keeps its own minimise, maximise and close buttons on top of it.
     titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#0e0e10", symbolColor: "#f4f4f5", height: 63 },
+    // Windows and Linux draw their buttons over the top right; macOS keeps its own, top left, in line with the header.
+    ...(process.platform === "darwin"
+      ? { trafficLightPosition: { x: 20, y: 24 } }
+      : { titleBarOverlay: { color: "#0e0e10", symbolColor: "#f4f4f5", height: 63 } }),
     // plugins: Chromium's PDF viewer, for PDF previews in the file viewer (P8).
     webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
   });
@@ -313,7 +341,8 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   };
   const ensureTray = async () => {
     if (tray) return;
-    const icon = packaged ? await app.getFileIcon(process.execPath, { size: "small" }) : nativeImage.createFromPath(path.join(__dirname, "..", "resources", "icon.png")).resize({ width: 16, height: 16 });
+    // On a Mac the file icon of the app's program is a blank one, so the bundled mark is used there.
+    const icon = packaged && process.platform !== "darwin" ? await app.getFileIcon(process.execPath, { size: "small" }) : nativeImage.createFromPath(path.join(__dirname, "..", "resources", "icon.png")).resize({ width: 16, height: 16 });
     if (tray || !background) return;
     tray = new Tray(icon);
     tray.setToolTip("Arcex");

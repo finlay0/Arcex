@@ -1,0 +1,55 @@
+name: Desktop builds
+# Builds the Arcex desktop app on macOS (Apple silicon and Intel) and Linux, then checks each build without showing
+# anything (apps/desktop/scripts/smoke-packaged.mjs). Run by hand; the builds are kept as artifacts for a week and
+# are never published from here. Windows builds are made and published from Finlay's PC (`package -- --publish`).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mac-arm64
+            os: macos-15
+          - name: mac-x64
+            os: macos-15-intel
+          - name: linux-x64
+            os: ubuntu-24.04
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Linux packages for the AppImage and a screen to draw on
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfuse2 xvfb
+      - name: Build
+        run: node apps/desktop/scripts/package.mjs
+      - name: Check the build
+        if: runner.os != 'Linux'
+        run: node apps/desktop/scripts/smoke-packaged.mjs
+      - name: Check the build
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node apps/desktop/scripts/smoke-packaged.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arcex-${{ matrix.name }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            apps/desktop/build/out/*.dmg
+            apps/desktop/build/out/*.zip
+            apps/desktop/build/out/*.AppImage
+            apps/desktop/build/out/smoke.png

@@ -1364,7 +1364,7 @@ export function createEngine(
           schedule.background = "task";
         } catch (error) {
           schedule.background = "failed";
-          schedule.problem = `Windows couldn't set it to run while Arcex is closed (${error instanceof Error ? error.message : String(error)}). It runs while Arcex is open.`;
+          schedule.problem = `${process.platform === "darwin" ? "macOS" : "Windows"} couldn't set it to run while Arcex is closed (${error instanceof Error ? error.message : String(error)}). It runs while Arcex is open.`;
         }
       }
       schedules.set(schedule.id, schedule);
