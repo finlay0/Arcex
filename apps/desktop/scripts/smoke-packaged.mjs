@@ -6,7 +6,7 @@
 // 3. The terminal's native package starts a shell.
 // 4. Both agent adapters answer an ACP initialize (no sign-in needed for that).
 // 5. The app opens a hidden window and saves a picture of it (ARCEX_SHOT), written to build/out/smoke.png.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -151,9 +151,18 @@ await check("app opens a window and draws the client", async () => {
     child.stdout.on("data", (chunk) => (output = (output + chunk).slice(-3000)));
     child.stderr.on("data", (chunk) => (output = (output + chunk).slice(-3000)));
     const timer = setTimeout(() => {
+      // On a Mac, where the main thread waits says why it stalled.
+      let stack = "";
+      if (process.platform === "darwin" && child.pid) {
+        const sampled = spawnSync("sample", [String(child.pid), "2", "-mayDie"], { encoding: "utf8", timeout: 30_000 });
+        const text = `${sampled.stdout ?? ""}`;
+        const main = text.indexOf("Thread_");
+        stack = main === -1 ? text.slice(0, 4000) : text.slice(main, main + 6000);
+      }
       child.kill();
       reject(new Error(`the app didn't save its picture within 60 s. Its output:
-${output}`));
+${output}
+${stack}`));
     }, 60_000);
     child.on("exit", () => {
       clearTimeout(timer);
