@@ -10,6 +10,7 @@ import { TerminalTab } from "./TerminalTab.tsx";
 import { Stash } from "./Stash.tsx";
 import { Aside } from "./Aside.tsx";
 import { useMentionMenu } from "./MentionMenu.tsx";
+import { matches } from "./keys.ts";
 import { ContextChips, MENTION_TYPE, dragMention, dropMention, fileMention, showThreadMentions } from "./ContextChips.tsx";
 import { AttachmentChip, useAttachments } from "./Attachments.tsx";
 import { Md } from "./md.tsx";
@@ -752,7 +753,7 @@ export function Conversation(props: {
   useEffect(() => {
     if (!thread) return;
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "f" && !document.querySelector(".palette")) {
+      if (matches(event, "find") && !document.querySelector(".palette, .keyrecord")) {
         // In split view only the pane the user is in answers.
         const pane = flow.current?.closest(".pane");
         const other = [...document.querySelectorAll(".pane")].find((entry) => entry !== pane && entry.contains(document.activeElement));

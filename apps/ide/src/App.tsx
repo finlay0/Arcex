@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProviderStatus, Thread } from "@arcex/contracts";
 import type { Choice } from "./ModelPicker.tsx";
 import { dragMention, threadMention } from "./ContextChips.tsx";
+import { actionOf, shown, useKeys } from "./keys.ts";
 import { SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
 import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
@@ -163,6 +164,7 @@ export function App() {
     }
   });
   const [showSnoozed, setShowSnoozed] = useState<Set<string>>(new Set());
+  const keys = useKeys();
   // S12: folders dropped on the sidebar become projects (or open, if they already are one).
   const [folderDrop, setFolderDrop] = useState(false);
   const addDroppedFolders = async (dropped: File[]) => {
@@ -432,27 +434,29 @@ export function App() {
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-        if (document.querySelector(".mpop, .menu, .palette")) return;
-        event.preventDefault();
-        return stepThread.current(event.key === "ArrowUp" ? -1 : 1);
-      }
       if (event.key === "Escape" && overlayRef.current && !document.querySelector(".mpop, .menu, .palette")) return backRef.current();
-      if (!event.ctrlKey && !event.metaKey) return;
-      if (event.key === "b") setSidebar((open) => !open);
-      else if (event.key === "j") setPanel((open) => !(open ?? detailsDefault.current));
-      else if (event.key === "n") screenRef.current({ kind: "thread", threadId: null });
-      else if (event.key === ",") screenRef.current({ kind: "settings", section: "general" });
-      else if (event.key === "k") setPalette((open) => !open);
-      else if (event.key === "/") screenRef.current({ kind: "settings", section: "shortcuts" });
-      else if (event.key === "l") (document.querySelector(".composer textarea") as HTMLTextAreaElement | null)?.focus();
-      else if (event.shiftKey && event.key.toLowerCase() === "t") reopenRef.current();
-      else if (event.shiftKey && event.key.toLowerCase() === "f") setFileSearch(true);
-      else if (event.key === "`" && terminalOn.current) {
+      // X6: shortcuts come from the keymap, which the user can change. A shortcut being recorded is left alone.
+      if (document.querySelector(".keyrecord")) return;
+      const action = actionOf(event);
+      if (!action || action === "find") return;
+      if (action === "prevThread" || action === "nextThread") {
+        if (document.querySelector(".mpop, .menu, .palette")) return;
+        stepThread.current(action === "prevThread" ? -1 : 1);
+      }
+      else if (action === "sidebar") setSidebar((open) => !open);
+      else if (action === "panel") setPanel((open) => !(open ?? detailsDefault.current));
+      else if (action === "newThread") screenRef.current({ kind: "thread", threadId: null });
+      else if (action === "settings") screenRef.current({ kind: "settings", section: "general" });
+      else if (action === "palette") setPalette((open) => !open);
+      else if (action === "shortcuts") screenRef.current({ kind: "settings", section: "shortcuts" });
+      else if (action === "focusBox") (document.querySelector(".composer textarea") as HTMLTextAreaElement | null)?.focus();
+      else if (action === "reopen") reopenRef.current();
+      else if (action === "searchFiles") setFileSearch(true);
+      else if (action === "terminal") {
+        if (!terminalOn.current) return;
         setPanel(true);
         setTab("terminal");
       }
-      else return;
       event.preventDefault();
     };
     window.addEventListener("keydown", onKey);
@@ -644,14 +648,14 @@ export function App() {
     const settingsAt = (section: Section, label: string, icon = "gear"): PaletteEntry => ({ id: `settings:${section}`, group: "Settings", label, icon, run: () => setScreen({ kind: "settings", section }) });
     return [
       ...waiting.map((t) => threadEntry(t, "Needs you")),
-      { id: "new-thread", group: "Actions", label: "New thread", icon: "plus", keys: "Ctrl N", run: () => newThreadIn(project?.id ?? null) },
+      { id: "new-thread", group: "Actions", label: "New thread", icon: "plus", keys: shown(keys.newThread), run: () => newThreadIn(project?.id ?? null) },
       { id: "new-project", group: "Actions", label: "New project", icon: "folder", run: () => setScreen({ kind: "new-project" }) },
       ...(project ? [{ id: "review", group: "Actions", label: `Review unsaved changes in ${project.name}`, icon: "search", run: () => void startThread(REVIEW_PROMPT).catch(fail) }] : []),
-      { id: "sidebar", group: "Actions", label: sidebar ? "Hide sidebar" : "Show sidebar", icon: "sidebar", keys: "Ctrl B", run: () => setSidebar(!sidebar) },
+      { id: "sidebar", group: "Actions", label: sidebar ? "Hide sidebar" : "Show sidebar", icon: "sidebar", keys: shown(keys.sidebar), run: () => setSidebar(!sidebar) },
       ...(project ? [
-        { id: "details", group: "Actions", label: panelOpen && tab === "details" ? "Hide details panel" : "Show details panel", icon: "panel", keys: "Ctrl J", run: () => { setPanel(!(panelOpen && tab === "details")); setTab("details"); } },
+        { id: "details", group: "Actions", label: panelOpen && tab === "details" ? "Hide details panel" : "Show details panel", icon: "panel", keys: shown(keys.panel), run: () => { setPanel(!(panelOpen && tab === "details")); setTab("details"); } },
         { id: "browser", group: "Actions", label: "Show the project's browser", icon: "globe", run: () => { setPanel(true); setTab("browser"); } },
-        ...(settings?.terminal ? [{ id: "terminal", group: "Actions", label: "Show the terminal", icon: "code", keys: "Ctrl `", run: () => { setPanel(true); setTab("terminal"); } }] : []),
+        ...(settings?.terminal ? [{ id: "terminal", group: "Actions", label: "Show the terminal", icon: "code", keys: shown(keys.terminal), run: () => { setPanel(true); setTab("terminal"); } }] : []),
       ] : []),
       { id: "toolbox", group: "Actions", label: "Open the toolbox", icon: "box", run: () => setScreen({ kind: "toolbox" }) },
       { id: "schedules", group: "Actions", label: "Schedules", icon: "bell", run: () => setScreen({ kind: "schedules" }) },
@@ -705,7 +709,7 @@ export function App() {
         </div>
         <nav className="nav">
           <button className="newbtn" onClick={() => newThreadIn(null)}>
-            <Icon name="plus" /> New thread <kbd>Ctrl N</kbd>
+            <Icon name="plus" /> New thread <kbd>{shown(keys.newThread)}</kbd>
           </button>
           <button className="row" aria-current={view.kind === "toolbox"} onClick={() => setScreen({ kind: "toolbox" })}>
             <Icon name="box" /> Tools
@@ -720,7 +724,7 @@ export function App() {
             <Icon name="gear" /> Settings
           </button>
           <button className="row" onClick={() => setPalette(true)}>
-            <Icon name="search" /> Search <kbd>Ctrl K</kbd>
+            <Icon name="search" /> Search <kbd>{shown(keys.palette)}</kbd>
           </button>
         </nav>
         <div

@@ -4,6 +4,7 @@ import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, M
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
 import { Account } from "./Account.tsx";
+import { KEY_ACTIONS, changed, comboOf, refusal, resetKeys, setKey, shown, useKeys, type KeyAction } from "./keys.ts";
 import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
 import { forgetModels } from "./ModelPicker.tsx";
 
@@ -440,22 +441,13 @@ export function SettingsView(props: {
           {props.section === "shortcuts" && (
             <>
               <h2>Shortcuts</h2>
+              <p className="sdesc">Click a shortcut to change it, then press the new keys. Changes are kept on this computer.</p>
+              <ShortcutList terminal={settings.terminal} />
+              <h3>Fixed</h3>
               <div className="card">
                 {([
-                  ["New thread", "Ctrl N"],
-                  ["Previous or next thread", "Alt ↑ ↓"],
-                  ["Reopen the thread you last left", "Ctrl Shift T"],
-                  ["Search in the project's files", "Ctrl Shift F"],
                   ["Make everything bigger or smaller", "Ctrl + / Ctrl −"],
                   ["Back to the usual size", "Ctrl 0"],
-                  ["Search threads, messages, settings and actions", "Ctrl K"],
-                  ["Find in this thread", "Ctrl F"],
-                  ["Type a message", "Ctrl L"],
-                  ["Show or hide the sidebar", "Ctrl B"],
-                  ["Show or hide the details panel", "Ctrl J"],
-                  ...(settings.terminal ? [["Show the terminal", "Ctrl `"]] : []),
-                  ["Settings", "Ctrl ,"],
-                  ["This list", "Ctrl /"],
                   ["Back from Settings or the Toolbox", "Esc"],
                 ] as string[][]).map(([what, keys]) => (
                   <Row key={what} title={what!}>
@@ -585,6 +577,56 @@ function UsageView({ agents, openThread, fail }: { agents: Agent[]; openThread(i
           </div>
         </>
       )}
+    </>
+  );
+}
+
+/** X6: every shortcut that can change, each a button that records the next keys pressed. */
+function ShortcutList({ terminal }: { terminal: boolean }) {
+  const keys = useKeys();
+  const [recording, setRecording] = useState<KeyAction | null>(null);
+  const [problem, setProblem] = useState<{ action: KeyAction; text: string } | null>(null);
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") return setRecording(null);
+      const combo = comboOf(event);
+      if (!combo) return;
+      const why = refusal(recording, combo);
+      if (why) return setProblem({ action: recording, text: why });
+      setKey(recording, combo);
+      setProblem(null);
+      setRecording(null);
+    };
+    // Captured first, so the app's own shortcuts don't also run.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recording]);
+  const anyChanged = KEY_ACTIONS.some((action) => changed(action.id));
+  return (
+    <>
+      <div className="card">
+        {KEY_ACTIONS.filter((action) => terminal || action.id !== "terminal").map((action) => (
+          <Row key={action.id} title={action.label} hint={problem?.action === action.id ? problem.text : undefined}>
+            {changed(action.id) && recording !== action.id && (
+              <button className="btn ghost" onClick={() => setKey(action.id, null)} title={`Back to ${shown(KEY_ACTIONS.find((entry) => entry.id === action.id)!.key)}`}>Reset</button>
+            )}
+            <button
+              className={recording === action.id ? "keybtn keyrecord" : "keybtn"}
+              aria-label={`${action.label}: ${shown(keys[action.id])}. Click to change`}
+              onClick={() => {
+                setProblem(null);
+                setRecording(recording === action.id ? null : action.id);
+              }}
+            >
+              {recording === action.id ? "Press the new keys…" : <span className="keys">{shown(keys[action.id]).split(" ").map((key) => <kbd key={key}>{key}</kbd>)}</span>}
+            </button>
+          </Row>
+        ))}
+      </div>
+      {anyChanged && <p><button className="link" onClick={resetKeys}>Put every shortcut back</button></p>}
     </>
   );
 }
