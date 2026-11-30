@@ -403,7 +403,9 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     if (event.sender !== win.webContents) return;
     const zoom = Math.min(1.75, Math.max(0.7, Number(factor) || 1));
     win.webContents.setZoomFactor(zoom);
-    win.setTitleBarOverlay({ height: Math.round(63 * zoom) });
+    // macOS has no drawn overlay (setTitleBarOverlay throws there); its own buttons move to stay centred instead.
+    if (process.platform === "darwin") win.setWindowButtonPosition({ x: 20, y: Math.round((63 * zoom - 14) / 2) });
+    else win.setTitleBarOverlay({ height: Math.round(63 * zoom) });
   });
   win.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
@@ -414,7 +416,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   });
   ipcMain.on("set-theme", (_event, theme) => {
     const dark = theme === "dark";
-    win.setTitleBarOverlay({ color: dark ? "#0e0e10" : "#fafafa", symbolColor: dark ? "#f4f4f5" : "#111113" });
+    if (process.platform !== "darwin") win.setTitleBarOverlay({ color: dark ? "#0e0e10" : "#fafafa", symbolColor: dark ? "#f4f4f5" : "#111113" });
     win.setBackgroundColor(dark ? "#0b0b0c" : "#f1f1f2");
   });
   // Web links open in the user's own browser, never inside the app window. Only http and https are passed on.
