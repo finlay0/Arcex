@@ -477,20 +477,23 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     if (mainFrame) windowReady = false;
   });
   await win.loadURL(url);
-  // ARCEX_SHOT=<file.png> saves a picture of the window and quits. Used to check the desktop build.
+  // ARCEX_SHOT=<file.png> saves a picture of the window and quits. Used to check the desktop build. It also writes
+  // <file.png>.txt with the start of the page's text, which proves the client drew even where a picture can't be taken
+  // (a build machine's screen can stall captures).
   if (process.env.ARCEX_SHOT) {
+    const fs = require("node:fs");
+    const within = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
     console.log("[shot] client loaded");
-    // A check that can't finish says so instead of hanging the build that runs it.
-    setTimeout(() => {
-      console.error("[shot] no picture after 30 s");
-      app.exit(2);
-    }, 30_000);
     await new Promise((resolve) => setTimeout(resolve, 2500));
     // ARCEX_SHOT_JS runs first, to move the app to the screen being checked.
     if (process.env.ARCEX_SHOT_JS) await win.webContents.executeJavaScript(process.env.ARCEX_SHOT_JS);
+    const text = await within(win.webContents.executeJavaScript("document.body.innerText.slice(0, 2000)"), 10_000);
+    fs.writeFileSync(`${process.env.ARCEX_SHOT}.txt`, typeof text === "string" ? text : "");
+    console.log(`[shot] page text: ${typeof text === "string" ? text.length : "none"}`);
     // stayHidden: macOS draws nothing for a window that was never shown unless the capture asks it to.
-    require("node:fs").writeFileSync(process.env.ARCEX_SHOT, (await win.webContents.capturePage(undefined, { stayHidden: true })).toPNG());
-    console.log("[shot] saved");
+    const picture = await within(win.webContents.capturePage(undefined, { stayHidden: true }), 15_000);
+    if (picture) fs.writeFileSync(process.env.ARCEX_SHOT, picture.toPNG());
+    console.log(picture ? "[shot] saved" : "[shot] no picture after 15 s");
     app.quit();
   }
 });

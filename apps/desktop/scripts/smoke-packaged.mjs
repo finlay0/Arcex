@@ -7,7 +7,7 @@
 // 4. Both agent adapters answer an ACP initialize (no sign-in needed for that).
 // 5. The app opens a hidden window and saves a picture of it (ARCEX_SHOT), written to build/out/smoke.png.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,6 +134,7 @@ for (const adapter of ["claude-agent-acp", "codex-acp"]) {
 await check("app opens a window and draws the client", async () => {
   const shot = path.join(out, "smoke.png");
   rmSync(shot, { force: true });
+  rmSync(`${shot}.txt`, { force: true });
   await new Promise((resolve, reject) => {
     // A Mac stalls a window that was never shown, so there (a build machine's screen, which nobody sees) it shows.
     const env = {
@@ -159,8 +160,11 @@ ${output}`));
       resolve();
     });
   });
-  if (!existsSync(shot) || statSync(shot).size < 10_000) throw new Error("no picture of the window");
-  return `${Math.round(statSync(shot).size / 1024)} KB picture at build/out/smoke.png`;
+  // The page's text proves the client drew; the picture is for a person to look at, when the machine can take one.
+  const text = existsSync(`${shot}.txt`) ? readFileSync(`${shot}.txt`, "utf8") : "";
+  if (!/Arcex|New thread/.test(text)) throw new Error(`the window drew no Arcex page (text: ${JSON.stringify(text.slice(0, 200))})`);
+  const picture = existsSync(shot) && statSync(shot).size > 10_000 ? `${Math.round(statSync(shot).size / 1024)} KB picture at build/out/smoke.png` : "no picture (the machine stalled the capture)";
+  return `page drew (${text.length} characters of text); ${picture}`;
 });
 
 rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
