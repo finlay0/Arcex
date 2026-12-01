@@ -102,6 +102,18 @@ const accountVaultFile = () => {
   return path.join(app.getPath("userData"), local ? "account-local.enc" : "account.enc");
 };
 
+/**
+ * Whether the Arcex account can be stored encrypted here. Windows and macOS always have a store; Linux needs a desktop
+ * keyring (GNOME Keyring, KWallet), because without one Electron would only obscure the file, not protect it.
+ */
+async function vaultReady() {
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) return false;
+  if (process.platform === "win32" || process.platform === "darwin") return true;
+  if (process.platform !== "linux") return false;
+  const backend = safeStorage.getSelectedStorageBackend?.() ?? "unknown";
+  return backend !== "basic_text" && backend !== "unknown";
+}
+
 async function handleAccountVault(child, message) {
   if (engine !== child || message?.channel !== "account-vault" || typeof message.id !== "string") return;
   let reply;
@@ -117,8 +129,12 @@ async function handleAccountVault(child, message) {
     } else if (message.action === "write" && message.token === null) {
       await rm(file, { force: true });
       reply = {};
-    } else if (message.action === "write" && /^[0-9a-f]{64}$/.test(message.token) &&
-      ["win32", "darwin"].includes(process.platform) && await safeStorage.isAsyncEncryptionAvailable()) {
+    } else if (message.action === "write" && /^[0-9a-f]{64}$/.test(message.token)) {
+      if (!(await vaultReady())) {
+        throw new Error(process.platform === "linux"
+          ? "Arcex keeps you signed in through your desktop's keyring, and none is running. Install or unlock GNOME Keyring or KWallet, then sign in again."
+          : "This computer has no encrypted storage Arcex can use.");
+      }
       const temp = file + "." + randomUUID();
       try {
         await mkdir(path.dirname(file), { recursive: true });
@@ -129,8 +145,8 @@ async function handleAccountVault(child, message) {
       }
       reply = {};
     } else throw new Error("Unavailable credential storage");
-  } catch {
-    reply = { error: "Couldn't access your encrypted Arcex session. Try again from the desktop app." };
+  } catch (error) {
+    reply = { error: /keyring|encrypted storage/.test(error?.message ?? "") ? error.message : "Couldn't access your encrypted Arcex session. Try again from the desktop app." };
   }
   if (child.connected) child.send({ channel: "account-vault", id: message.id, ...reply }, () => {});
 }
