@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UsageReport } from "@arcex/contracts";
+import type { ImportScan } from "@arcex/contracts";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
@@ -8,13 +9,14 @@ import { KEY_ACTIONS, changed, comboOf, refusal, resetKeys, setKey, shown, useKe
 import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
 import { forgetModels } from "./ModelPicker.tsx";
 
-export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "usage" | "diagnostics" | "shortcuts" | "about";
+export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "import" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "usage" | "diagnostics" | "shortcuts" | "about";
 const SECTIONS: [Section, string][] = [
   ["profile", "Profile"],
   ["general", "General"],
   ["appearance", "Appearance"],
   ["agents", "Agents"],
   ["connectors", "Connectors"],
+  ["import", "Bring over"],
   ["skills", "Skills and hooks"],
   ["memory", "Memory"],
   ["voice", "Voice"],
@@ -64,6 +66,7 @@ export const SETTINGS_INDEX: [Section, string, string][] = [
   ["skills", "Hooks", "hooks automation commands"],
   ["memory", "Your instructions, in every project", "personal instructions memory always"],
   ["connectors", "Connectors", "mcp servers tools integrations"],
+  ["import", "Bring over", "import claude code codex migrate existing setup conversations sessions mcp"],
   ["storage", "Storage", "disk space clear attachments cache"],
   ["diagnostics", "Report", "logs memory cpu processes debug"],
   ["usage", "Usage", "usage over time tokens turns days cost history"],
@@ -406,6 +409,7 @@ export function SettingsView(props: {
 
           {props.section === "agents" && <Agents agents={props.agents} recheck={props.recheck} fail={fail} />}
 
+          {props.section === "import" && <BringOver openThread={props.openThread} fail={fail} />}
           {props.section === "connectors" && <Connectors connectors={settings.connectors ?? []} projects={props.projects} start={props.projectId} fail={fail} />}
 
           {props.section === "projects" && (
@@ -1375,6 +1379,119 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
           </div>
         </>
       )}
+    </>
+  );
+}
+
+/**
+ * H12: what the user already set up in Claude Code and Codex on this computer. Their MCP servers become connectors, and
+ * a recent conversation becomes a thread here that carries on the same conversation. Only their settings and
+ * conversation files are read; sign-in files are never opened, and secret values are left for the user to fill in.
+ */
+function BringOver(props: { openThread(threadId: string): void; fail(error: unknown): void }) {
+  const [scan, setScan] = useState<ImportScan | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const load = () =>
+    call("import.scan", {})
+      .then((result) => {
+        setScan(result);
+        setPicked(new Set(result.servers.filter((server) => !server.added).map((server) => server.name)));
+      })
+      .catch(props.fail);
+  useEffect(() => {
+    void load();
+  }, []);
+  if (!scan) return (<><h2>Bring over</h2><p className="muted">Looking for Claude Code and Codex on this computer…</p></>);
+  const open = scan.servers.filter((server) => !server.added);
+  const addServers = () => {
+    setBusy("servers");
+    call("import.servers", { names: [...picked] })
+      .then(load)
+      .catch(props.fail)
+      .finally(() => setBusy(null));
+  };
+  const carryOn = (agent: string, id: string) => {
+    setBusy(id);
+    call("import.session", { agent, id })
+      .then((thread) => props.openThread(thread.id))
+      .catch(props.fail)
+      .finally(() => setBusy(null));
+  };
+  return (
+    <>
+      <h2>Bring over</h2>
+      <p className="sdesc">
+        Pick up where you left off in Claude Code or Codex. Arcex reads their settings and conversations on this computer, never their sign-in.
+      </p>
+      <h2 className="sub2">Connectors</h2>
+      <div className="card">
+        {scan.servers.length === 0 && (
+          <Row title="No MCP servers found" hint="Neither Claude Code nor Codex has any set up for all projects.">
+            <span />
+          </Row>
+        )}
+        {scan.servers.map((server) => (
+          <div key={`${server.source}:${server.name}`} className="srow cconn">
+            <div>
+              <b>{server.name}</b>
+              <p>
+                From {server.source}
+                {server.added ? " · already here" : server.secretsLeft.length ? ` · fill in ${server.secretsLeft.join(", ")} after adding; it stays off until then` : ""}
+                {server.detail && <span className="mono" title={server.detail}>{server.detail}</span>}
+              </p>
+            </div>
+            <div className="control">
+              {!server.added && (
+                <input
+                  type="checkbox"
+                  aria-label={`Bring over ${server.name}`}
+                  checked={picked.has(server.name)}
+                  onChange={(event) =>
+                    setPicked((current) => {
+                      const next = new Set(current);
+                      if (event.target.checked) next.add(server.name);
+                      else next.delete(server.name);
+                      return next;
+                    })
+                  }
+                />
+              )}
+            </div>
+          </div>
+        ))}
+        {open.length > 0 && (
+          <Row title="">
+            <button className="btn primary" disabled={!picked.size || busy === "servers"} onClick={addServers}>
+              {busy === "servers" ? "Adding…" : `Add ${plural(picked.size, "connector")}`}
+            </button>
+          </Row>
+        )}
+      </div>
+      <h2 className="sub2">Recent conversations</h2>
+      <div className="card">
+        {scan.sessions.length === 0 && (
+          <Row title="Nothing new to bring over" hint="Recent Claude Code and Codex conversations show here, unless they're already threads.">
+            <span />
+          </Row>
+        )}
+        {scan.sessions.map((session) => (
+          <div key={session.id} className="srow">
+            <div>
+              <b>{session.title}</b>
+              <p>
+                {session.agent === "claude" ? "Claude Code" : "Codex"} · {ago(session.updatedAt) === "now" ? "just now" : `${ago(session.updatedAt)} ago`}
+                <span className="mono" title={session.cwd}>{session.cwd}</span>
+              </p>
+            </div>
+            <div className="control">
+              <button className="link" disabled={busy !== null} onClick={() => carryOn(session.agent, session.id)}>
+                {busy === session.id ? "Bringing over…" : "Carry on here"}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
     </>
   );
 }

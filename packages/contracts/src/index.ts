@@ -317,6 +317,12 @@ export type Schedule = {
  * An MCP server the user added: a command Arcex's agents start, or a web address they reach. `scope` is "all" or one
  * project's id. Environment values and headers may hold the server's own keys; they stay on this computer.
  */
+/** H12: what Claude Code and Codex already have on this computer, as an import scan found it. */
+export type ImportScan = {
+  servers: { source: "Claude Code" | "Codex"; name: string; kind: "command" | "web"; detail?: string; secretsLeft: string[]; added: boolean }[];
+  sessions: { agent: "claude" | "codex"; id: string; cwd: string; title: string; updatedAt: number }[];
+};
+
 export type Connector = {
   id: string;
   name: string;
@@ -403,6 +409,9 @@ export type Requests = {
   "schedules.remove": { params: { id: string }; result: Schedule[] };
   "schedules.runNow": { params: { id: string }; result: Thread };
   "connectors.remove": { params: { id: string }; result: Settings };
+  "import.scan": { params: Record<string, never>; result: ImportScan };
+  "import.servers": { params: { names: string[] }; result: { added: string[] } };
+  "import.session": { params: { agent: string; id: string }; result: Thread };
   "connectors.test": { params: { connector: Partial<Connector> }; result: { tools: string[] } };
   "providers.status": { params: Record<string, never>; result: ProviderStatus[] };
   /** The models an agent offers. Reading them starts the agent briefly but sends no message. */

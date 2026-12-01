@@ -16,6 +16,7 @@ import { branchInfo, checkoutPullRequest, createPullRequest, createRepository, g
 import { claudeNotes, personalMemory, savePersonalMemory } from "./memory.ts";
 import { readCodexLimit } from "./codexLimits.ts";
 import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedules.ts";
+import { findServers, findSessions, readSession, type FoundServer, type FoundSession } from "./imports.ts";
 import { openCodeSeesImages } from "./modelInputs.ts";
 import { cleanConnector, connectorServers, MAX_CONNECTORS, testConnector } from "./connectors.ts";
 import { bringIn, copyChanges, copyDiff, createCopy, removeCopy, setUpCopy } from "./worktrees.ts";
@@ -1113,6 +1114,10 @@ export function createEngine(
   }, 30_000);
   scheduleClock.unref?.();
 
+  // What the last import scan found (H12).
+  let foundServers: FoundServer[] = [];
+  let foundSessions = new Map<string, FoundSession>();
+
   // Threads that were working when Arcex closed or the engine stopped carry on (C23), unless the user turned that off.
   // The thread says so, and one that was already picked up once and stopped again is left for the user, so a turn that
   // brings the engine down can't keep restarting itself.
@@ -1325,6 +1330,57 @@ export function createEngine(
       db.saveSettings(settings);
       emit({ event: "settings", settings, agents: agentList(settings) });
       return settings;
+    },
+    // H12: what Claude Code and Codex already have on this computer. The scan remembers what it found, so an import
+    // names a server or conversation, never a file.
+    async "import.scan"() {
+      const known = new Set([...threads.values()].map((thread) => thread.sessionId).filter((id): id is string => !!id));
+      const [servers, sessions] = await Promise.all([findServers(), findSessions(known)]);
+      foundServers = servers;
+      foundSessions = new Map(sessions.map((session) => [`${session.agent}:${session.id}`, session]));
+      const have = new Set(settings.connectors.map((connector) => connector.name.toLowerCase()));
+      return {
+        servers: servers.map((server) => ({ source: server.source, name: server.name, kind: server.connector.kind, detail: server.connector.kind === "web" ? server.connector.url : server.connector.command, secretsLeft: server.secretsLeft, added: have.has(server.name.toLowerCase()) })),
+        sessions: sessions.map(({ file: _file, ...session }) => session),
+      };
+    },
+    "import.servers"(params) {
+      const names = new Set((Array.isArray(params.names) ? params.names : []).map(String).slice(0, 50));
+      let next = settings.connectors;
+      const added: string[] = [];
+      for (const server of foundServers) {
+        if (!names.has(server.name) || next.some((other) => other.name.toLowerCase() === server.name.toLowerCase())) continue;
+        if (next.length >= MAX_CONNECTORS) break;
+        const connector = cleanConnector({ ...server.connector, scope: "all", on: server.secretsLeft.length === 0 }, next, new Set(projects.keys()));
+        next = [...next, connector];
+        added.push(server.name);
+      }
+      settings = { ...settings, connectors: next };
+      db.saveSettings(settings);
+      emit({ event: "settings", settings, agents: agentList(settings) });
+      return { added };
+    },
+    async "import.session"(params) {
+      const found = foundSessions.get(`${text(params.agent, "agent", 20)}:${text(params.id, "conversation", 200)}`);
+      if (!found) throw new Error("look for conversations again first");
+      if (!agentList(settings).some((agent) => agent.id === found.agent)) throw new Error("that agent isn't set up in Arcex");
+      if ([...threads.values()].some((thread) => thread.sessionId === found.id)) throw new Error("that conversation is already a thread here");
+      const { messages } = await readSession(found.agent, found.file);
+      const same = (a: string, b: string) => (process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+      const project = [...projects.values()].find((candidate) => same(candidate.cwd, found.cwd)) ?? (await handlers["project.create"]({ cwd: found.cwd, goal: "" }));
+      const now = Date.now();
+      const thread: ThreadRow = {
+        id: randomUUID(), projectId: project.id, provider: found.agent, model: null, choices: {}, queued: [], title: titleFrom(found.title),
+        state: "idle", archived: false, pinned: false, folders: [], sessionId: found.id, worktree: null, carry: null, createdAt: now, updatedAt: now,
+      };
+      db.insertThread(thread);
+      threads.set(thread.id, thread);
+      // Announced first: a client treats a thread it hasn't seen as empty, then adds the messages as they come.
+      emit({ event: "thread", thread: publicThread(thread) });
+      put(thread, { id: randomUUID(), kind: "note", text: `Brought over from ${found.agent === "claude" ? "Claude Code" : "Codex"}. Your next message carries on the same conversation, so ${nameOf(found.agent)} remembers it.` });
+      for (const message of messages) put(thread, message.role === "user" ? { id: randomUUID(), kind: "user", text: message.text } : { id: randomUUID(), kind: "say", text: message.text });
+      foundSessions.delete(`${found.agent}:${found.id}`);
+      return publicThread(thread);
     },
     "connectors.remove"(params) {
       settings = { ...settings, connectors: settings.connectors.filter((connector) => connector.id !== params.id) };
