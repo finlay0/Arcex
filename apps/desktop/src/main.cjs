@@ -397,6 +397,10 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     const rect = preset?.length === 4 && preset.every(Number.isFinite) ? { x: preset[0], y: preset[1], width: preset[2], height: preset[3] } : undefined;
     return snip(win, rect);
   });
+  ipcMain.handle("preview-find", async (event, query, step) => {
+    if (!fromWorkspace(event)) return null;
+    return agentBrowser.find(query, step);
+  });
   ipcMain.handle("pick-element", async (event, cancel) => {
     if (!fromWorkspace(event)) return null;
     if (cancel === true) return void (await agentBrowser.cancelPick());
@@ -502,7 +506,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     setInterval(() => console.log(`[shot] still running (${(beats += 2)} s)`), 2000).unref();
     await new Promise((resolve) => setTimeout(resolve, 2500));
     // ARCEX_SHOT_JS runs first, to move the app to the screen being checked.
-    if (process.env.ARCEX_SHOT_JS) await win.webContents.executeJavaScript(process.env.ARCEX_SHOT_JS);
+    if (process.env.ARCEX_SHOT_JS) await win.webContents.executeJavaScript(process.env.ARCEX_SHOT_JS).catch((error) => console.log(`[shot] script failed: ${error.message}`));
     const text = await within(win.webContents.executeJavaScript("document.body.innerText.slice(0, 2000)").catch(() => null), 10_000);
     fs.writeFileSync(`${process.env.ARCEX_SHOT}.txt`, typeof text === "string" ? text : "");
     console.log(`[shot] page text: ${typeof text === "string" ? text.length : "none"}`);

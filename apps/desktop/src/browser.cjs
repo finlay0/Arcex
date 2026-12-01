@@ -152,6 +152,51 @@ const KEYS = {
 const WHERE = "({ url: location.href, title: document.title })";
 const NOT_OPEN = "The Browser tab isn't showing. Ask the user to open this project in Arcex, then try again.";
 
+// P11: find in the page. Matches are marked with the CSS highlight API, so the page's own markup is left alone.
+// Returns where the current match is and how many there are. An empty search clears the marks.
+const FIND = String.raw`((query, step) => {
+  const state = (window.__arcexFind ??= { query: "", ranges: [], at: -1 });
+  if (!document.getElementById("arcex-find-style")) {
+    const style = document.createElement("style");
+    style.id = "arcex-find-style";
+    style.textContent = "::highlight(arcex-find){background:rgba(161,161,170,.45);color:inherit}::highlight(arcex-find-now){background:#52525b;color:#fafafa;text-decoration:underline 2px #a1a1aa}";
+    (document.head || document.documentElement).appendChild(style);
+  }
+  if (query !== state.query || step === 0) {
+    state.query = query;
+    state.ranges = [];
+    state.at = -1;
+    if (query) {
+      const needle = query.toLowerCase();
+      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
+        acceptNode: (node) => {
+          const parent = node.parentElement;
+          if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) return NodeFilter.FILTER_REJECT;
+          return parent.getClientRects().length ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        },
+      });
+      for (let node = walker.nextNode(); node && state.ranges.length < 1000; node = walker.nextNode()) {
+        const text = node.data.toLowerCase();
+        for (let i = text.indexOf(needle); i !== -1 && state.ranges.length < 1000; i = text.indexOf(needle, i + needle.length)) {
+          const range = new Range();
+          range.setStart(node, i);
+          range.setEnd(node, i + needle.length);
+          state.ranges.push(range);
+        }
+      }
+    }
+  }
+  const total = state.ranges.length;
+  if (total) state.at = step < 0 ? (state.at <= 0 ? total - 1 : state.at - 1) : step > 0 || state.at < 0 ? (state.at + 1) % total : state.at;
+  if (typeof Highlight === "function" && CSS.highlights) {
+    CSS.highlights.set("arcex-find", new Highlight(...state.ranges));
+    if (total) CSS.highlights.set("arcex-find-now", new Highlight(state.ranges[state.at]));
+    else CSS.highlights.delete("arcex-find-now");
+  }
+  if (total) state.ranges[state.at].startContainer.parentElement?.scrollIntoView({ block: "center", inline: "nearest" });
+  return { at: total ? state.at + 1 : 0, total };
+})`;
+
 function createAgentBrowser(getWindow, getEngineUrl) {
   const pageConsole = [];
   const win = () => {
@@ -210,12 +255,55 @@ function createAgentBrowser(getWindow, getEngineUrl) {
 
   // Everything happens inside the page itself, so it works while Arcex is in the background.
   // (Simulated keyboard input needs the window in front, and Electron's insertText crashes cross-site frames.)
+  // P11: the agent's pointer, drawn by Arcex over the Browser tab (not inside the page), so the person can see what
+  // it is about to click or type into. It glides there, marks the spot, and fades after a moment.
+  async function showPointer(spot) {
+    try {
+      const frame = await previewRect();
+      const scale = spot.vw > 0 ? frame.width / spot.vw : 1;
+      const x = frame.x + spot.x * scale;
+      const y = frame.y + spot.y * scale;
+      await win().webContents.mainFrame.executeJavaScript(`(() => {
+        let dot = document.getElementById("arcex-agent-pointer");
+        if (!dot) {
+          dot = document.createElement("div");
+          dot.id = "arcex-agent-pointer";
+          dot.setAttribute("aria-hidden", "true");
+          dot.innerHTML = '<svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2l15 8.2-6.6 1.6L8 18z" fill="#fafafa" stroke="#09090b" stroke-width="1.4" stroke-linejoin="round"/></svg><span></span>';
+          Object.assign(dot.style, { position: "fixed", left: "0", top: "0", zIndex: "2147483647", pointerEvents: "none", transition: "transform .32s cubic-bezier(.2,.7,.2,1), opacity .4s", opacity: "0" });
+          const ring = dot.querySelector("span");
+          Object.assign(ring.style, { position: "absolute", left: "-9px", top: "-9px", width: "18px", height: "18px", borderRadius: "50%", border: "2px solid #d4d4d8", opacity: "0", transition: "opacity .2s, transform .45s", transform: "scale(.4)" });
+          document.body.appendChild(dot);
+          dot.style.transform = "translate(${Math.round(x)}px, ${Math.round(y)}px)";
+        }
+        clearTimeout(window.__arcexPointerFade);
+        dot.style.transition = "transform .32s cubic-bezier(.2,.7,.2,1), opacity .4s";
+        dot.style.opacity = "1";
+        requestAnimationFrame(() => (dot.style.transform = "translate(${Math.round(x)}px, ${Math.round(y)}px)"));
+        const ring = dot.querySelector("span");
+        setTimeout(() => { ring.style.transition = "none"; ring.style.opacity = "1"; ring.style.transform = "scale(.4)"; requestAnimationFrame(() => { ring.style.transition = "opacity .5s, transform .5s"; ring.style.opacity = "0"; ring.style.transform = "scale(1.6)"; }); }, 330);
+        window.__arcexPointerFade = setTimeout(() => (dot.style.opacity = "0"), 2500);
+      })()`);
+      await wait(340);
+    } catch {
+      // The pointer is a courtesy; the action goes ahead without it.
+    }
+  }
+
   async function onElement(ref, body) {
     if (!Number.isInteger(ref) || ref < 1) throw new Error("Use a number from the latest browser_snapshot.");
+    const spot = await inFrame(`(() => {
+      const el = document.querySelector('[data-arcex-ref="${ref}"]');
+      if (!el) return null;
+      el.scrollIntoView({ block: "center", inline: "center" });
+      const at = el.getBoundingClientRect();
+      return { x: at.left + Math.min(at.width / 2, 24), y: at.top + at.height / 2, vw: innerWidth };
+    })()`);
+    if (!spot) throw new Error(`There is no [${ref}] on the page now. Take a new browser_snapshot.`);
+    await showPointer(spot);
     const found = await inFrame(`(() => {
       const el = document.querySelector('[data-arcex-ref="${ref}"]');
       if (!el) return false;
-      el.scrollIntoView({ block: "center", inline: "center" });
       ${body}
       return true;
     })()`);
@@ -294,6 +382,9 @@ function createAgentBrowser(getWindow, getEngineUrl) {
       }
       case "screenshot": {
         const rect = await previewRect();
+        // The agent sees the page, not its own pointer.
+        await win().webContents.mainFrame.executeJavaScript(`(() => { const dot = document.getElementById("arcex-agent-pointer"); if (dot) { dot.style.transition = "none"; dot.style.opacity = "0"; } })()`).catch(() => {});
+        await wait(80);
         const image = await win().webContents.capturePage({
           x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)),
         });
@@ -353,7 +444,14 @@ function createAgentBrowser(getWindow, getEngineUrl) {
   // Ends a pick in progress, for example when the user presses the button again.
   const cancelPick = () => inFrame("window.__arcexPickDone && window.__arcexPickDone()", 2000).catch(() => {});
 
-  return { act, watch, pick, cancelPick };
+  /** Finds text in the page: step 1 goes to the next match, -1 to the one before, 0 starts over. */
+  async function find(query, step) {
+    const text = String(query ?? "").slice(0, 200);
+    const move = step === -1 ? -1 : step === 0 ? 0 : 1;
+    return inFrame(`${FIND}(${JSON.stringify(text)}, ${move})`, 2_000);
+  }
+
+  return { act, watch, pick, cancelPick, find };
 }
 
 module.exports = { createAgentBrowser };

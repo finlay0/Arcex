@@ -11,6 +11,7 @@ declare global {
       /** The desktop's operating system ("win32", "darwin", "linux"). */
       platform?: string;
       pickElement?(): Promise<PickedElement | null>;
+      findInPreview?(query: string, step: -1 | 0 | 1): Promise<{ at: number; total: number } | null>;
       cancelPick?(): Promise<void> };
   }
 }

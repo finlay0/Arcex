@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("arcex", {
   },
   // Lets the user click part of the page in the Browser tab; resolves with what they picked and their note, or null.
   pickElement: () => ipcRenderer.invoke("pick-element"),
+  findInPreview: (query, step) => ipcRenderer.invoke("preview-find", typeof query === "string" ? query.slice(0, 200) : "", step === -1 ? -1 : step === 0 ? 0 : 1),
   // Lets the user drag out part of the screen; resolves with a PNG (base64), or null if they cancel.
   snip: () => ipcRenderer.invoke("snip"),
   cancelPick: () => ipcRenderer.invoke("pick-element", true),

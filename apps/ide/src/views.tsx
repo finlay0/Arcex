@@ -2618,6 +2618,55 @@ function DeviceStage({ size, turned, zoom, children }: { size: DeviceSize; turne
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5];
 const recentKey = (projectId: string) => `arcex:recent-addresses:${projectId}`;
 
+/** P11: find in the page shown in the Browser tab. Arcex runs the search inside the page, which is another site. */
+function PreviewFind(props: { close(): void }) {
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState<{ at: number; total: number } | null>(null);
+  const latest = useRef(0);
+  const search = (text: string, step: -1 | 0 | 1) => {
+    const ask = ++latest.current;
+    void window.arcex!.findInPreview!(text, step)
+      .then((found) => ask === latest.current && setResult(found))
+      .catch(() => ask === latest.current && setResult(null));
+  };
+  useEffect(() => {
+    const timer = setTimeout(() => search(query.trim(), 0), 150);
+    return () => clearTimeout(timer);
+  }, [query]);
+  // Clears the marks from the page when the bar closes.
+  useEffect(() => () => void window.arcex?.findInPreview?.("", 0).catch(() => {}), []);
+  const total = result?.total ?? 0;
+  return (
+    <div className="findbar" role="search">
+      <Icon name="search" />
+      <input
+        autoFocus
+        value={query}
+        placeholder="Find in the page"
+        aria-label="Find in the page"
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") search(query.trim(), event.shiftKey ? -1 : 1);
+          else if (event.key === "Escape") props.close();
+          else return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+      />
+      <span className="count" aria-live="polite">{query.trim() ? (total ? `${result!.at} of ${total}${total >= 1000 ? "+" : ""}` : "No matches") : ""}</span>
+      <button className="icon" aria-label="Previous match" title="Previous (Shift+Enter)" disabled={!total} onClick={() => search(query.trim(), -1)}>
+        <Icon name="up" />
+      </button>
+      <button className="icon" aria-label="Next match" title="Next (Enter)" disabled={!total} onClick={() => search(query.trim(), 1)}>
+        <Icon name="down" />
+      </button>
+      <button className="icon" aria-label="Close find" title="Close (Esc)" onClick={props.close}>
+        <Icon name="x" />
+      </button>
+    </div>
+  );
+}
+
 function Browser({ project, found, fail }: { project: Project; found: string[]; fail(error: unknown): void }) {
   const [address, setAddress] = useState(project.previewUrl ?? "");
   const [nonce, setNonce] = useState(0);
@@ -2687,6 +2736,7 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
       fail(error);
     });
   };
+  const [finding, setFinding] = useState(false);
   const [picking, setPicking] = useState(false);
   useEffect(() => setAddress(project.previewUrl ?? ""), [project.previewUrl]);
   // Ends a pick left open when the tab closes or the project changes.
@@ -2751,6 +2801,11 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
             <Icon name="target" />
           </button>
         )}
+        {window.arcex?.findInPreview && (
+          <button className="icon" aria-pressed={finding} aria-label="Find in the page" title="Find in the page" disabled={!project.previewUrl || reach === "no"} onClick={() => setFinding(!finding)}>
+            <Icon name="search" />
+          </button>
+        )}
         <Menu
           label="Screen size"
           icon="phone"
@@ -2778,9 +2833,12 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
             </div>
           </div>
         ) : (
+          <>
+          {finding && <PreviewFind key={nonce} close={() => setFinding(false)} />}
           <DeviceStage size={device} turned={turned} zoom={zoom}>
             <iframe key={nonce} name="arcex-preview" src={project.previewUrl} title="Your running app" />
           </DeviceStage>
+          </>
         )
       ) : (
         <div className="bempty">
