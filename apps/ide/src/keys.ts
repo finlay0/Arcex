@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 export type KeyAction =
   | "newThread" | "prevThread" | "nextThread" | "reopen" | "searchFiles" | "palette" | "find"
-  | "focusBox" | "sidebar" | "panel" | "terminal" | "settings" | "shortcuts";
+  | "focusBox" | "sidebar" | "panel" | "terminal" | "settings" | "shortcuts" | "snip";
 
 export const KEY_ACTIONS: { id: KeyAction; label: string; key: string }[] = [
   { id: "newThread", label: "New thread", key: "Ctrl+N" },
@@ -19,6 +19,7 @@ export const KEY_ACTIONS: { id: KeyAction; label: string; key: string }[] = [
   { id: "terminal", label: "Show the terminal", key: "Ctrl+`" },
   { id: "settings", label: "Settings", key: "Ctrl+," },
   { id: "shortcuts", label: "This list", key: "Ctrl+/" },
+  { id: "snip", label: "Screenshot part of the screen into the message box", key: "Ctrl+Shift+S" },
 ];
 
 /** Keys that stay as they are everywhere: editing, zoom, and the window's own. */

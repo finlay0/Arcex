@@ -5,6 +5,7 @@ const { randomUUID } = require("node:crypto");
 const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { createAgentBrowser } = require("./browser.cjs");
+const { snip } = require("./snip.cjs");
 
 // Installed, the engine and the client sit in the app's resources folder and Arcex.exe runs the engine in Node mode.
 // From source, the engine runs through the system's Node with tsx, and Update pulls and rebuilds this checkout.
@@ -388,6 +389,14 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     return installed.install();
   });
   // The user points at part of the page in the Browser tab (P10). Only the Arcex interface itself may ask.
+  // K17: part of the screen, as a PNG for the message box. ARCEX_SNIP_RECT ("x,y,width,height") skips the overlay,
+  // for build checks that can't drag.
+  ipcMain.handle("snip", (event) => {
+    if (!fromWorkspace(event)) throw new Error("Only the Arcex workspace can take a screenshot.");
+    const preset = process.env.ARCEX_SNIP_RECT?.split(",").map(Number);
+    const rect = preset?.length === 4 && preset.every(Number.isFinite) ? { x: preset[0], y: preset[1], width: preset[2], height: preset[3] } : undefined;
+    return snip(win, rect);
+  });
   ipcMain.handle("pick-element", async (event, cancel) => {
     if (!fromWorkspace(event)) return null;
     if (cancel === true) return void (await agentBrowser.cancelPick());

@@ -120,7 +120,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | K14 | Send to several models | Run one prompt on two agents or models side by side (T3 `useMultipleModelSend`) | P2 | done | On a new thread, the Compare button (layers icon) adds "and <agent · model>" to the message box. Sending starts two threads with the same message and attachments, the first on screen and the second beside it in split view. Both work in the same project folder. Compare switches off after sending. Verified November 22: "Reply with only your model name" to Haiku 5.5 and Sonnet 5.5 answered side by side. Two models only, for now |
 | K15 | Predicted next message | Grey autocomplete of the next message as you type (Codex composer predictions) | P2 | decide | Needs a model call per keystroke pause, so it spends usage. Ask Finlay (the "intelligence must just work" rule) |
 | K16 | Context chips | Mentions, files, a thread or a terminal selection shown as chips in the box; drag a file from the tree or a thread from the sidebar in as context (T3 `FileTagChip`, `ThreadContextDrag`, `TerminalContextInlineChip`) | P2 | done | Drag a file or folder from the tree, or a thread from the sidebar, into the box; files picked with @ count too. They show as chips above the box with a remove button. A thread goes in as @thread/id and the agent gets its latest recap and recent messages; sent messages show its title. No terminal-selection chip (the terminal is hidden by default) |
-| K17 | Screenshot to the message | A shortcut that captures part of the screen straight into the message box (T3 SnapShot) | P2 | open | Vibe coders show problems by screenshot. Needs screen-capture permission on macOS |
+| K17 | Screenshot to the message | A shortcut that captures part of the screen straight into the message box (T3 SnapShot) | P2 | done | Ctrl+Shift+S (changeable in Shortcuts), the screenshot button beside the paperclip, or Ctrl+K. Arcex steps aside, the screen under the pointer is captured, and a full-screen overlay lets you drag out the part to send (Enter for the whole screen, Esc or right-click to cancel); it lands in the message box as an image. Nothing leaves the computer. On a Mac, a refused Screen Recording permission says where to allow it. Verified December 1: capture to an image chip in the box (hidden, with a set area) and the overlay's drag in the browser pane; not yet tried by hand or on a Mac |
 
 ### Approvals and safety
 
@@ -285,6 +285,7 @@ Newest first. One line per shipped change, with its commit.
 - 2026-11-29 · C21 Copy or save a thread as Markdown.
 - 2026-11-29 · C20 Fork a thread, whole or from any message, optionally into a separate copy.
 - 2026-11-26 · C23 pick up after a crash or quit; D9 recover screen.
+- 2026-12-01 · K17 screenshot into the message box.
 - 2026-11-30 · D4 macOS and D5 Linux builds with a build check (Desktop builds workflow).
 - 2026-11-30 · D2 beta track for updates.
 - 2026-11-26 · D2 update feed: public arcex-releases repository and a publish step.
@@ -379,7 +380,7 @@ Work these in order unless Finlay redirects:
 
 1. Every major model maker (Finlay, November 21): try a binary-download agent from the directory (M3), connect a real provider to OpenCode and check grouped models (M2, needs Finlay). Run Gemini (M1) once Finlay has signed in. Image warning per model: done November 22 for OpenCode, which lists each model's inputs in `opencode models --verbose` (read hourly; verified Beam Free and Big Pickle as text-only, Nemotron Super VL as seeing images). The warning path with a real image was not rerun.
 2. Remaining partial rows: X5 limits for Gemini and OpenCode (nothing to read yet).
-3. From the November 26 pass, every P0 and P1 row is built. D4 macOS still needs one run on a real Mac (and D3 signing for updates there). Then P2: K17 screenshot to the message, H12 bring over existing setup, G11 pull requests and issues, P12 panels as tabs, P11 find in page, H13 connector sign-in, D5 Linux account storage, D12 remote machines.
+3. From the November 26 pass, every P0 and P1 row is built. D4 macOS still needs one run on a real Mac (and D3 signing for updates there). Then P2: H12 bring over existing setup, G11 pull requests and issues, P12 panels as tabs, P11 find in page, H13 connector sign-in, D5 Linux account storage, D12 remote machines.
 4. Waiting on Finlay: C22 goals, K15 predictions, H14 plugins, D3 signing.
 
 Finlay's November 22 decisions: K12, S7 and the C14 recap (done) are written by the thread's own agent (visible, with a switch); H10 runs even when Arcex is closed; X4 is a GitHub issue; S10 waits until after parity.

@@ -699,7 +699,7 @@ export function Conversation(props: {
       if (typeof detail === "string") {
         if (!flow.current?.closest(".pane.second")) addLine.current(detail);
       } else if (detail && (detail.threadId === undefined ? !flow.current?.closest(".pane.second") : detail.threadId === threadIdRef.current)) {
-        addLine.current(detail.text);
+        if (detail.text) addLine.current(detail.text);
         if (detail.files?.length) addFiles.current(detail.files);
         focusBox.current();
       }

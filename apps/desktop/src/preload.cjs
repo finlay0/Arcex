@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld("arcex", {
   },
   // Lets the user click part of the page in the Browser tab; resolves with what they picked and their note, or null.
   pickElement: () => ipcRenderer.invoke("pick-element"),
+  // Lets the user drag out part of the screen; resolves with a PNG (base64), or null if they cancel.
+  snip: () => ipcRenderer.invoke("snip"),
   cancelPick: () => ipcRenderer.invoke("pick-element", true),
   // Opens a web address in the user's own browser.
   openExternal: (url) => ipcRenderer.send("open-external", String(url)),

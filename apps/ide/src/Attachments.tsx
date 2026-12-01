@@ -81,6 +81,26 @@ export function useAttachments(key: string, fail: (error: unknown) => void) {
       <button className="icon" type="button" title="Attach files" aria-label="Attach files" disabled={disabled} onClick={() => picker.current?.click()}>
         <Icon name="clip" />
       </button>
+      {window.arcex?.snip && (
+        <button
+          className="icon"
+          type="button"
+          title="Screenshot part of the screen"
+          aria-label="Screenshot part of the screen"
+          disabled={disabled}
+          onClick={async () => {
+            const png = await window.arcex!.snip!().catch((error: unknown) => {
+              fail(error);
+              return null;
+            });
+            if (!png) return;
+            const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+            void add([new File([bytes], "screenshot.png", { type: "image/png" })]);
+          }}
+        >
+          <Icon name="snip" />
+        </button>
+      )}
       <input
         ref={picker}
         type="file"

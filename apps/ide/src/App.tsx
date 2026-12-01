@@ -452,6 +452,7 @@ export function App() {
       else if (action === "focusBox") (document.querySelector(".composer textarea") as HTMLTextAreaElement | null)?.focus();
       else if (action === "reopen") reopenRef.current();
       else if (action === "searchFiles") setFileSearch(true);
+      else if (action === "snip") void snipToDraft();
       else if (action === "terminal") {
         if (!terminalOn.current) return;
         setPanel(true);
@@ -525,6 +526,19 @@ export function App() {
   }, [store.threads, settings?.notify]);
 
   const fail = (error: unknown) => setToast(error instanceof Error ? error.message : String(error));
+  // K17: drag out part of the screen; it lands in the message box as an image, like a pasted one.
+  const snipToDraft = async () => {
+    if (!window.arcex?.snip) return;
+    try {
+      const png = await window.arcex.snip();
+      if (!png) return;
+      const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+      const file = new File([bytes], "screenshot.png", { type: "image/png" });
+      window.dispatchEvent(new CustomEvent(ADD_TO_DRAFT, { detail: { text: "", files: [file] } }));
+    } catch (error) {
+      fail(error);
+    }
+  };
   const actions: Actions = {
     fail,
     prompt: (id, text, attachments) => call("thread.prompt", { threadId: id, text, attachments }),
@@ -650,6 +664,7 @@ export function App() {
     return [
       ...waiting.map((t) => threadEntry(t, "Needs you")),
       { id: "new-thread", group: "Actions", label: "New thread", icon: "plus", keys: shown(keys.newThread), run: () => newThreadIn(project?.id ?? null) },
+      ...(window.arcex?.snip ? [{ id: "snip", group: "Actions", label: "Screenshot part of the screen into the message box", icon: "snip", keys: shown(keys.snip), run: () => void snipToDraft() }] : []),
       { id: "new-project", group: "Actions", label: "New project", icon: "folder", run: () => setScreen({ kind: "new-project" }) },
       ...(project ? [{ id: "review", group: "Actions", label: `Review unsaved changes in ${project.name}`, icon: "search", run: () => void startThread(REVIEW_PROMPT).catch(fail) }] : []),
       { id: "sidebar", group: "Actions", label: sidebar ? "Hide sidebar" : "Show sidebar", icon: "sidebar", keys: shown(keys.sidebar), run: () => setSidebar(!sidebar) },
