@@ -993,3 +993,10 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 .ghcount .add { color: var(--ok); }
 .ghfile .diff { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; max-height: 560px; }
 @media (max-width: 860px) { .ghview { grid-template-columns: minmax(0, 1fr); } .ghlist { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); } .ghmain { padding: 20px 16px 40px; } }
+
+/* P12: tabs that move, and a panel in its own window. */
+.ptop .tabs button[draggable="true"] { cursor: default; }
+.ptop .tabs button.dragging { opacity: .45; }
+.popout { height: 100vh; display: grid; grid-template-rows: minmax(0, 1fr); background: var(--page); }
+.panel.popped { width: 100%; border-left: 0; }
+.popnote { margin: 40px auto; color: var(--ink-3); font-size: 14px; }

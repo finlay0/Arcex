@@ -16,6 +16,7 @@ import { Feedback, OPEN_FEEDBACK } from "./Feedback.tsx";
 import { copyThread, saveThread } from "./exportThread.ts";
 import { OPEN_FILE_SEARCH, SearchFiles } from "./SearchFiles.tsx";
 import { GitHubView } from "./GitHub.tsx";
+import { PANEL_CHANNEL, type PanelMessage } from "./PanelWindow.tsx";
 import { ADD_TO_DRAFT, Conversation, FILES_CHANGED, NewProject, OPEN_BESIDE, OPEN_GITHUB, OPEN_PREVIEW, prDraft, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
 
 /** An arcex:// link to open, from the desktop app. */
@@ -591,6 +592,26 @@ export function App() {
     setExpanded((open) => new Set(open).add(project.id));
     setScreen({ kind: "thread", threadId: created.id });
   };
+  // P12: a side panel tab in its own window asks this window to open threads and drafts, where the conversation is.
+  const fromPanel = useRef<(message: PanelMessage) => void>(() => {});
+  fromPanel.current = (message) => {
+    if (message.kind === "open") {
+      const t = live.find((entry) => entry.id === message.threadId);
+      if (t) openThread(t);
+    } else if (message.kind === "review" && message.projectId === project?.id) {
+      void startThread(message.prompt ?? REVIEW_PROMPT).catch(fail);
+    } else if (store.projects.some((entry) => entry.id === message.projectId)) {
+      pickProject(message.projectId);
+      setSeed(message.kind === "draft" ? message.text : (message.prompt ?? REVIEW_PROMPT));
+      setScreen({ kind: "thread", threadId: null });
+    }
+    window.focus();
+  };
+  useEffect(() => {
+    const channel = new BroadcastChannel(PANEL_CHANNEL);
+    channel.onmessage = (event: MessageEvent<PanelMessage>) => fromPanel.current(event.data);
+    return () => channel.close();
+  }, []);
   const leaveIfOpen = (t: Thread) => {
     lastClosed.current = t.id;
     if (thread?.id === t.id) setScreen({ kind: "thread", threadId: null });

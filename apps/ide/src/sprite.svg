@@ -27,6 +27,7 @@
   <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></symbol>
   <symbol id="phone" viewBox="0 0 24 24"><rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/></symbol>
   <symbol id="out" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="popout" viewBox="0 0 24 24"><rect x="3.500" y="6.500" width="13" height="13" rx="2"/><path d="M8 3.500h10.500a2 2 0 0 1 2 2V16"/></symbol>
   <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500S14.500 18.200 12 20.500M12 3.500C9.500 5.800 8.200 8.700 8.200 12s1.300 6.200 3.800 8.500"/></symbol>
   <symbol id="code" viewBox="0 0 24 24"><path d="m8.500 7-5 5 5 5M15.500 7l5 5-5 5"/></symbol>
   <symbol id="flask" viewBox="0 0 24 24"><path d="M9.500 3h5M10 3v6.500L4.800 18a2 2 0 0 0 1.700 3h11a2 2 0 0 0 1.700-3L14 9.500V3M7.500 15h9"/></symbol>

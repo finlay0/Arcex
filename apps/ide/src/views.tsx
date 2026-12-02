@@ -1121,6 +1121,24 @@ function OpenIn(props: { project: Project; path?: string; fail(error: unknown): 
 
 export type PanelTab = "details" | "browser" | "terminal";
 
+/** P12: the order of the side panel's tabs, as the user dragged them. */
+const ORDER_KEY = "arcex:panel-order";
+function tabOrder(): PanelTab[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ORDER_KEY) ?? "[]") as string[];
+    const known: PanelTab[] = ["details", "browser", "terminal"];
+    return [...saved.filter((id): id is PanelTab => known.includes(id as PanelTab)), ...known.filter((id) => !saved.includes(id))];
+  } catch {
+    return ["details", "browser", "terminal"];
+  }
+}
+
+/** Opens a tab of the side panel in its own window (P12). */
+export function popOutPanel(tab: PanelTab, projectId: string): boolean {
+  const url = `${location.origin}${location.pathname}#panel=${tab}&project=${encodeURIComponent(projectId)}`;
+  return !!window.open(url, `arcex-panel-${tab}-${projectId}`, "popup,width=560,height=780");
+}
+
 export function Panel(props: {
   project: Project;
   threads: Thread[];
@@ -1142,8 +1160,22 @@ export function Panel(props: {
   startDraft(text: string): void;
   fail(error: unknown): void;
   close(): void;
+  /** Shown in its own window (P12): it fills the window and can't be popped out again. */
+  popped?: boolean;
 }) {
   const { project, threads, fail } = props;
+  const [order, setOrder] = useState<PanelTab[]>(tabOrder);
+  const [dragging, setDragging] = useState<PanelTab | null>(null);
+  const move = (id: PanelTab, to: number) => {
+    const next = order.filter((other) => other !== id);
+    next.splice(Math.max(0, Math.min(to, next.length)), 0, id);
+    setOrder(next);
+    try {
+      localStorage.setItem(ORDER_KEY, JSON.stringify(next));
+    } catch {
+      // Kept for this window only.
+    }
+  };
   const recent = [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
   // Files also change outside a turn, when the user undoes one.
   const [nudged, setNudged] = useState(0);
@@ -1187,39 +1219,86 @@ export function Panel(props: {
     return [...new Set(urls.reverse())].slice(0, 4);
   }, [threads, props.items]);
 
-  const tabs: PanelTab[] = props.terminal ? ["details", "browser", "terminal"] : ["details", "browser"];
+  const tabs: PanelTab[] = order.filter((id) => id !== "terminal" || props.terminal);
   const isWide = !!(wide || props.tab === "browser" || props.tab === "terminal" || ((viewing || watching) && props.tab === "details"));
   return (
-    <aside className={isWide ? "panel wide" : "panel"}>
-      <Resizer
+    <aside className={props.popped ? "panel popped" : isWide ? "panel wide" : "panel"}>
+      {!props.popped && <Resizer
         name={isWide ? "panel-wide-w" : "panel-w"}
         edge="left"
         min={280}
         max={() => window.innerWidth - (document.querySelector(".sidebar:not(.shut)")?.getBoundingClientRect().width ?? 0) - 440}
         label="Resize the side panel"
-      />
+      />}
       <div className="ptop">
-        <div className="tabs" role="tablist" aria-label="Project panel" onKeyDown={(event) => {
+        <div className="tabs" role="tablist" aria-label="Project panel" title="Drag a tab to move it. Alt+Shift+Left or Right moves the open one." onKeyDown={(event) => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
+          if (event.altKey && event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+            move(props.tab, order.indexOf(props.tab) + (event.key === "ArrowRight" ? 1 : -1));
+            requestAnimationFrame(() => document.getElementById(`${tabsId}-${props.tab}`)?.focus());
+            return;
+          }
           const at = tabs.indexOf(props.tab);
           const next = event.key === "Home" ? tabs[0]! : event.key === "End" ? tabs[tabs.length - 1]! : tabs[(at + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
           props.setTab(next);
           document.getElementById(`${tabsId}-${next}`)?.focus();
         }}>
           {tabs.map((id) => (
-            <button key={id} id={`${tabsId}-${id}`} role="tab" aria-controls={`${tabsId}-panel`} aria-selected={props.tab === id} tabIndex={props.tab === id ? 0 : -1} onClick={() => props.setTab(id)}>
+            <button
+              key={id}
+              id={`${tabsId}-${id}`}
+              role="tab"
+              aria-controls={`${tabsId}-panel`}
+              aria-selected={props.tab === id}
+              tabIndex={props.tab === id ? 0 : -1}
+              className={dragging === id ? "dragging" : undefined}
+              draggable
+              onDragStart={(event) => {
+                event.dataTransfer.setData("application/x-arcex-tab", id);
+                event.dataTransfer.effectAllowed = "move";
+                setDragging(id);
+              }}
+              onDragEnd={() => setDragging(null)}
+              onDragOver={(event) => {
+                if (!dragging || dragging === id) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                if (!dragging || dragging === id) return;
+                const box = event.currentTarget.getBoundingClientRect();
+                const after = event.clientX > box.left + box.width / 2;
+                const others = order.filter((other) => other !== dragging);
+                move(dragging, others.indexOf(id) + (after ? 1 : 0));
+                setDragging(null);
+              }}
+              onClick={() => props.setTab(id)}
+            >
               {id === "details" ? "Details" : id === "browser" ? "Browser" : "Terminal"}
             </button>
           ))}
         </div>
         <span className="fill" />
-        {props.tab === "details" && !viewing && (
+        {props.tab === "details" && !viewing && !props.popped && (
           <button className="icon" aria-pressed={wide} aria-label={wide ? "Make panel narrower" : "Make panel wider"} title={wide ? "Narrower" : "Wider"} onClick={() => setWide(!wide)}>
             <Icon name="grow" />
           </button>
         )}
-        <button className="icon" aria-label="Hide panel" title="Hide panel (Ctrl J)" onClick={props.close}>
+        {!props.popped && (
+          <button
+            className="icon"
+            aria-label="Open in its own window"
+            title="Open in its own window"
+            onClick={() => {
+              if (popOutPanel(props.tab, project.id)) props.close();
+            }}
+          >
+            <Icon name="popout" />
+          </button>
+        )}
+        <button className="icon" aria-label={props.popped ? "Close window" : "Hide panel"} title={props.popped ? "Close window" : "Hide panel (Ctrl J)"} onClick={props.close}>
           <Icon name="x" />
         </button>
       </div>

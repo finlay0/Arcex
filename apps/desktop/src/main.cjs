@@ -152,7 +152,20 @@ async function handleAccountVault(child, message) {
 }
 
 let mainWindow;
-const agentBrowser = createAgentBrowser(() => mainWindow, () => engineUrl);
+// P12: side panel tabs the user opened in their own windows.
+const panelWindows = new Set();
+/** The window showing the Browser tab, for agents to drive: a popped-out one if it has it, else the main window. */
+function browserWindow() {
+  for (const panel of panelWindows) {
+    try {
+      if (!panel.isDestroyed() && panel.webContents.mainFrame.frames.some((frame) => frame.name === "arcex-preview")) return panel;
+    } catch {
+      // Closing while looking.
+    }
+  }
+  return mainWindow;
+}
+const agentBrowser = createAgentBrowser(browserWindow, () => engineUrl);
 
 async function handleBrowser(child, message) {
   if (engine !== child || message?.channel !== "browser" || typeof message.id !== "string") return;
@@ -391,7 +404,9 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     crashes.length = 0;
     await ensureEngine();
   });
-  const fromWorkspace = (event) => event.sender === win.webContents && event.senderFrame?.parent === null && event.senderFrame.url.startsWith(engineUrl);
+  const fromWorkspace = (event) =>
+    (event.sender === win.webContents || [...panelWindows].some((panel) => !panel.isDestroyed() && panel.webContents === event.sender)) &&
+    event.senderFrame?.parent === null && event.senderFrame.url.startsWith(engineUrl);
   // Whether this copy updates itself from the release feed, and which versions it takes (D2).
   ipcMain.on("updates-installed", (event) => (event.returnValue = !!installed?.setTrack));
   ipcMain.on("update-track", (event, track) => {
@@ -497,8 +512,38 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     openOutside(target);
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
+    // P12: a side panel tab in its own window shows the same client, so it gets the same protections.
+    if (engineUrl && url.startsWith(`${engineUrl}#panel=`)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 560,
+          height: 780,
+          minWidth: 360,
+          minHeight: 420,
+          backgroundColor: "#0b0b0c",
+          title: "Arcex",
+          autoHideMenuBar: true,
+          show: !process.env.ARCEX_HIDDEN,
+          webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
+        },
+      };
+    }
     openOutside(url);
     return { action: "deny" };
+  });
+  win.webContents.on("did-create-window", (child) => {
+    panelWindows.add(child);
+    child.setMenuBarVisibility(false);
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      openOutside(url);
+      return { action: "deny" };
+    });
+    child.webContents.on("will-navigate", (event, url) => {
+      if (!url.startsWith(engineUrl)) event.preventDefault();
+    });
+    agentBrowser.watch(child);
+    child.on("closed", () => panelWindows.delete(child));
   });
   // The client asks for a link it may have been opened with once it is listening.
   ipcMain.on("links-ready", (event) => {
