@@ -12,7 +12,7 @@ import { listEditors, openIn } from "./editors.ts";
 import { createProcesses } from "./processes.ts";
 import { createTerminals } from "./terminals.ts";
 import { listHooks, listSkills, toggleHook, toggleSkill } from "./skills.ts";
-import { branchInfo, checkoutPullRequest, createPullRequest, createRepository, githubSetup, listPullRequests, publishState, push } from "./github.ts";
+import { branchInfo, checkoutPullRequest, createPullRequest, createRepository, githubSetup, listPullRequests, publishState, push, readPullRequest, pullRequestDiff, listIssues, readIssue } from "./github.ts";
 import { claudeNotes, personalMemory, savePersonalMemory } from "./memory.ts";
 import { readCodexLimit } from "./codexLimits.ts";
 import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedules.ts";
@@ -1598,6 +1598,10 @@ export function createEngine(
       return createPullRequest(project.cwd);
     },
     "project.pullRequests": (params) => listPullRequests(projectOf(params.projectId).cwd),
+    "project.pullRequest": (params) => readPullRequest(projectOf(params.projectId).cwd, Number(params.number)),
+    "project.pullRequestDiff": (params) => pullRequestDiff(projectOf(params.projectId).cwd, Number(params.number)),
+    "project.issues": (params) => listIssues(projectOf(params.projectId).cwd),
+    "project.issue": (params) => readIssue(projectOf(params.projectId).cwd, Number(params.number)),
     "project.githubSetup": (params) => githubSetup(projectOf(params.projectId).cwd),
     async "project.createRepository"(params) {
       const project = projectOf(params.projectId);

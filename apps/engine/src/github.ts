@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { PublishState, PullRequestEntry } from "@arcex/contracts";
+import type { IssueDetail, IssueEntry, PublishState, PullRequestDetail, PullRequestEntry, ThreadNote } from "@arcex/contracts";
 
 /**
  * Pushing and pull requests, for people whose project already has a remote. Git and the GitHub CLI use the user's own
@@ -179,4 +179,111 @@ export async function createRepository(cwd: string, name: string, visibility: "p
   const result = await run("gh", cwd, ["repo", "create", name, `--${visibility}`, "--source", ".", "--remote", "origin", "--push"], 180_000);
   if (!result.ok) throw new Error(result.err.split(/\r?\n/).filter(Boolean).slice(-2).join(" ").replace(/^X /, "").slice(0, 300) || "the GitHub CLI couldn't create the repository");
   return publishState(cwd);
+}
+
+// G11: reading pull requests and issues, with the GitHub CLI's own sign-in. Nothing here writes to GitHub.
+
+function numberArg(number: number): string {
+  if (!Number.isInteger(number) || number < 1 || number > 10_000_000) throw new Error("that isn't a valid number");
+  return String(number);
+}
+const login = (author?: { login?: string } | null) => String(author?.login ?? "").slice(0, 100);
+const time = (value?: string) => Date.parse(value ?? "") || 0;
+/** Text as GitHub shows it: without the hidden <!-- --> notes that templates and bots leave. */
+const shown = (text: unknown, max: number) => String(text ?? "").replace(/<!--[\s\S]*?-->/g, "").trim().slice(0, max);
+const githubUrl = (url: unknown) => (typeof url === "string" && /^https:\/\/github\.com\//.test(url) ? url : "");
+
+async function ghJson<T>(cwd: string, args: string[], what: string, timeout = 30_000): Promise<T> {
+  const result = await run("gh", cwd, args, timeout);
+  if (result.missing) throw new Error(`install the GitHub CLI (gh) and sign in with it to see ${what}`);
+  if (!result.ok) {
+    if (/auth login|not logged/i.test(result.err)) throw new Error("the GitHub CLI isn't signed in. Run gh auth login in a terminal, then try again.");
+    throw new Error(result.err.split(/\r?\n/).filter(Boolean).slice(-1)[0]?.slice(0, 300) || `the GitHub CLI couldn't read ${what}`);
+  }
+  return JSON.parse(result.out) as T;
+}
+
+type RawComment = { author?: { login?: string }; body?: string; createdAt?: string; submittedAt?: string; state?: string };
+function notesOf(comments: RawComment[] = [], reviews: RawComment[] = []): ThreadNote[] {
+  const review = (state?: string): ThreadNote["review"] => (state === "APPROVED" ? "approved" : state === "CHANGES_REQUESTED" ? "changes" : "commented");
+  return [
+    ...comments.map((c) => ({ author: login(c.author), body: shown(c.body, 20_000), at: time(c.createdAt), review: null })),
+    ...reviews
+      .filter((r) => shown(r.body, 20_000) || r.state === "APPROVED" || r.state === "CHANGES_REQUESTED")
+      .map((r) => ({ author: login(r.author), body: shown(r.body, 20_000), at: time(r.submittedAt ?? r.createdAt), review: review(r.state) })),
+  ]
+    .sort((a, b) => a.at - b.at)
+    .slice(-200);
+}
+
+type RawCheck = { name?: string; context?: string; conclusion?: string; state?: string; status?: string; detailsUrl?: string; targetUrl?: string; workflowName?: string };
+function checkOf(check: RawCheck): PullRequestDetail["checks"][number] {
+  const outcome = (check.conclusion || check.state || check.status || "").toUpperCase();
+  const state: PullRequestDetail["checks"][number]["state"] = ["SUCCESS", "NEUTRAL"].includes(outcome) ? "passing" : ["SKIPPED", "STALE"].includes(outcome) ? "skipped"
+    : ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(outcome) ? "failing" : "running";
+  const name = check.name || check.context || "Check";
+  return { name: (check.workflowName && check.workflowName !== name ? `${check.workflowName} · ${name}` : name).slice(0, 200), state, url: githubUrl(check.detailsUrl ?? check.targetUrl) };
+}
+
+export async function readPullRequest(cwd: string, number: number): Promise<PullRequestDetail> {
+  const data = await ghJson<{
+    number: number; title: string; body?: string; author?: { login?: string }; state: string; isDraft?: boolean; url: string; headRefName: string; baseRefName: string;
+    additions?: number; deletions?: number; createdAt?: string; files?: { path: string; additions?: number; deletions?: number }[];
+    comments?: RawComment[]; reviews?: RawComment[]; statusCheckRollup?: RawCheck[]; mergeable?: string;
+  }>(cwd, ["pr", "view", numberArg(number), "--json", "number,title,body,author,state,isDraft,url,headRefName,baseRefName,additions,deletions,createdAt,files,comments,reviews,statusCheckRollup,mergeable"], "that pull request");
+  return {
+    number: Number(data.number),
+    title: String(data.title).slice(0, 300),
+    body: shown(data.body, 60_000),
+    author: login(data.author),
+    state: data.state === "MERGED" ? "merged" : data.state === "CLOSED" ? "closed" : "open",
+    draft: data.isDraft === true,
+    url: githubUrl(data.url),
+    branch: String(data.headRefName).slice(0, 200),
+    base: String(data.baseRefName).slice(0, 200),
+    additions: Number(data.additions) || 0,
+    deletions: Number(data.deletions) || 0,
+    createdAt: time(data.createdAt),
+    conflicts: data.mergeable === "CONFLICTING",
+    files: (data.files ?? []).slice(0, 300).map((file) => ({ path: String(file.path).slice(0, 500), additions: Number(file.additions) || 0, deletions: Number(file.deletions) || 0 })),
+    notes: notesOf(data.comments, data.reviews),
+    checks: (data.statusCheckRollup ?? []).slice(0, 100).map(checkOf),
+  };
+}
+
+/** The pull request's whole diff, cut at about 1.5 MB. */
+export async function pullRequestDiff(cwd: string, number: number): Promise<{ text: string; cut: boolean }> {
+  const result = await run("gh", cwd, ["pr", "diff", numberArg(number), "--color", "never"], 60_000);
+  if (result.missing) throw new Error("install the GitHub CLI (gh) to see the changes");
+  if (!result.ok && !result.out) throw new Error(result.err.split(/\r?\n/).filter(Boolean).slice(-1)[0]?.slice(0, 300) || "the GitHub CLI couldn't read the changes");
+  return { text: result.out.slice(0, 1_500_000), cut: result.out.length > 1_500_000 || !result.ok };
+}
+
+export async function listIssues(cwd: string): Promise<IssueEntry[]> {
+  const rows = await ghJson<{ number: number; title: string; author?: { login?: string }; updatedAt: string; labels?: { name?: string }[]; comments?: unknown[] }[]>(
+    cwd, ["issue", "list", "--state", "open", "--limit", "50", "--json", "number,title,author,updatedAt,labels,comments"], "issues");
+  return rows.map((row) => ({
+    number: Number(row.number),
+    title: String(row.title).slice(0, 300),
+    author: login(row.author),
+    updatedAt: time(row.updatedAt),
+    labels: (row.labels ?? []).map((label) => String(label.name ?? "").slice(0, 50)).filter(Boolean).slice(0, 6),
+    comments: Array.isArray(row.comments) ? row.comments.length : 0,
+  }));
+}
+
+export async function readIssue(cwd: string, number: number): Promise<IssueDetail> {
+  const data = await ghJson<{ number: number; title: string; body?: string; author?: { login?: string }; state: string; url: string; createdAt?: string; labels?: { name?: string }[]; comments?: RawComment[] }>(
+    cwd, ["issue", "view", numberArg(number), "--json", "number,title,body,author,state,url,createdAt,labels,comments"], "that issue");
+  return {
+    number: Number(data.number),
+    title: String(data.title).slice(0, 300),
+    body: shown(data.body, 60_000),
+    author: login(data.author),
+    state: data.state === "CLOSED" ? "closed" : "open",
+    url: githubUrl(data.url),
+    createdAt: time(data.createdAt),
+    labels: (data.labels ?? []).map((label) => String(label.name ?? "").slice(0, 50)).filter(Boolean).slice(0, 10),
+    notes: notesOf(data.comments),
+  };
 }

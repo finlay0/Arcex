@@ -40,6 +40,17 @@ export type UsageLimit = { status: "ok" | "warning" | "reached"; window: "five_h
  * Where the project stands with its remote, for people who use GitHub. `remote` is null when there is none, and the
  * app then shows nothing. `ahead` counts saved versions not pushed yet. `gh` means the GitHub CLI is installed.
  */
+/** A comment or review on a pull request or issue (G11). */
+export type ThreadNote = { author: string; body: string; at: number; review: "approved" | "changes" | "commented" | null };
+export type PullRequestDetail = {
+  number: number; title: string; body: string; author: string; state: "open" | "closed" | "merged"; draft: boolean; url: string;
+  branch: string; base: string; additions: number; deletions: number; createdAt: number; conflicts: boolean;
+  files: { path: string; additions: number; deletions: number }[];
+  notes: ThreadNote[];
+  checks: { name: string; state: "passing" | "failing" | "running" | "skipped"; url: string }[];
+};
+export type IssueEntry = { number: number; title: string; author: string; updatedAt: number; labels: string[]; comments: number };
+export type IssueDetail = { number: number; title: string; body: string; author: string; state: "open" | "closed"; url: string; createdAt: number; labels: string[]; notes: ThreadNote[] };
 export type PullRequestEntry = { number: number; title: string; branch: string; author: string; updatedAt: number; draft: boolean };
 export type PublishState = {
   remote: string | null;
@@ -463,6 +474,10 @@ export type Requests = {
   "project.createPr": { params: { projectId: string }; result: PublishState };
   /** The repository's open pull requests, from the GitHub CLI. */
   "project.pullRequests": { params: { projectId: string }; result: PullRequestEntry[] };
+  "project.pullRequest": { params: { projectId: string; number: number }; result: PullRequestDetail };
+  "project.pullRequestDiff": { params: { projectId: string; number: number }; result: { text: string; cut: boolean } };
+  "project.issues": { params: { projectId: string }; result: IssueEntry[] };
+  "project.issue": { params: { projectId: string; number: number }; result: IssueDetail };
   /** Whether the project can be put on GitHub from here (G10). */
   "project.githubSetup": { params: { projectId: string }; result: { gh: boolean; signedIn: boolean; account: string | null; saved: boolean; remote: boolean } };
   /** Creates a GitHub repository for a project with no remote and pushes it, with the GitHub CLI's own sign-in. */

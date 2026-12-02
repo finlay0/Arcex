@@ -15,7 +15,8 @@ import { OPEN_FILE } from "./md.tsx";
 import { Feedback, OPEN_FEEDBACK } from "./Feedback.tsx";
 import { copyThread, saveThread } from "./exportThread.ts";
 import { OPEN_FILE_SEARCH, SearchFiles } from "./SearchFiles.tsx";
-import { ADD_TO_DRAFT, Conversation, NewProject, OPEN_BESIDE, OPEN_PREVIEW, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
+import { GitHubView } from "./GitHub.tsx";
+import { ADD_TO_DRAFT, Conversation, FILES_CHANGED, NewProject, OPEN_BESIDE, OPEN_GITHUB, OPEN_PREVIEW, prDraft, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
 
 /** An arcex:// link to open, from the desktop app. */
 const OPEN_LINK = "arcex:open-link";
@@ -26,6 +27,7 @@ type Screen =
   | { kind: "new-project" }
   | { kind: "toolbox" }
   | { kind: "schedules" }
+  | { kind: "github" }
   | { kind: "settings"; section: Section };
 
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -112,6 +114,11 @@ export function App() {
     };
     window.addEventListener(OPEN_PREVIEW, show);
     return () => window.removeEventListener(OPEN_PREVIEW, show);
+  }, []);
+  useEffect(() => {
+    const show = () => setScreen({ kind: "github" });
+    window.addEventListener(OPEN_GITHUB, show);
+    return () => window.removeEventListener(OPEN_GITHUB, show);
   }, []);
   // A file named in a reply opens in the side panel's file viewer.
   const [openFile, setOpenFile] = useState<{ path: string; line: number | null; nonce: number } | null>(null);
@@ -671,6 +678,7 @@ export function App() {
       ...(project ? [
         { id: "details", group: "Actions", label: panelOpen && tab === "details" ? "Hide details panel" : "Show details panel", icon: "panel", keys: shown(keys.panel), run: () => { setPanel(!(panelOpen && tab === "details")); setTab("details"); } },
         { id: "browser", group: "Actions", label: "Show the project's browser", icon: "globe", run: () => { setPanel(true); setTab("browser"); } },
+        { id: "github", group: "Actions", label: "Pull requests and issues", icon: "branch", run: () => setScreen({ kind: "github" }) },
         ...(settings?.terminal ? [{ id: "terminal", group: "Actions", label: "Show the terminal", icon: "code", keys: shown(keys.terminal), run: () => { setPanel(true); setTab("terminal"); } }] : []),
       ] : []),
       { id: "toolbox", group: "Actions", label: "Open the toolbox", icon: "box", run: () => setScreen({ kind: "toolbox" }) },
@@ -711,7 +719,7 @@ export function App() {
 
   const showPanel = panelOpen && !!project && view.kind === "thread";
   const welcoming = view.kind === "new-project" && store.projects.length === 0 && !!settings && !settings.welcomed && store.status === "ready";
-  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "schedules" ? "Schedules" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
+  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "schedules" ? "Schedules" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
   const needle = query.trim().toLowerCase();
 
   return (
@@ -990,6 +998,19 @@ export function App() {
             open={(threadId) => {
               const t = live.find((entry) => entry.id === threadId);
               if (t) openThread(t);
+            }}
+            fail={fail}
+          />
+        ) : view.kind === "github" && project ? (
+          <GitHubView
+            key={project.id}
+            project={project}
+            startDraft={(text) => { setSeed(text); setScreen({ kind: "thread", threadId: null }); }}
+            workOn={async (number) => {
+              const pr = await call("project.checkoutPr", { projectId: project.id, number });
+              window.dispatchEvent(new Event(FILES_CHANGED));
+              setSeed(prDraft(pr));
+              setScreen({ kind: "thread", threadId: null });
             }}
             fail={fail}
           />

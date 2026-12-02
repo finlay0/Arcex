@@ -1539,9 +1539,21 @@ function ContextMeter({ thread, compact }: { thread: Thread; compact(): void }) 
 const TURN_WINDOW = 60;
 
 /** Sent when the project's files change outside a turn, so the side panel looks again. */
-const FILES_CHANGED = "arcex:files-changed";
+export const FILES_CHANGED = "arcex:files-changed";
 /** Asks the app to open the side panel on the Browser tab, showing the project's running app. */
 export const OPEN_PREVIEW = "arcex:open-preview";
+/** Opens the project's pull requests and issues (G11). */
+export const OPEN_GITHUB = "arcex:open-github";
+
+/** The message a thread on a pull request starts with, once the project is on its branch (G8). */
+export function prDraft(pr: { number: number; title: string; body: string; branch: string; base: string; author: string }): string {
+  const parts = [
+    `This project is now on pull request #${pr.number}, "${pr.title}"${pr.author ? ` by ${pr.author}` : ""} (branch ${pr.branch}, into ${pr.base}).`,
+    pr.body.trim() ? `Its description:\n${pr.body.trim()}` : "",
+    `Run \`gh pr diff ${pr.number}\` to see its changes.`,
+  ];
+  return `${parts.filter(Boolean).join("\n\n")}\n\n`;
+}
 
 /** "Save a version": commits the project's changes, out of sight. Says "Saved" for a moment afterwards. */
 function SaveVersion({ projectId, message, fail, className = "btn" }: { projectId: string; message: string; fail(error: unknown): void; className?: string }) {
@@ -1593,12 +1605,7 @@ function Publish({ project, refresh, fail, startDraft }: { project: Project; ref
         setPicking(null);
         window.dispatchEvent(new Event(FILES_CHANGED));
         // The user writes what they want below; nothing goes to an agent until they send it.
-        const parts = [
-          `This project is now on pull request #${pr.number}, "${pr.title}"${pr.author ? ` by ${pr.author}` : ""} (branch ${pr.branch}, into ${pr.base}).`,
-          pr.body.trim() ? `Its description:\n${pr.body.trim()}` : "",
-          `Run \`gh pr diff ${pr.number}\` to see its changes.`,
-        ];
-        startDraft(`${parts.filter(Boolean).join("\n\n")}\n\n`);
+        startDraft(prDraft(pr));
       })
       .catch(fail)
       .finally(() => setSwitching(null));
@@ -1647,6 +1654,12 @@ function Publish({ project, refresh, fail, startDraft }: { project: Project; ref
         <div className="vrow">
           <span className="trunc muted">No open pull request for this branch</span>
           <button className="btn small" disabled={doing !== null} onClick={() => act("pr")}>{doing === "pr" ? "Opening…" : "Create pull request"}</button>
+        </div>
+      )}
+      {state.gh && state.github && (
+        <div className="vrow">
+          <span className="trunc muted">Pull requests and issues</span>
+          <button className="link" onClick={() => window.dispatchEvent(new Event(OPEN_GITHUB))}>Open</button>
         </div>
       )}
       {state.gh && state.github && (
@@ -1993,10 +2006,10 @@ function Versions({ project, refresh, fail }: { project: Project; refresh: strin
   );
 }
 
-type DiffRow = { kind: "add" | "del" | "ctx"; old: number; new: number; text: string } | { kind: "gap" };
+export type DiffRow = { kind: "add" | "del" | "ctx"; old: number; new: number; text: string } | { kind: "gap" };
 
 /** A unified diff as numbered rows. Headers are dropped; a gap marks unchanged lines left out between sections. */
-function diffRows(text: string): DiffRow[] {
+export function diffRows(text: string): DiffRow[] {
   const rows: DiffRow[] = [];
   const unified = text.startsWith("diff --git ") || text.startsWith("--- ");
   let oldLine = 1;
