@@ -16,6 +16,7 @@ import { branchInfo, checkoutPullRequest, createPullRequest, createRepository, g
 import { claudeNotes, personalMemory, savePersonalMemory } from "./memory.ts";
 import { readCodexLimit } from "./codexLimits.ts";
 import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedules.ts";
+import { cancelSignIn, codexSignIn, connectorAuth } from "./connectorAuth.ts";
 import { findServers, findSessions, readSession, type FoundServer, type FoundSession } from "./imports.ts";
 import { openCodeSeesImages } from "./modelInputs.ts";
 import { cleanConnector, connectorServers, MAX_CONNECTORS, testConnector } from "./connectors.ts";
@@ -1381,6 +1382,17 @@ export function createEngine(
       for (const message of messages) put(thread, message.role === "user" ? { id: randomUUID(), kind: "user", text: message.text } : { id: randomUUID(), kind: "say", text: message.text });
       foundSessions.delete(`${found.agent}:${found.id}`);
       return publicThread(thread);
+    },
+    "connectors.auth": () => connectorAuth(settings.connectors),
+    async "connectors.codexSignIn"(params) {
+      const connector = settings.connectors.find((entry) => entry.id === params.id);
+      if (!connector) throw new Error("that connector was removed");
+      await codexSignIn(connector);
+      return { ok: true as const };
+    },
+    "connectors.cancelSignIn"() {
+      cancelSignIn();
+      return { ok: true as const };
     },
     "connectors.remove"(params) {
       settings = { ...settings, connectors: settings.connectors.filter((connector) => connector.id !== params.id) };

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UsageReport } from "@arcex/contracts";
-import type { ImportScan } from "@arcex/contracts";
+import type { ConnectorAuth, ImportScan } from "@arcex/contracts";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
@@ -1251,6 +1251,50 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
   const [draft, setDraft] = useState<ConnectorDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [tests, setTests] = useState<Record<string, { busy?: boolean; tools?: string[]; error?: string }>>({});
+  // H13: which web connectors want a sign-in, and whether Codex has done it. The sign-in itself stays with each agent.
+  const [auth, setAuth] = useState<Record<string, ConnectorAuth>>({});
+  const [signing, setSigning] = useState<string | null>(null);
+  const webKey = props.connectors.filter((c) => c.kind === "web").map((c) => `${c.id}:${c.name}:${c.url}`).join("|");
+  const loadAuth = () =>
+    call("connectors.auth", {})
+      .then((list) => setAuth(Object.fromEntries(list.map((entry) => [entry.id, entry]))))
+      .catch(() => {});
+  useEffect(() => {
+    if (webKey) void loadAuth();
+  }, [webKey]);
+  const signIn = (connector: Connector) => {
+    setSigning(connector.id);
+    call("connectors.codexSignIn", { id: connector.id })
+      .then(loadAuth)
+      .catch(props.fail)
+      .finally(() => setSigning(null));
+  };
+  const signInNote = (connector: Connector) => {
+    const state = auth[connector.id];
+    if (!state || (!state.needsSignIn && state.codex !== "signed-in" && state.codex !== "signed-out")) return null;
+    return (
+      <div className="csign">
+        {state.needsSignIn && <p>This connector needs you to sign in. Each agent keeps its own sign-in; Arcex never sees it.</p>}
+        {state.codexUrlDiffers ? (
+          <p>Codex has its own {connector.name} at another address and uses that one.</p>
+        ) : state.codex === "signed-in" ? (
+          <p className="good"><Icon name="check" /> Signed in for Codex</p>
+        ) : state.codex === "signed-out" ? (
+          <p>
+            Codex: {signing === connector.id ? "finish signing in in your browser…" : "not signed in yet."}{" "}
+            {signing === connector.id ? (
+              <button className="link" onClick={() => void call("connectors.cancelSignIn", {}).catch(() => {})}>Cancel</button>
+            ) : (
+              <button className="link" disabled={signing !== null} onClick={() => signIn(connector)}>Sign in for Codex</button>
+            )}
+          </p>
+        ) : null}
+        {state.needsSignIn && (
+          <p>Claude: Claude Code signs in to connectors only from its own /mcp screen. Add it there with the same name and address (<span className="mono">claude mcp add --transport http {connector.name} {connector.url}</span>), then sign in with /mcp.</p>
+        )}
+      </div>
+    );
+  };
   const where = (scope: string) => (scope === "all" ? "Every project" : (props.projects.find((p) => p.id === scope)?.name ?? "A removed project"));
   const toConnector = (d: ConnectorDraft): Partial<Connector> => ({
     ...(d.id ? { id: d.id } : {}),
@@ -1311,6 +1355,7 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
                 <span className="mono" title={connector.kind === "web" ? connector.url : connector.command}>{connector.kind === "web" ? connector.url : connector.command}</span>
               </p>
               {result(connector.id)}
+              {connector.kind === "web" && signInNote(connector)}
             </div>
             <div className="control">
               <button className="link" disabled={tests[connector.id]?.busy} onClick={() => test(connector.id, connector)}>Test</button>

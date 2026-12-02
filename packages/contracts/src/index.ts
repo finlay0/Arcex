@@ -334,6 +334,18 @@ export type ImportScan = {
   sessions: { agent: "claude" | "codex"; id: string; cwd: string; title: string; updatedAt: number }[];
 };
 
+/**
+ * H13: a web connector's sign-in. `needsSignIn` means it answers 401 without credentials. `codex` is Codex's own
+ * record: signed in, signed out, not needed (no sign-in), unknown, or missing (Codex isn't installed).
+ */
+export type ConnectorAuth = {
+  id: string;
+  needsSignIn: boolean;
+  codex: "signed-in" | "signed-out" | "not-needed" | "unknown" | "missing";
+  /** Codex has its own connector of that name at another address, and uses that one instead. */
+  codexUrlDiffers: boolean;
+};
+
 export type Connector = {
   id: string;
   name: string;
@@ -420,6 +432,10 @@ export type Requests = {
   "schedules.remove": { params: { id: string }; result: Schedule[] };
   "schedules.runNow": { params: { id: string }; result: Thread };
   "connectors.remove": { params: { id: string }; result: Settings };
+  "connectors.auth": { params: Record<string, never>; result: ConnectorAuth[] };
+  /** Runs Codex's own sign-in for a web connector; resolves when the browser sign-in finishes. */
+  "connectors.codexSignIn": { params: { id: string }; result: { ok: true } };
+  "connectors.cancelSignIn": { params: Record<string, never>; result: { ok: true } };
   "import.scan": { params: Record<string, never>; result: ImportScan };
   "import.servers": { params: { names: string[] }; result: { added: string[] } };
   "import.session": { params: { agent: string; id: string }; result: Thread };

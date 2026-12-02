@@ -1000,3 +1000,11 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 .popout { height: 100vh; display: grid; grid-template-rows: minmax(0, 1fr); background: var(--page); }
 .panel.popped { width: 100%; border-left: 0; }
 .popnote { margin: 40px auto; color: var(--ink-3); font-size: 14px; }
+
+/* H13: connector sign-in notes. */
+.csign { margin-top: 6px; display: grid; gap: 3px; }
+.csign p { margin: 0; font-size: 12.5px; color: var(--ink-3); line-height: 18px; }
+.csign p.good { color: var(--ink-2); display: inline-flex; align-items: center; gap: 5px; }
+.csign p.good svg { width: 13px; height: 13px; color: var(--ok); }
+.cconn .csign .mono { display: inline; white-space: normal; overflow: visible; font-size: 11.5px; overflow-wrap: anywhere; }
+.cconn:has(.csign) { align-items: flex-start; }
