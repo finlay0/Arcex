@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-12-03 · The desktop sidebar now shows account plan usage before starting a thread. Codex and Gemini (Antigravity) report their own quota windows. Claude shows the limits it last reported during an Arcex session. Settings › Agents supports separate Claude and ChatGPT sign-ins with a distinct account choice for each thread.
 - 2026-12-02 · D12 and M3 verified at `11c38a8` on Ubuntu SSH, Windows WSL 2 and Windows ACP agents. [Workflow results](https://github.com/finlay0/Arcex/actions/runs/47027166161).
 - 2026-12-02 · M3 Allow two minutes for a directory uvx agent to prepare on its first launch; the Windows check starts Fast Agent from an empty uv cache through the engine.
 - 2026-12-02 · M3 The Windows check adds both registry agents through the Settings action, reopens the engine and initializes their saved commands.

@@ -18,7 +18,7 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
     call("providers.status", {}).then(setStatus).catch(fail);
   };
   useEffect(check, []);
-  const builtins = agents.filter((agent) => agent.builtin && (agent.id !== "gemini" || status?.some(entry => entry.id === "gemini" && entry.signedIn === true)));
+  const builtins = agents.filter((agent) => agent.builtin && !agent.disabled && (agent.id !== "gemini" || status?.some(entry => entry.id === "gemini" && entry.signedIn === true)));
   const ready = (id: string) => {
     const state = status?.find((entry) => entry.id === id);
     return !!state?.installed && state.signedIn === true;
@@ -28,7 +28,8 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
   const finish = () => {
     // Start new threads with an agent that works: keep the current default if it's ready, otherwise the first one that is.
     const first = builtins.find((agent) => ready(agent.id));
-    const update = { welcomed: true, ...(first && !ready(defaultAgent) ? { defaultProvider: first.id, defaultModel: null } : {}) };
+    const keepsDefault = agents.some((agent) => agent.id === defaultAgent && agent.providerFamily) || ready(defaultAgent);
+    const update = { welcomed: true, ...(first && !keepsDefault ? { defaultProvider: first.id, defaultModel: null } : {}) };
     call("settings.set", update).then(done).catch(fail);
   };
   const openGuide = (url: string) => (window.arcex ? window.arcex.openExternal(url) : void window.open(url, "_blank", "noopener"));

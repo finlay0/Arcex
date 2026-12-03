@@ -14,7 +14,7 @@ import { createTerminals } from "./terminals.ts";
 import { listHooks, listSkills, toggleHook, toggleSkill } from "./skills.ts";
 import { branchInfo, checkoutPullRequest, createPullRequest, createRepository, githubSetup, listPullRequests, publishState, push, readPullRequest, pullRequestDiff, listIssues, readIssue } from "./github.ts";
 import { claudeNotes, personalMemory, savePersonalMemory } from "./memory.ts";
-import { readCodexLimit } from "./codexLimits.ts";
+import { createPlanUsage } from "./planUsage.ts";
 import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedules.ts";
 import { cancelSignIn, codexSignIn, connectorAuth } from "./connectorAuth.ts";
 import { appOf, callAppTool, closeApps, readApp } from "./connectorApps.ts";
@@ -34,7 +34,8 @@ import { BUILTIN, SignInNeeded, agentList, listModels, signIn, startSession, typ
 import type { Db, ThreadRow } from "./db.ts";
 import * as git from "./git.ts";
 import type { SavedFile } from "./git.ts";
-import { openTerminal, providerStatus } from "./providers.ts";
+import { openAccountTerminal, openTerminal, providerStatus } from "./providers.ts";
+import { isNamedProvider, providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
 import { TOOLBOX } from "./toolbox.ts";
 import { createAccountClient } from "./account.ts";
 
@@ -426,19 +427,23 @@ export function createEngine(
 
   // Plan limits by agent, as agents report them during turns. Account-wide, so every thread of that agent shares one.
   const limits = new Map<string, UsageLimit>();
+  const planUsage = createPlanUsage(about.dataDir);
   // Codex doesn't report its limits over ACP, so Arcex asks Codex for them: after a Codex turn, and when they're stale.
-  let codexAsking: Promise<void> | null = null;
-  const refreshCodexLimit = (olderThan = 0) => {
-    const known = limits.get("codex");
-    if (codexAsking || (known && Date.now() - known.at < olderThan)) return;
-    codexAsking = readCodexLimit()
-      .then((limit) => {
+  const codexAsking = new Set<string>();
+  const refreshCodexLimit = (agentId: string, olderThan = 0) => {
+    const known = limits.get(agentId);
+    if (codexAsking.has(agentId) || (known && Date.now() - known.at < olderThan)) return;
+    codexAsking.add(agentId);
+    void planUsage.read(agentId, settings, olderThan === 0)
+      .then((plan) => {
+        if (plan.status !== "available") return;
+        const limit = planUsage.codexLimit(agentId);
         if (!limit) return;
-        limits.set("codex", limit);
-        emit({ event: "limit", agentId: "codex", limit });
+        limits.set(agentId, limit);
+        emit({ event: "limit", agentId, limit });
       })
       .catch(() => {})
-      .finally(() => (codexAsking = null));
+      .finally(() => { codexAsking.delete(agentId); });
   };
   const limitOf = (raw: unknown): UsageLimit | null => {
     if (!raw || typeof raw !== "object") return null;
@@ -543,8 +548,11 @@ export function createEngine(
     const live = lives.get(thread.id);
     if (live && onTaskUpdate(thread, live, update as unknown as Record<string, unknown>)) return;
     if (update.sessionUpdate === "usage_update") {
-      const limit = limitOf((update as { _meta?: Record<string, unknown> })._meta?.["_claude/rateLimit"]);
+      const reported = (update as { _meta?: Record<string, unknown> })._meta?.["_claude/rateLimit"];
+      const limit = limitOf(reported);
       if (limit) {
+        const kind = (reported as { rateLimitType?: unknown }).rateLimitType;
+        if (typeof kind === "string" && !providerAccount(thread.provider, settings)?.disabled) planUsage.observeClaude(thread.provider, kind, limit);
         limits.set(thread.provider, limit);
         emit({ event: "limit", agentId: thread.provider, limit });
       }
@@ -846,6 +854,7 @@ export function createEngine(
     const session = await startSession({
       agentId: thread.provider,
       settings,
+      dataDir: about.dataDir,
       cwd: where(thread, project),
       folders: thread.folders.filter((folder) => existsSync(folder)),
       resumeId: thread.sessionId,
@@ -1115,7 +1124,7 @@ export function createEngine(
     }
     setState(thread, ended);
     tellParent(thread, ended);
-    if (thread.provider === "codex") refreshCodexLimit();
+    if (providerFamily(thread.provider, settings) === "codex") refreshCodexLimit(thread.provider);
     if (ended === "idle" && !thread.queued.length) void wrapTurn(thread, project);
     if (thread.goal?.state === "working" && threads.has(thread.id)) afterGoalTurn(thread, ended, (Date.now() - started) / 1000);
     else if (thread.goal?.state === "paused" && threads.has(thread.id)) {
@@ -1140,6 +1149,7 @@ export function createEngine(
     const session = await startSession({
       agentId: thread.provider,
       settings,
+      dataDir: about.dataDir,
       cwd: where(thread, project),
       folders: thread.folders.filter((folder) => existsSync(folder)),
       resumeId: null,
@@ -1418,8 +1428,11 @@ export function createEngine(
       const next: Settings = { ...settings };
       if (params.name !== undefined) next.name = String(params.name).trim().slice(0, 60);
       if (params.theme !== undefined && ["light", "dark", "system"].includes(params.theme)) next.theme = params.theme;
-      if (params.defaultProvider !== undefined && agentList(settings).some((agent) => agent.id === params.defaultProvider)) next.defaultProvider = params.defaultProvider;
-      if (params.defaultModel !== undefined) next.defaultModel = pickedModel(params.defaultModel);
+      if (params.defaultProvider !== undefined && agentList(settings).some((agent) => agent.id === params.defaultProvider && !agent.disabled)) {
+        if (next.defaultProvider !== params.defaultProvider) next.defaultModel = null;
+        next.defaultProvider = params.defaultProvider;
+      }
+      if (params.defaultModel !== undefined && (params.defaultProvider === undefined || params.defaultProvider === next.defaultProvider)) next.defaultModel = pickedModel(params.defaultModel);
       if (params.sendWith !== undefined && ["enter", "ctrl-enter"].includes(params.sendWith)) next.sendWith = params.sendWith;
       if (params.showDetails !== undefined) next.showDetails = params.showDetails === true;
       if (params.terminal !== undefined) next.terminal = params.terminal === true;
@@ -1538,7 +1551,8 @@ export function createEngine(
       if (!before && schedules.size >= 30) throw new Error("that is the most schedules Arcex keeps (30)");
       const project = projectOf(raw.projectId ?? before?.projectId);
       const provider = String(raw.provider ?? before?.provider ?? settings.defaultProvider);
-      if (!agentList(settings).some((agent) => agent.id === provider)) throw new Error("unknown agent");
+      if (!agentList(settings).some((agent) => agent.id === provider && (!agent.disabled || before?.provider === provider))) throw new Error("unknown or disabled agent");
+      const defaultModel = before?.provider === provider ? before.model : provider === settings.defaultProvider ? settings.defaultModel : null;
       const now = Date.now();
       const when = raw.when === undefined && before ? before.when : cleanWhen(raw.when);
       const schedule: Schedule = {
@@ -1547,7 +1561,7 @@ export function createEngine(
         projectId: project.id,
         prompt: text(raw.prompt ?? before?.prompt, "prompt", 20_000),
         provider,
-        model: raw.model === undefined ? (before?.model ?? settings.defaultModel) : pickedModel(raw.model),
+        model: raw.model === undefined ? defaultModel : pickedModel(raw.model),
         when,
         on: raw.on === undefined ? (before?.on ?? true) : raw.on === true,
         createdAt: before?.createdAt ?? now,
@@ -1626,13 +1640,53 @@ export function createEngine(
       const dropped = settings.defaultProvider === params.agentId;
       settings = { ...settings, agents, ...(dropped ? { defaultProvider: "claude", defaultModel: null } : {}) };
       modelCache.delete(String(params.agentId));
+      planUsage.clear(String(params.agentId));
+      limits.delete(String(params.agentId));
       db.saveSettings(settings);
       emit({ event: "settings", settings, agents: agentList(settings) });
       return settings;
     },
 
-    "providers.status": () =>
-      providerStatus(settings, async (agentId) => {
+    "agents.addAccount"(params) {
+      const provider = params.provider;
+      if (!isNamedProvider(provider)) throw new Error("this agent does not support multiple sign-ins");
+      const name = text(params.name, "account name", 40);
+      const accounts = settings.providerAccounts ?? [];
+      if (accounts.filter((account) => account.provider === provider).length >= 10) throw new Error("that is the most accounts Arcex keeps for this provider");
+      if (accounts.some((account) => account.provider === provider && account.name.toLowerCase() === name.toLowerCase())) throw new Error("an account already uses this name");
+      const account = { id: `account-${randomUUID()}`, provider, name };
+      const next = { ...settings, providerAccounts: [...accounts, account] };
+      scopedProviderEnv(account.id, next, about.dataDir);
+      db.saveSettings(next);
+      settings = next;
+      emit({ event: "settings", settings, agents: agentList(settings) });
+      return settings;
+    },
+
+    "agents.setAccountEnabled"(params) {
+      const agentId = text(params.agentId, "agent", 80);
+      const account = providerAccount(agentId, settings);
+      if (!account) throw new Error("unknown provider account");
+      if (typeof params.enabled !== "boolean") throw new Error("choose whether the account is enabled");
+      const disabled = !params.enabled;
+      const next = {
+        ...settings,
+        providerAccounts: (settings.providerAccounts ?? []).map((entry) => entry.id === agentId ? { ...entry, disabled } : entry),
+        ...(disabled && settings.defaultProvider === agentId ? { defaultProvider: account.provider, defaultModel: null } : {}),
+      };
+      db.saveSettings(next);
+      settings = next;
+      if (disabled) {
+        modelCache.delete(agentId);
+        planUsage.clear(agentId);
+        limits.delete(agentId);
+      }
+      emit({ event: "settings", settings, agents: agentList(settings) });
+      return settings;
+    },
+
+    "providers.status": (params) =>
+      providerStatus(settings, about.dataDir, async (agentId) => {
         // An agent that opened a session before is signed in. Otherwise open one now, which also fills the model list.
         if (modelCache.has(agentId)) return { signedIn: true, methods: [] };
         try {
@@ -1642,13 +1696,18 @@ export function createEngine(
           if (error instanceof SignInNeeded) return { signedIn: false, methods: error.methods };
           return { signedIn: null, methods: [] };
         }
-      }),
+      }, params.agentId === undefined ? undefined : text(params.agentId, "agent", 80)),
 
     async "agents.signIn"(params) {
       const agentId = text(params.agentId, "agent", 80);
       const methodId = text(params.methodId, "sign-in", 80);
       if (!agentList(settings).some((agent) => agent.id === agentId)) throw new Error("unknown agent");
+      if (providerAccount(agentId, settings)) throw new Error("open this account's sign-in from Settings › Agents");
+      planUsage.clear(agentId);
+      limits.delete(agentId);
       await signIn(agentId, settings, about.dataDir, methodId);
+      planUsage.clear(agentId);
+      limits.delete(agentId);
       modelCache.delete(agentId);
       if (agentId === "antigravity" || agentId === "gemini") {
         try {
@@ -1660,8 +1719,18 @@ export function createEngine(
       }
       return { ok: true };
     },
-    "agents.openTerminal"(params) {
+    async "agents.openTerminal"(params) {
       const agentId = text(params.agentId, "agent", 80);
+      const account = providerAccount(agentId, settings);
+      if (account) {
+        if (account.disabled) throw new Error("enable this account first");
+        if (params.purpose !== "signIn") throw new Error("only sign-in opens a terminal for this account");
+        await openAccountTerminal(agentId, account.provider, settings, about.dataDir);
+        modelCache.delete(agentId);
+        planUsage.clear(agentId);
+        limits.delete(agentId);
+        return { ok: true };
+      }
       const builtin = BUILTIN[agentId];
       // Only Arcex's own fixed commands for built-in agents, never text from the request.
       const command = params.purpose === "providers" ? builtin?.providers : params.purpose === "signIn" ? builtin?.signIn : params.purpose === "update" ? builtin?.release?.update : undefined;
@@ -1669,6 +1738,10 @@ export function createEngine(
       openTerminal(command);
       // New accounts bring new models, so ask the agent again next time.
       modelCache.delete(agentId);
+      if (params.purpose === "signIn" || params.purpose === "providers") {
+        planUsage.clear(agentId);
+        limits.delete(agentId);
+      }
       return { ok: true };
     },
     "toolbox.list": () => TOOLBOX,
@@ -1727,9 +1800,12 @@ export function createEngine(
     },
 
     "agents.limits": () => {
-      refreshCodexLimit(5 * 60_000);
+      for (const { id, disabled } of agentList(settings)) {
+        if (!disabled && providerFamily(id, settings) === "codex") refreshCodexLimit(id, 5 * 60_000);
+      }
       return Object.fromEntries(limits);
     },
+    "agents.planUsage": (params) => planUsage.list(settings, params.refresh === true),
     "memory.personal": () => personalMemory(),
     async "memory.savePersonal"(params) {
       await savePersonalMemory(text(params.agent, "agent", 40), params.text);
@@ -2138,7 +2214,7 @@ export function createEngine(
 
     async "thread.create"(params) {
       const project = projectOf(params.projectId);
-      if (!agentList(settings).some((agent) => agent.id === params.provider)) throw new Error("unknown agent");
+      if (!agentList(settings).some((agent) => agent.id === params.provider && !agent.disabled)) throw new Error("unknown or disabled agent");
       const model = pickedModel(params.model);
       const choices = pickedChoices(params.choices);
       const attached = files.resolve(params.attachments);
@@ -2368,7 +2444,7 @@ ${question}`;
         const timer = setTimeout(() => stop.abort(new Error("timed out")), 60_000);
         try {
           const session = await startSession({
-            agentId: source.provider, settings, cwd: project.cwd, folders: thread.folders.filter((folder) => existsSync(folder)), resumeId: null, forkOf: source.sessionId,
+            agentId: source.provider, settings, dataDir: about.dataDir, cwd: project.cwd, folders: thread.folders.filter((folder) => existsSync(folder)), resumeId: null, forkOf: source.sessionId,
             signal: stop.signal, mcpServers: [], onUpdate: () => {}, onPermission: async () => ({ outcome: { outcome: "cancelled" } }), onElicitation: async () => ({ action: "cancel" }), onExit: () => {},
           });
           thread.sessionId = session.sessionId;

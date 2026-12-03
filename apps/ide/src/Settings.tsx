@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { UsageReport } from "@arcex/contracts";
 import type { ConnectorAuth, ImportScan } from "@arcex/contracts";
 import type { RemoteTarget } from "./shared.tsx";
-import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
+import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, NamedProvider, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
 import { Account } from "./Account.tsx";
@@ -827,12 +827,37 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
   const [refreshed, setRefreshed] = useState<{ agentId: string; count: number } | null>(null);
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
+  const [accountProvider, setAccountProvider] = useState<NamedProvider>("claude");
+  const [accountName, setAccountName] = useState("");
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [openedSignIn, setOpenedSignIn] = useState<string | null>(null);
   const check = () => {
     setStatus(null);
     call("providers.status", {}).then(setStatus).catch(fail);
     recheck();
   };
   useEffect(check, [agents.length]);
+  useEffect(() => {
+    if (!openedSignIn) return;
+    let active = true;
+    let checking = false;
+    const checkSignIn = () => {
+      if (checking) return;
+      checking = true;
+      void call("providers.status", { agentId: openedSignIn }).then(([updated]) => {
+        if (!active || !updated?.signedIn) return;
+        setStatus((current) => current?.map((entry) => entry.id === updated.id ? updated : entry) ?? null);
+        setOpenedSignIn(null);
+        recheck();
+      }).catch(() => {}).finally(() => { checking = false; });
+    };
+    window.addEventListener("focus", checkSignIn);
+    checkSignIn();
+    return () => {
+      active = false;
+      window.removeEventListener("focus", checkSignIn);
+    };
+  }, [openedSignIn]);
 
   const add = () => {
     if (!name.trim() || !command.trim()) return;
@@ -851,10 +876,35 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
         Agents run through their makers' own tools on this computer, using your own sign-in with each one. Arcex never sees your passwords or keys. Each
         agent brings its own list of models, which you pick from the model menu under any message box.
       </p>
+      <form className="card" onSubmit={(event) => {
+        event.preventDefault();
+        setAddingAccount(true);
+        void call("agents.addAccount", { provider: accountProvider, name: accountName })
+          .then(() => setAccountName(""))
+          .catch(fail)
+          .finally(() => setAddingAccount(false));
+      }}>
+        <Row title="Add an account" hint="Give a Claude or ChatGPT sign-in a label such as Work or Personal. Pick the account from the model menu when you start a thread.">
+          <select className="textfield narrow" aria-label="Account provider" value={accountProvider} onChange={(event) => setAccountProvider(event.target.value === "codex" ? "codex" : "claude")}>
+            <option value="claude">Claude</option>
+            <option value="codex">ChatGPT (Codex)</option>
+          </select>
+          <input className="textfield narrow" aria-label="Account name" value={accountName} maxLength={40} placeholder="Work" onChange={(event) => setAccountName(event.target.value)} />
+          <button type="submit" className="btn" disabled={addingAccount || !accountName.trim()}>{addingAccount ? "Adding…" : "Add account"}</button>
+        </Row>
+      </form>
       {agents.map((agent) => {
+        if (agent.disabled) return (
+          <div key={agent.id} className="card">
+            <Row title={agent.name} hint="Hidden from the model menu for new threads. Existing threads still use this account.">
+              <button className="btn" onClick={() => void call("agents.setAccountEnabled", { agentId: agent.id, enabled: true }).then(check).catch(fail)}>Enable account</button>
+            </Row>
+          </div>
+        );
         const state = status?.find((entry) => entry.id === agent.id);
         const ready = state?.installed && state.signedIn === true;
-        const setup = Object.hasOwn(setupGuides, agent.id) ? setupGuides[agent.id] : undefined;
+        const provider = agent.providerFamily ?? agent.id;
+        const setup = Object.hasOwn(setupGuides, provider) ? setupGuides[provider] : undefined;
         return (
           <div key={agent.id} className="card">
             <Row
@@ -864,6 +914,7 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
                 : !agent.builtin ? agent.command ?? ""
                 : !state.installed ? "Not installed on this computer."
                 : state.signedIn === false ? "Installed, but not signed in."
+                : agent.providerFamily ? "Additional account"
                 : `Version ${state.version ?? "unknown"}`
               }
             >
@@ -873,6 +924,7 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
                 </span>
               )}
               {!agent.builtin && <Confirm label="Remove" sure="Remove agent" run={() => call("agents.remove", { agentId: agent.id }).catch(fail)} />}
+              {agent.providerFamily && <button className="btn" onClick={() => void call("agents.setAccountEnabled", { agentId: agent.id, enabled: false }).then(check).catch(fail)}>Hide account</button>}
             </Row>
             {state && setup && (!state.installed || state.signedIn === null) && (
               <Row title={!state.installed ? "Install the agent" : "Check sign-in"} hint={!state.installed ? "Follow the provider’s setup guide, then return here to check again." : "Check your sign-in using the provider’s own tool."}>
@@ -907,18 +959,22 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
               </Row>
             )}
             {state && agent.builtin && state.installed && state.signedIn === false && state.signInCommand && (
-              <Row title={(state.signInMethods?.length ?? 0) > 0 ? "Or sign in from a terminal" : "Sign in"} hint="Arcex opens a terminal with the sign-in ready. Finish there or in your browser, then check again.">
-                <button className="btn" onClick={() => void call("agents.openTerminal", { agentId: agent.id, purpose: "signIn" }).catch(fail)}>
-                  Open a terminal
+              <Row title={(state.signInMethods?.length ?? 0) > 0 ? "Or sign in from a terminal" : "Sign in"} hint={agent.providerFamily ? "Use the provider’s own sign-in window for this account." : "Arcex opens a terminal with the sign-in ready. Finish there or in your browser, then check again."}>
+                <button className="btn" onClick={() => void call("agents.openTerminal", { agentId: agent.id, purpose: "signIn" }).then(() => {
+                  forgetModels(agent.id);
+                  if (agent.providerFamily) setOpenedSignIn(agent.id);
+                }).catch(fail)}>
+                  {agent.providerFamily ? "Open sign-in" : "Open a terminal"}
                 </button>
-                <button
+                {agent.providerFamily && openedSignIn === agent.id && <button className="btn" onClick={check}>Check sign-in</button>}
+                {!agent.providerFamily && <button
                   className="btn mono"
                   onClick={() => {
                     void navigator.clipboard.writeText(state.signInCommand).then(() => setCopied(agent.id)).catch(fail);
                   }}
                 >
                   {copied === agent.id ? "Copied" : state.signInCommand}
-                </button>
+                </button>}
               </Row>
             )}
             {signInError?.agentId === agent.id && !ready && <p className="sdesc" role="alert">{signInError.message}</p>}

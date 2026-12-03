@@ -8,6 +8,7 @@ import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, p
 import sprite from "./sprite.svg?raw";
 import { call, reconnect, saveDraft, showTimelines, useStore } from "./store.ts";
 import { ToolboxView } from "./Toolbox.tsx";
+import { PlanUsageView } from "./PlanUsage.tsx";
 import { SchedulesView } from "./Schedules.tsx";
 import { Welcome } from "./Welcome.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
@@ -28,6 +29,7 @@ type Screen =
   | { kind: "thread"; threadId: string | null }
   | { kind: "new-project" }
   | { kind: "toolbox" }
+  | { kind: "plan-usage" }
   | { kind: "schedules" }
   | { kind: "github" }
   | { kind: "settings"; section: Section };
@@ -252,14 +254,14 @@ export function App() {
   const [separate, setSeparate] = useState(false);
   const [unassignedDraft, setUnassignedDraft] = useState("");
 
-  const overlay = screen.kind === "settings" || screen.kind === "toolbox";
+  const overlay = screen.kind === "settings" || screen.kind === "toolbox" || screen.kind === "plan-usage";
   // When an agent uses the browser of the project on screen, show it so the user can watch.
   useEffect(() => {
     if (!store.browse || store.browse.projectId !== projectId) return;
     setPanel(true);
     setTab("browser");
   }, [store.browse]);
-  /** Moves to a screen, remembering where to come back to from Settings or the Toolbox. */
+  /** Moves to a screen, remembering where to return after leaving an overlay. */
   const setScreen = (next: Screen) => {
     if (screen.kind === "thread" || screen.kind === "new-project") setLast(screen);
     setScreenRaw(next);
@@ -327,10 +329,11 @@ export function App() {
   const view: Screen = store.projects.length === 0 && screen.kind === "thread" ? { kind: "new-project" } : screen;
   const panelOpen = panel ?? settings?.showDetails ?? true;
   const preferred = status?.find((agent) => agent.id === settings?.defaultProvider);
-  const alternative = preferred && (!preferred.installed || preferred.signedIn === false)
+  const namedDefault = store.agents.some((agent) => agent.id === settings?.defaultProvider && agent.providerFamily);
+  const alternative = !namedDefault && preferred && (!preferred.installed || preferred.signedIn === false)
     ? status?.find((agent) => agent.installed && agent.signedIn === true)
     : undefined;
-  const picked: Choice = choice && store.agents.some((agent) => agent.id === choice.agentId)
+  const picked: Choice = choice && store.agents.some((agent) => agent.id === choice.agentId && !agent.disabled)
     ? choice
     : { agentId: alternative?.id ?? settings?.defaultProvider ?? "claude", model: alternative ? null : settings?.defaultModel ?? null };
 
@@ -700,6 +703,7 @@ export function App() {
         ...(settings?.terminal ? [{ id: "terminal", group: "Actions", label: "Show the terminal", icon: "code", keys: shown(keys.terminal), run: () => { setPanel(true); setTab("terminal"); } }] : []),
       ] : []),
       { id: "toolbox", group: "Actions", label: "Open the toolbox", icon: "box", run: () => setScreen({ kind: "toolbox" }) },
+      { id: "plan-usage", group: "Actions", label: "Plan usage", icon: "target", words: "quota limits remaining reset", run: () => setScreen({ kind: "plan-usage" }) },
       { id: "schedules", group: "Actions", label: "Schedules", icon: "bell", run: () => setScreen({ kind: "schedules" }) },
       ...(project ? [{ id: "grep", group: "Actions", label: "Search in files", icon: "search", run: () => setFileSearch(true) }] : []),
     ...(thread ? [{ id: "fork", group: "Actions", label: "Fork this thread", icon: "branch", run: () => void forkThread(thread.id).catch(fail) }] : []),
@@ -737,7 +741,7 @@ export function App() {
 
   const showPanel = panelOpen && !!project && view.kind === "thread";
   const welcoming = view.kind === "new-project" && store.projects.length === 0 && !!settings && !settings.welcomed && store.status === "ready";
-  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "schedules" ? "Schedules" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
+  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "plan-usage" ? "Plan usage" : view.kind === "schedules" ? "Schedules" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
   const needle = query.trim().toLowerCase();
 
   return (
@@ -916,6 +920,9 @@ export function App() {
         <UpdateButton fail={fail} working={store.threads.filter(busy).length} />
         <Resizer name="side-w" edge="right" min={220} max={() => Math.min(460, window.innerWidth - 640)} label="Resize the sidebar" />
         <div className="foot">
+          <button className="row" aria-current={view.kind === "plan-usage"} onClick={() => setScreen({ kind: "plan-usage" })}>
+            <Icon name="target" /> Plan usage
+          </button>
           <button className="row profile" title="Profile and settings" onClick={() => setScreen({ kind: "settings", section: "profile" })}>
             <span className="avatar">{initials(settings.name)}</span>
             <span className="trunc">{settings.name.trim() || "Your profile"}</span>
@@ -1008,6 +1015,13 @@ export function App() {
             threads={store.threads}
             recheck={() => void call("providers.status", {}).then(setStatus).catch(() => {})}
             fail={fail}
+          />
+        ) : view.kind === "plan-usage" ? (
+          <PlanUsageView
+            agents={store.agents}
+            connected={store.status === "ready"}
+            manageAccounts={() => setScreen({ kind: "settings", section: "agents" })}
+            openHistory={() => setScreen({ kind: "settings", section: "usage" })}
           />
         ) : view.kind === "schedules" && settings ? (
           <SchedulesView

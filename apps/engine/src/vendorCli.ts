@@ -11,8 +11,11 @@ const found = new Map<string, { path: string | null; at: number }>();
 /** Every match for a command on PATH, in order (Windows `where`, elsewhere `which -a`). */
 function onPath(command: string): Promise<string[]> {
   return new Promise((resolve) => {
-    const [tool, args] = process.platform === "win32" ? ["where.exe", [command]] : ["which", ["-a", command]];
-    execFile(tool, args, { windowsHide: true, timeout: 5000 }, (error, stdout) => resolve(error ? [] : stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)));
+    // Restrict Windows lookup to PATH. A same-named file in the current project isn't a vendor installation.
+    const [tool, args] = process.platform === "win32"
+      ? [path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), [`$PATH:${command}`]]
+      : ["which", ["-a", command]];
+    execFile(tool, args, { windowsHide: true, timeout: 5000 }, (error, stdout) => resolve(error ? [] : stdout.split(/\r?\n/).map((line) => line.trim()).filter(path.isAbsolute)));
   });
 }
 
@@ -46,7 +49,7 @@ async function claudePath(): Promise<string | null> {
 /** Codex as the user runs it. The Codex adapter starts .cmd shims itself, so the first match on PATH will do. */
 async function codexPath(): Promise<string | null> {
   const hits = await onPath("codex");
-  return hits.find((hit) => /\.(exe|cmd)$/i.test(hit)) ?? hits[0] ?? null;
+  return (process.platform === "win32" ? hits.find((hit) => /\.(exe|cmd)$/i.test(hit)) : hits[0]) ?? null;
 }
 
 /** Remembered for a minute, so starting several threads doesn't search PATH each time. */

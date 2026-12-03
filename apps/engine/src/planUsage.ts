@@ -1,0 +1,170 @@
+import { execFile } from "node:child_process";
+import type { PlanUsage, PlanUsageWindow, Settings, UsageLimit } from "@arcex/contracts";
+import { agentList, antigravityExecutable } from "./agents.ts";
+import { readCodexPlan } from "./codexLimits.ts";
+import { providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
+import { vendorCli } from "./vendorCli.ts";
+
+type Reading = Pick<PlanUsage, "status" | "windows" | "message"> & { codexLimit?: UsageLimit };
+type Cache = { result?: PlanUsage; good?: PlanUsage; pending?: Promise<PlanUsage>; attemptedAt?: number; codexLimit?: UsageLimit };
+const FRESH_FOR = 60_000;
+const KEEP_LAST_FOR = 24 * 60 * 60_000;
+const nativeClaude = "Run /usage in Claude Code to see all current windows.";
+
+function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ output: string; ok: boolean }> {
+  return new Promise((resolve) => {
+    execFile(file, args, { cwd, env, windowsHide: true, timeout: 10_000, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
+      resolve({ output: stdout || stderr, ok: !error });
+    });
+  });
+}
+
+type AgBucket = { id?: string; name?: string; window?: string; remaining_fraction?: number; remaining_amount?: number; reset_time?: string; disabled?: boolean };
+type AgResult = {
+  status?: string;
+  error?: string;
+  command?: { name?: string; data?: { groups?: { name?: string; buckets?: AgBucket[] }[] } };
+};
+
+export function antigravityWindows(result: AgResult): PlanUsageWindow[] {
+  if (result?.status !== "SUCCESS" || result.command?.name !== "usage") return [];
+  const groups = result.command.data?.groups;
+  if (!Array.isArray(groups)) return [];
+  return groups.flatMap((group) => {
+    if (!Array.isArray(group?.buckets)) return [];
+    const { name, buckets } = group;
+    return buckets.flatMap((bucket) => {
+      if (!bucket || bucket.disabled) return [];
+      const fraction = bucket.remaining_fraction;
+      const amount = bucket.remaining_amount;
+      const parsedReset = typeof bucket.reset_time === "string" ? Date.parse(bucket.reset_time) : NaN;
+      // The CLI returns Unix epoch zero when the window has no scheduled reset.
+      const resetsAt = Number.isFinite(parsedReset) && parsedReset > 0 ? parsedReset : null;
+      const remainingPercent = typeof fraction === "number" && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? fraction * 100 : null;
+      const remainingAmount = typeof amount === "number" && Number.isFinite(amount) && amount >= 0 ? amount : null;
+      if (remainingPercent === null && resetsAt === null && remainingAmount === null) return [];
+      const bucketName = typeof bucket.name === "string" && /^[\p{L}\p{N} ()._-]{1,80}$/u.test(bucket.name) ? bucket.name : "Quota";
+      const label = bucket.window === "5h" ? "5-hour" : bucket.window === "weekly" ? "Weekly" : bucketName;
+      const groupName = typeof name === "string" && /^[\p{L}\p{N} ()._-]{1,80}$/u.test(name) ? name : undefined;
+      const detail = [groupName, remainingAmount === null ? undefined : `${remainingAmount} remaining`].filter(Boolean).join(" · ");
+      return [{ label, remainingPercent, resetsAt, detail }];
+    });
+  });
+}
+
+async function readAntigravity(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading> {
+  // This is the native read-only subcommand. Print mode treats its argument as a prompt.
+  const { output, ok } = await run(antigravityExecutable(), ["usage", "--json"], cwd, env);
+  let result: AgResult | null = null;
+  try {
+    result = JSON.parse(output);
+  } catch {
+    // Older CLI versions and CLI startup errors may return text.
+  }
+  const windows = ok && result ? antigravityWindows(result) : [];
+  if (windows.length) return { status: "available", windows };
+  if (/not (?:logged|signed) in|please (?:log|sign) in|authentication required|no credentials/i.test(typeof result?.error === "string" ? result.error : output)) {
+    return { status: "signed-out", windows: [], message: "Sign in to Antigravity to check its plan limits." };
+  }
+  return { status: "unavailable", windows: [], message: "Antigravity did not report any plan windows. Check /usage in the Antigravity CLI." };
+}
+
+async function readClaude(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading> {
+  const cli = await vendorCli("claude");
+  if (!cli) return { status: "unavailable", windows: [], message: "Install Claude Code to check its plan limits." };
+  const { output } = await run(cli, ["auth", "status"], cwd, env);
+  try {
+    const auth = JSON.parse(output) as { loggedIn?: boolean; authMethod?: string };
+    if (auth?.loggedIn === false) return { status: "signed-out", windows: [], message: "Sign in to this Claude account to check its plan limits." };
+    if (auth?.loggedIn === true && auth.authMethod && auth.authMethod !== "claude.ai") {
+      return { status: "unsupported", windows: [], message: "This Claude sign-in does not report Claude subscription windows." };
+    }
+  } catch {
+    // Older Claude versions may lack the JSON status command.
+  }
+  return { status: "unavailable", windows: [], message: nativeClaude };
+}
+
+export function createPlanUsage(dataDir: string) {
+  const cache = new Map<string, Cache>();
+  const claude = new Map<string, Map<string, PlanUsageWindow & { at: number }>>();
+
+  async function read(agentId: string, settings: Settings, refresh = false): Promise<PlanUsage> {
+    const now = Date.now();
+    const provider = providerFamily(agentId, settings);
+    const accountId = providerAccount(agentId, settings)?.id ?? null;
+    if (providerAccount(agentId, settings)?.disabled) return {
+      agentId, accountId, status: "unavailable", windows: [], checkedAt: now, message: "This account is disabled.",
+    };
+    const entry = cache.get(agentId) ?? {};
+    if (entry.pending) return entry.pending;
+    if (!refresh && entry.result && now - (entry.attemptedAt ?? 0) < FRESH_FOR &&
+      entry.result.windows.every((window) => window.resetsAt === null || window.resetsAt > now)) return entry.result;
+    const probe = async (): Promise<Reading> => {
+      if (provider === "opencode") return { status: "unsupported", windows: [], message: "Check plan limits in OpenCode Console or with the provider that bills your account." };
+      if (provider === "gemini") return { status: "unsupported", windows: [], message: "Run /stats model in Gemini CLI to see any limits available for your account." };
+      const env = scopedProviderEnv(agentId, settings, dataDir);
+      if (provider === "antigravity") return readAntigravity(dataDir, env);
+      if (provider === "codex") return readCodexPlan(env, dataDir, accountId !== null);
+      if (provider === "claude") return readClaude(dataDir, env);
+      return { status: "unsupported", windows: [], message: "This agent does not provide account plan data to Arcex." };
+    };
+    const pending = probe().catch((): Reading => ({ status: "unavailable", windows: [], message: "The provider could not be checked." })).then(({ codexLimit, ...reading }) => {
+      const checkedAt = Date.now();
+      if (cache.get(agentId) !== entry) return {
+        agentId, accountId, status: "unavailable" as const, windows: [], checkedAt, message: "Account changed while checking usage.",
+      };
+      entry.attemptedAt = checkedAt;
+      let result: PlanUsage = { ...reading, agentId, accountId, checkedAt };
+      if (reading.status === "available") {
+        entry.good = result;
+        entry.codexLimit = codexLimit;
+      }
+      if (reading.status === "signed-out" || reading.status === "unsupported") {
+        entry.good = undefined;
+        entry.codexLimit = undefined;
+        claude.delete(agentId);
+      }
+      if (reading.status === "unavailable" && entry.good && checkedAt - entry.good.checkedAt < KEEP_LAST_FOR) {
+        const windows = entry.good.windows.filter((window) => window.resetsAt === null || window.resetsAt > checkedAt);
+        if (windows.length) result = { ...entry.good, status: "stale", windows, message: "The latest check failed. Showing the last reported limits." };
+      }
+      if (provider === "claude" && result.status === "unavailable") {
+        const windows = [...(claude.get(agentId)?.values() ?? [])].filter((window) => checkedAt - window.at < KEEP_LAST_FOR && (window.resetsAt === null || window.resetsAt > checkedAt));
+        if (windows.length) result = {
+          ...result,
+          status: "stale",
+          checkedAt: Math.min(...windows.map((window) => window.at)),
+          windows: windows.map(({ at: _, ...window }) => window),
+          message: `Last reported during Arcex sessions. ${nativeClaude}`,
+        };
+      }
+      entry.result = result;
+      return result;
+    }).finally(() => { entry.pending = undefined; });
+    entry.pending = pending;
+    cache.set(agentId, entry);
+    return pending;
+  }
+
+  return {
+    read,
+    list: (settings: Settings, refresh: boolean) => Promise.all(agentList(settings).filter((agent) => !agent.disabled).map(({ id }) => read(id, settings, refresh))),
+    codexLimit(agentId: string) {
+      return cache.get(agentId)?.codexLimit;
+    },
+    clear(agentId: string) {
+      cache.delete(agentId);
+      claude.delete(agentId);
+    },
+    observeClaude(agentId: string, kind: string, limit: UsageLimit) {
+      if (!/^[a-z0-9_]{1,64}$/i.test(kind) || (limit.used === null && limit.resetsAt === null)) return;
+      const windows = claude.get(agentId) ?? new Map();
+      const label = kind === "five_hour" ? "5-hour" : kind === "seven_day" ? "Weekly" : kind === "overage" ? "Extra usage" : kind.replaceAll("_", " ");
+      windows.set(kind, { label, resetsAt: limit.resetsAt, remainingPercent: limit.used === null ? null : (1 - limit.used) * 100, at: limit.at });
+      claude.set(agentId, windows);
+      const entry = cache.get(agentId);
+      if (entry) entry.attemptedAt = undefined;
+    },
+  };
+}

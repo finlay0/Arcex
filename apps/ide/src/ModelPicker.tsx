@@ -149,7 +149,7 @@ export function ModelPicker(props: { agents: Agent[]; value: Choice; lockAgent?:
           {!props.lockAgent && (
             <div className="magents">
               <div className="label">Agent</div>
-              {props.agents.map((agent) => (
+              {props.agents.filter((agent) => !agent.disabled).map((agent) => (
                 <button key={agent.id} className="row" aria-current={agent.id === agentId} onClick={() => {
                   if (agentId === agent.id) return;
                   setState({ loading: true, error: null, options: [] });

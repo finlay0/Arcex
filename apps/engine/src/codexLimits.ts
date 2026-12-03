@@ -1,18 +1,18 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import type { UsageLimit } from "@arcex/contracts";
+import type { PlanUsage, PlanUsageWindow, UsageLimit } from "@arcex/contracts";
 import { vendorCli } from "./vendorCli.ts";
 
-/**
- * Codex's plan limits, asked of Codex itself. Its ACP adapter only shows them inside the text of its /status command,
- * so Arcex starts Codex's own app server for a moment and reads them the way the adapter does. Codex uses its own
- * sign-in; Arcex sees only the percentages and reset times. No model is called.
- */
+type Window = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null };
+type Snapshot = { limitId?: string; limitName?: string | null; primary?: Window | null; secondary?: Window | null; rateLimitReachedType?: string | null };
+type Report = { rateLimits?: Snapshot; rateLimitsByLimitId?: Record<string, Snapshot> | null };
+type Reading = Pick<PlanUsage, "status" | "windows" | "message"> & { codexLimit?: UsageLimit };
 
-type Window = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null } | null;
-type Snapshot = { primary?: Window; secondary?: Window; rateLimitReachedType?: string | null };
+const unavailable: Reading = {
+  status: "unavailable", windows: [], message: "Codex did not report any plan windows. Run /status in Codex to check.",
+};
 
-/** The Codex build the adapter runs, so the limits are for the same sign-in. */
+/** Starts the same Codex app server as the source adapter, or asks the installed Codex CLI. */
 function codexScript(): string | null {
   try {
     const adapter = createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp/package.json");
@@ -22,65 +22,125 @@ function codexScript(): string | null {
   }
 }
 
-/** The tighter of Codex's windows (five hours and weekly), as Arcex shows limits. Null when Codex can't say. */
-export async function readCodexLimit(): Promise<UsageLimit | null> {
-  const script = codexScript();
-  // Installed, Arcex has no Codex of its own and asks the user's (an npm shim needs the shell to start on Windows).
+function windowLabel(minutes: number | null | undefined, fallback: string): string {
+  if (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes <= 0) return fallback;
+  if (minutes === 7 * 24 * 60) return "Weekly";
+  if (minutes % 1440 === 0) return `${minutes / 1440}-day`;
+  if (minutes % 60 === 0) return `${minutes / 60}-hour`;
+  return `${minutes}-minute`;
+}
+
+export function codexWindows(report: Report | undefined): PlanUsageWindow[] {
+  const snapshots = Object.entries(report?.rateLimitsByLimitId ?? {});
+  const primary = report?.rateLimits;
+  if (primary && !snapshots.some(([id]) => id === (primary.limitId ?? "codex"))) {
+    snapshots.unshift([primary.limitId ?? "codex", primary]);
+  }
+  return snapshots.flatMap(([id, snapshot]) => {
+    const name = typeof snapshot?.limitName === "string" ? snapshot.limitName.trim().slice(0, 80) : "";
+    const group = /^[\p{L}\p{N} ()._-]+$/u.test(name) ? name : id === "codex" ? "Codex" : /^[\w.-]{1,80}$/.test(id) ? id : "Codex";
+    const windows: PlanUsageWindow[] = [];
+    for (const [window, fallback] of [[snapshot?.primary, "Primary"], [snapshot?.secondary, "Secondary"]] as const) {
+      if (!window) continue;
+      const used = window.usedPercent;
+      const reset = window.resetsAt;
+      const remainingPercent = typeof used === "number" && Number.isFinite(used) ? Math.max(0, Math.min(100, 100 - used)) : null;
+      const resetsAt = typeof reset === "number" && Number.isFinite(reset) && reset > 0 && reset < 8.64e12 ? reset * 1000 : null;
+      if (remainingPercent === null && resetsAt === null) continue;
+      windows.push({ label: windowLabel(window.windowDurationMins, fallback), remainingPercent, resetsAt, detail: group });
+    }
+    return windows;
+  });
+}
+
+function codexLimit(report: Report | undefined): UsageLimit | undefined {
+  const main = report?.rateLimits ?? report?.rateLimitsByLimitId?.codex;
+  if (!main) return;
+  const windows = codexWindows({ rateLimits: main });
+  let tightest: { window: PlanUsageWindow; remainingPercent: number } | undefined;
+  for (const window of windows) {
+    const remainingPercent = window.remainingPercent;
+    if (remainingPercent !== null && (!tightest || remainingPercent < tightest.remainingPercent)) tightest = { window, remainingPercent };
+  }
+  if (!tightest) return;
+  const used = (100 - tightest.remainingPercent) / 100;
+  return {
+    status: main.rateLimitReachedType || used >= 1 ? "reached" : used >= 0.8 ? "warning" : "ok",
+    window: tightest.window.label === "5-hour" ? "five_hour" : tightest.window.label === "Weekly" ? "weekly" : "other",
+    used,
+    resetsAt: tightest.window.resetsAt,
+    at: Date.now(),
+  };
+}
+
+/** Only account RPCs are sent. No session is started and no model is invoked. */
+export async function readCodexPlan(env: NodeJS.ProcessEnv, cwd: string, named: boolean): Promise<Reading> {
+  const script = named ? null : codexScript();
   const own = script ? null : await vendorCli("codex");
-  if (!script && !own) return null;
+  if (!script && !own) return { ...unavailable, message: "Install Codex to check its plan limits." };
   return new Promise((resolve) => {
-    const child = script
-      ? spawn(process.execPath, [script, "app-server"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] })
-      : spawn(/\s/.test(own!) ? `"${own}"` : own!, ["app-server"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"], shell: /\.cmd$/i.test(own!) });
+    const shim = own && process.platform === "win32" && /\.cmd$/i.test(own) ? own : null;
+    const command = script ? process.execPath : shim ? "cmd.exe" : own!;
+    const args = script ? [script, "app-server"] : shim
+      ? ["/d", "/s", "/v:off", "/c", '""%ARCEX_CODEX_EXECUTABLE%" app-server"'] : ["app-server"];
+    const child = spawn(command, args, {
+      cwd, env: shim ? { ...env, ARCEX_CODEX_EXECUTABLE: shim } : env,
+      windowsVerbatimArguments: shim !== null, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    });
     let buffer = "";
     let done = false;
-    const finish = (limit: UsageLimit | null) => {
+    let cleanup: ReturnType<typeof setTimeout> | undefined;
+    const finish = (reading: Reading) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      // EOF shuts down the app server, including when it is running through the vendor's npm shim.
       child.stdin.end();
-      setTimeout(() => child.kill(), 2000).unref();
-      resolve(limit);
+      cleanup = setTimeout(() => child.kill(), 1000);
+      cleanup.unref();
+      resolve(reading);
     };
-    const timer = setTimeout(() => finish(null), 20_000);
-    const send = (message: unknown) => child.stdin.write(`${JSON.stringify(message)}\n`);
-    child.on("error", () => finish(null));
-    child.on("exit", () => finish(null));
-    child.stdout.on("data", (chunk: Buffer) => {
-      buffer = (buffer + chunk.toString()).slice(-200_000);
+    const timer = setTimeout(() => finish(unavailable), 12_000);
+    const send = (message: unknown) => {
+      if (!done) child.stdin.write(`${JSON.stringify(message)}\n`);
+    };
+    child.on("error", () => finish(unavailable));
+    child.stdin.on("error", () => finish(unavailable));
+    child.on("close", () => {
+      finish(unavailable);
+      clearTimeout(cleanup);
+    });
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      buffer = (buffer + chunk).slice(-200_000);
       let end: number;
-      while ((end = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, end).trim();
+      while (!done && (end = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, end);
         buffer = buffer.slice(end + 1);
-        if (!line) continue;
-        let message: { id?: number; result?: { rateLimits?: Snapshot } };
+        let reply: { id?: number; result?: unknown };
         try {
-          message = JSON.parse(line);
+          reply = JSON.parse(line);
         } catch {
           continue;
         }
-        if (message.id === 1) {
+        if (reply?.id === 1 && reply.result) {
           send({ method: "initialized" });
-          send({ id: 2, method: "account/rateLimits/read" });
-        } else if (message.id === 2) finish(limitFrom(message.result?.rateLimits));
+          send({ id: 2, method: "account/read", params: { refreshToken: false } });
+        } else if (reply?.id === 2) {
+          const account = reply.result as { account?: { type?: string } | null; requiresOpenaiAuth?: boolean } | undefined;
+          if (account?.account === null && account.requiresOpenaiAuth === true) {
+            finish({ status: "signed-out", windows: [], message: "Sign in to this Codex account to check its plan limits." });
+          } else if (account?.account?.type === "apiKey") {
+            finish({ status: "unsupported", windows: [], message: "Codex reports subscription windows for ChatGPT sign-ins." });
+          } else {
+            send({ id: 3, method: "account/rateLimits/read" });
+          }
+        } else if (reply?.id === 3) {
+          const report = reply.result as Report | undefined;
+          const windows = codexWindows(report);
+          finish(windows.length ? { status: "available", windows, codexLimit: codexLimit(report) } : unavailable);
+        }
       }
     });
     send({ id: 1, method: "initialize", params: { clientInfo: { name: "arcex", title: "Arcex", version: "0.1.0" } } });
   });
-}
-
-function limitFrom(snapshot: Snapshot | undefined): UsageLimit | null {
-  if (!snapshot) return null;
-  const windows = [snapshot.primary, snapshot.secondary].filter((entry): entry is NonNullable<Window> => !!entry && typeof entry.usedPercent === "number");
-  if (!windows.length) return null;
-  const tightest = windows.reduce((a, b) => ((b.usedPercent ?? 0) > (a.usedPercent ?? 0) ? b : a));
-  const used = Math.min(1, Math.max(0, (tightest.usedPercent ?? 0) / 100));
-  const minutes = tightest.windowDurationMins ?? 0;
-  return {
-    status: snapshot.rateLimitReachedType || used >= 1 ? "reached" : used >= 0.8 ? "warning" : "ok",
-    window: minutes === 300 ? "five_hour" : minutes >= 7 * 24 * 60 - 60 && minutes <= 7 * 24 * 60 + 60 ? "weekly" : "other",
-    used,
-    resetsAt: typeof tightest.resetsAt === "number" ? tightest.resetsAt * 1000 : null,
-    at: Date.now(),
-  };
 }

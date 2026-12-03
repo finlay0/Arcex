@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as acp from "@agentclientprotocol/sdk";
 import type { Agent, AgentChoice, ModelOption, Settings, SlashCommand } from "@arcex/contracts";
 import { VENDOR_ENV, vendorCli } from "./vendorCli.ts";
+import { namedSignInStatus, providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
 
 const engineRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -44,7 +45,13 @@ export function antigravityExecutable(): string {
 
 export function agentList(settings: Settings): Agent[] {
   return [
-    ...Object.entries(BUILTIN).map(([id, agent]) => ({ id, name: agent.name, builtin: true, command: agent.command ?? null })),
+    ...Object.entries(BUILTIN).flatMap(([id, agent]) => [
+      { id, name: agent.name, builtin: true, command: agent.command ?? null },
+      ...(settings.providerAccounts ?? []).filter((account) => account.provider === id).map((account) => ({
+        id: account.id, name: `${agent.name} · ${account.name}`, builtin: true, command: null, providerFamily: account.provider,
+        ...(account.disabled ? { disabled: true } : {}),
+      })),
+    ]),
     ...settings.agents.map((agent) => ({ ...agent, builtin: false })),
   ];
 }
@@ -58,8 +65,9 @@ const BUNDLED_CLI: Record<string, string> = {
 };
 
 async function launchOf(agentId: string, settings: Settings): Promise<Launch> {
-  if (agentId === "antigravity") return { command: antigravityExecutable(), args: ["acp", "--process-per-session"], shell: false };
-  const builtin = BUILTIN[agentId];
+  const provider = providerFamily(agentId, settings);
+  if (provider === "antigravity") return { command: antigravityExecutable(), args: ["acp", "--process-per-session"], shell: false };
+  const builtin = BUILTIN[provider];
   if (builtin?.adapter) {
     // Installed, each adapter is one bundled file in adapters/. From source, read the bin path from the package
     // manifest (require.resolve cannot be used: these packages restrict "exports").
@@ -71,11 +79,11 @@ async function launchOf(agentId: string, settings: Settings): Promise<Launch> {
       script = path.join(dir, manifest.bin[builtin.adapter.bin]!);
     }
     const launch: Launch = { command: process.execPath, args: [script], shell: false };
-    const bundled = BUNDLED_CLI[agentId];
-    if ((agentId === "claude" || agentId === "codex") && bundled && !existsSync(path.join(engineRoot, "node_modules", bundled))) {
-      const own = await vendorCli(agentId);
+    const bundled = BUNDLED_CLI[provider];
+    if ((provider === "claude" || provider === "codex") && (provider !== agentId || (bundled && !existsSync(path.join(engineRoot, "node_modules", bundled))))) {
+      const own = await vendorCli(provider);
       if (!own) throw new Error(`${builtin.name} isn't installed on this computer. Install it from Settings › Agents, then try again.`);
-      launch.env = { [VENDOR_ENV[agentId]]: own };
+      launch.env = { [VENDOR_ENV[provider]]: own };
     }
     return launch;
   }
@@ -203,6 +211,7 @@ export type AgentSession = {
 export async function startSession(options: {
   agentId: string;
   settings: Settings;
+  dataDir?: string;
   cwd: string;
   /** More folders the agent may work in, passed when the agent supports them. */
   folders?: string[];
@@ -236,7 +245,19 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
   const launch = await launchOf(options.agentId, options.settings);
   // Claude Code leaves its task list tools off in SDK sessions unless asked. Arcex shows that list as the plan.
   // Current Claude models leave their thinking out of the stream unless asked for a summary of it.
-  const env = { ...process.env, ...launch.env, CLAUDE_CODE_ENABLE_TODO_TOOLS: "true", CLAUDE_CODE_THINKING_DISPLAY: process.env.CLAUDE_CODE_THINKING_DISPLAY ?? "summarized" };
+  const env: NodeJS.ProcessEnv = {
+    ...scopedProviderEnv(options.agentId, options.settings, options.dataDir ?? ""),
+    ...launch.env,
+    CLAUDE_CODE_ENABLE_TODO_TOOLS: "true",
+    CLAUDE_CODE_THINKING_DISPLAY: process.env.CLAUDE_CODE_THINKING_DISPLAY ?? "summarized",
+  };
+  const account = providerAccount(options.agentId, options.settings);
+  if (account) {
+    const status = await namedSignInStatus(account.provider, env[VENDOR_ENV[account.provider]]!, options.cwd, env);
+    if (status === false) throw new SignInNeeded([]);
+    if (status === null) throw new Error("Could not verify this account's sign-in. Update the provider CLI and check the account in Settings › Agents.");
+    signal.throwIfAborted();
+  }
   const child: ChildProcess = spawn(launch.command, launch.args, { cwd: options.cwd, env, stdio: ["pipe", "pipe", "pipe"], shell: launch.shell, windowsHide: true });
   const terminate = () => {
     child.stdin?.destroy();
@@ -508,7 +529,7 @@ export async function signIn(agentId: string, settings: Settings, cwd: string, m
 /** Opens a session only to read the agent's model list, then closes it. No message is sent, so nothing is spent. */
 export async function listModels(agentId: string, settings: Settings, cwd: string): Promise<Models> {
   const session = await startSession({
-    agentId, settings, cwd, resumeId: null, mcpServers: [],
+    agentId, settings, cwd, dataDir: cwd, resumeId: null, mcpServers: [],
     onUpdate: () => {},
     onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
     onElicitation: async () => ({ action: "decline" }),

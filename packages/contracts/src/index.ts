@@ -5,7 +5,9 @@
 export type ProviderId = string;
 
 /** A coding agent Arcex can start. Every agent speaks the Agent Client Protocol. */
-export type Agent = { id: string; name: string; builtin: boolean; /** The command that starts it, when it is not shipped with Arcex. */ command: string | null };
+export type NamedProvider = "claude" | "codex";
+export type ProviderAccount = { id: string; provider: NamedProvider; name: string; disabled?: boolean };
+export type Agent = { id: string; name: string; builtin: boolean; /** The command that starts it, when it is not shipped with Arcex. */ command: string | null; providerFamily?: NamedProvider; disabled?: boolean };
 
 /** One model an agent offers, as the agent itself describes it. */
 export type ModelOption = { value: string; name: string; description: string };
@@ -35,6 +37,15 @@ export type ProjectScript = { name: string; command: string };
 /** Work an agent left running in the background, such as a dev server it started. Only while the engine runs. */
 export type AgentTask = { id: string; name: string; description: string; kind: string; state: "running" | "completed" | "failed" | "stopped"; startedAt: number; endedAt: number | null; canStop: boolean; summary: string };
 export type UsageLimit = { status: "ok" | "warning" | "reached"; window: "five_hour" | "weekly" | "other"; used: number | null; resetsAt: number | null; at: number };
+export type PlanUsageWindow = { label: string; remainingPercent: number | null; resetsAt: number | null; detail?: string };
+export type PlanUsage = {
+  agentId: string;
+  accountId: string | null;
+  status: "available" | "stale" | "unavailable" | "unsupported" | "signed-out";
+  windows: PlanUsageWindow[];
+  checkedAt: number;
+  message?: string;
+};
 
 /**
  * Where the project stands with its remote, for people who use GitHub. `remote` is null when there is none, and the
@@ -273,6 +284,8 @@ export type Settings = {
   defaultModel: { value: string; name: string } | null;
   /** Agents the user added: a name and the command that starts it in ACP mode. */
   agents: AddedAgent[];
+  /** Extra sign-ins using isolated vendor configuration directories. */
+  providerAccounts?: ProviderAccount[];
   sendWith: "enter" | "ctrl-enter";
   /** Open the details panel when the app starts. */
   showDetails: boolean;
@@ -476,7 +489,7 @@ export type Requests = {
   "import.servers": { params: { names: string[] }; result: { added: string[] } };
   "import.session": { params: { agent: string; id: string }; result: Thread };
   "connectors.test": { params: { connector: Partial<Connector> }; result: { tools: string[] } };
-  "providers.status": { params: Record<string, never>; result: ProviderStatus[] };
+  "providers.status": { params: { agentId?: string }; result: ProviderStatus[] };
   /** The models an agent offers. Reading them starts the agent briefly but sends no message. */
   "agents.models": { params: { agentId: string; refresh?: boolean }; result: { options: ModelOption[]; current: string | null; choices: AgentChoice[]; commands: SlashCommand[] } };
   /** Starts the agent's own sign-in (it may open the browser) and waits for it to finish, up to five minutes. */
@@ -488,6 +501,8 @@ export type Requests = {
   /** Adds an agent from the directory, downloading it first when it ships as a program. */
   "agents.addFromDirectory": { params: { id: string }; result: Settings };
   "agents.add": { params: { name: string; command: string }; result: Settings };
+  "agents.addAccount": { params: { provider: NamedProvider; name: string }; result: Settings };
+  "agents.setAccountEnabled": { params: { agentId: string; enabled: boolean }; result: Settings };
   "agents.remove": { params: { agentId: string }; result: Settings };
   "toolbox.list": { params: Record<string, never>; result: Tool[] };
   "project.create": { params: { goal: string; cwd?: string }; result: Project };
@@ -552,6 +567,7 @@ export type Requests = {
   "process.list": { params: Record<string, never>; result: ProcessInfo[] };
   /** Plan limits agents reported since Arcex started, by agent id. */
   "agents.limits": { params: Record<string, never>; result: Record<string, UsageLimit> };
+  "agents.planUsage": { params: { refresh?: boolean }; result: PlanUsage[] };
   /** The end of what the run printed, up to 200 KB. */
   "process.output": { params: { processId: string }; result: { text: string } };
   /** Opens the project's terminal, or returns the one already open with what it has shown so far. */
