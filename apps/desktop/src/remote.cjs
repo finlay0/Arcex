@@ -201,6 +201,20 @@ async function install(target, root, id, facts, status) {
   if (finished.code !== 0) throw new Error(plainError(target, finished.err));
 }
 
+/** Whether the engine's address answers from this computer within the time given. */
+async function answers(url, within) {
+  const until = Date.now() + within;
+  while (Date.now() < until) {
+    try {
+      await fetch(url, { signal: AbortSignal.timeout(2000) });
+      return true;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  }
+  return false;
+}
+
 /** Whether nothing on this computer listens on the port. */
 function portFree(port) {
   return new Promise((resolve) => {
@@ -276,6 +290,14 @@ async function connect(rawTarget, { resources, port: preferred, status = () => {
     const port = await freePort(attempt === 0 ? preferred : undefined);
     try {
       const started = await startEngine(target, root, id, facts, port);
+      // WSL 2 passes a new Linux port on to Windows' localhost a moment after it opens, so the window waits for an answer.
+      if (!(await answers(started.url, 20_000))) {
+        started.child.stdin.end();
+        started.child.kill();
+        throw new Error(target.kind === "wsl"
+          ? `Arcex started inside ${target.name} but Windows can't reach it. Check that WSL shares localhost with Windows (localhostForwarding in .wslconfig isn't turned off).`
+          : `Arcex started on ${labelOf(target)} but the connection to it doesn't answer.`);
+      }
       let closed = false;
       const exits = new Set();
       started.child.on("close", () => {
