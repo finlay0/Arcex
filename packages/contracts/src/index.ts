@@ -172,6 +172,11 @@ export type Item =
       output?: string;
       /** The step of the subagent call this step ran inside, by item id. Shown folded under it. */
       parent?: string;
+      /**
+       * H13: a connector tool with its own app (MCP Apps). The page is read from the connector when shown; `input` and
+       * `result` are the call's arguments and its MCP result, as the agent reported them. Bounded.
+       */
+      app?: { connectorId: string; tool: string; uri: string; input?: Record<string, unknown>; result?: unknown };
     }
   /** The agent's reasoning before it acts. `seconds` is set once it stops thinking. */
   | { id: string; kind: "think"; text: string; seconds: number | null }
@@ -346,6 +351,14 @@ export type ConnectorAuth = {
   codexUrlDiffers: boolean;
 };
 
+/** H13: a connector app's page, with the origins it declared it needs and the tool it belongs to. */
+export type ConnectorAppPage = {
+  html: string;
+  csp: { connect: string[]; resource: string[]; frame: string[] };
+  prefersBorder: boolean | null;
+  tool: { name: string; description?: string; inputSchema?: unknown };
+};
+
 export type Connector = {
   id: string;
   name: string;
@@ -442,6 +455,10 @@ export type Requests = {
   /** Runs Codex's own sign-in for a web connector; resolves when the browser sign-in finishes. */
   "connectors.codexSignIn": { params: { id: string }; result: { ok: true } };
   "connectors.cancelSignIn": { params: Record<string, never>; result: { ok: true } };
+  /** H13: the page of a step's connector app. */
+  "app.page": { params: { threadId: string; itemId: string }; result: ConnectorAppPage };
+  /** H13: a tool call made by a connector app, on that same connector. Returns the MCP result. */
+  "app.callTool": { params: { threadId: string; itemId: string; name: string; arguments?: Record<string, unknown> }; result: unknown };
   "import.scan": { params: Record<string, never>; result: ImportScan };
   "import.servers": { params: { names: string[] }; result: { added: string[] } };
   "import.session": { params: { agent: string; id: string }; result: Thread };

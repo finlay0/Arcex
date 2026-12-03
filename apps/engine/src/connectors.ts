@@ -95,8 +95,8 @@ export function connectorServers(list: Connector[], projectId: string): acp.McpS
     );
 }
 
-/** Starts or reaches the server and asks for its tools, so the user knows it works before an agent needs it. */
-export async function testConnector(connector: Connector): Promise<{ tools: string[] }> {
+/** An MCP client for the connector, as Arcex itself reaches it (H13 apps, and the Test button). */
+export function connectorClient(connector: Connector): { client: Client; transport: StdioClientTransport | StreamableHTTPClientTransport; stderr(): string } {
   let stderr = "";
   const transport =
     connector.kind === "web"
@@ -108,7 +108,12 @@ export async function testConnector(connector: Connector): Promise<{ tools: stri
           stdio.stderr?.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2000)));
           return stdio;
         })();
-  const client = new Client({ name: "arcex", version: "0.1.0" });
+  return { client: new Client({ name: "arcex", version: "0.1.0" }), transport, stderr: () => stderr };
+}
+
+/** Starts or reaches the server and asks for its tools, so the user knows it works before an agent needs it. */
+export async function testConnector(connector: Connector): Promise<{ tools: string[] }> {
+  const { client, transport, stderr: errors } = connectorClient(connector);
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("it didn't answer within 30 seconds")), 30_000);
@@ -118,7 +123,7 @@ export async function testConnector(connector: Connector): Promise<{ tools: stri
     const listed = await Promise.race([client.listTools(), timeout]);
     return { tools: listed.tools.map((tool) => tool.name).slice(0, 200) };
   } catch (error) {
-    const reason = stderr.trim().split(/\r?\n/).filter(Boolean).pop() || (error instanceof Error ? error.message : String(error));
+    const reason = errors().trim().split(/\r?\n/).filter(Boolean).pop() || (error instanceof Error ? error.message : String(error));
     throw new Error(`${connector.name} didn't start: ${reason.slice(0, 300)}`);
   } finally {
     clearTimeout(timer);

@@ -1,4 +1,5 @@
 import { chooseFolder } from "./FolderPicker.tsx";
+import { ConnectorApp } from "./ConnectorApp.tsx";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { Agent, Attachment, Change, FileEntry, Item, Project, ProviderStatus, PublishState, PullRequestEntry, Requests, Thread } from "@arcex/contracts";
 import { AgentChoices, ModelPicker, useAgentCommands, type Choice } from "./ModelPicker.tsx";
@@ -279,7 +280,7 @@ function PlanList({ plan, docked }: { plan: Plan; docked: boolean }) {
   );
 }
 
-type Block = { kind: "work"; id: string; steps: Step[] } | Turn["parts"][number];
+type Block = { kind: "work"; id: string; steps: Step[] } | { kind: "app"; id: string; step: Step } | Turn["parts"][number];
 
 const duration = (seconds: number) => (seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`);
 
@@ -316,6 +317,8 @@ function TurnView({ thread, turn, live, last, preview, actions, edit }: { thread
     if (part.kind === "step") {
       if (last?.kind === "work") last.steps.push(part);
       else blocks.push({ kind: "work", id: part.id, steps: [part] });
+      // H13: a connector tool with its own app shows the app right after the step.
+      if (part.app) blocks.push({ kind: "app", id: `${part.id}:app`, step: part });
     } else blocks.push(part);
   }
   const running = turn.parts.findLast((part): part is Step => part.kind === "step" && part.status === "running");
@@ -334,6 +337,7 @@ function TurnView({ thread, turn, live, last, preview, actions, edit }: { thread
       {blocks.map((block, index) => {
         if (block.kind === "work") return <WorkGroup key={block.id} steps={block.steps} children={children} live={live && index === blocks.length - 1} />;
         if (block.kind === "say") return <Reply key={block.id} text={block.text} />;
+        if (block.kind === "app") return <ConnectorApp key={block.id} thread={thread} step={block.step} addToDraft={(text) => window.dispatchEvent(new CustomEvent(ADD_TO_DRAFT, { detail: { text, threadId: thread.id } }))} />;
         // A question waiting on the user sits above the message box. Here it shows once it's settled.
         if (block.kind === "ask") return live && thread.state === "needs_you" && !block.answer ? null : <AskCard key={block.id} thread={thread} item={block} actions={actions} active={false} />;
         if (block.kind === "error") return <p key={block.id} className="oops">{block.text}</p>;

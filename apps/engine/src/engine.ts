@@ -17,6 +17,7 @@ import { claudeNotes, personalMemory, savePersonalMemory } from "./memory.ts";
 import { readCodexLimit } from "./codexLimits.ts";
 import { cleanWhen, nextRun, removeTask, saveTask, type Launch } from "./schedules.ts";
 import { cancelSignIn, codexSignIn, connectorAuth } from "./connectorAuth.ts";
+import { appOf, callAppTool, closeApps, readApp } from "./connectorApps.ts";
 import { findServers, findSessions, readSession, type FoundServer, type FoundSession } from "./imports.ts";
 import { openCodeSeesImages } from "./modelInputs.ts";
 import { cleanConnector, connectorServers, MAX_CONNECTORS, testConnector } from "./connectors.ts";
@@ -41,6 +42,41 @@ import { createAccountClient } from "./account.ts";
 const RESEARCH_MCP = "https://api.arcex.dev/public/mcp";
 
 type Step = Extract<Item, { kind: "step" }>;
+/** H13: a connector tool call as the agents report it, with its arguments and result once known. */
+type McpCall = { server: string; tool: string; input?: Record<string, unknown>; result?: unknown };
+
+/** Claude names connector tools mcp__<server>__<tool>; Codex mcp.<server>.<tool>, with the parts in its input too. */
+function mcpCallOf(title: string, rawInput: unknown, names: string[]): { server: string; tool: string } | null {
+  const input = rawInput && typeof rawInput === "object" ? (rawInput as Record<string, unknown>) : {};
+  if (typeof input.server === "string" && typeof input.tool === "string" && names.includes(input.server)) return { server: input.server, tool: input.tool };
+  for (const name of names) {
+    if (title.startsWith(`mcp__${name}__`)) return { server: name, tool: title.slice(name.length + 7) };
+    if (title.startsWith(`mcp.${name}.`)) return { server: name, tool: title.slice(name.length + 5) };
+  }
+  return null;
+}
+/** The arguments of a connector call: Codex wraps them with the server and tool names. */
+function mcpInputOf(rawInput: unknown): Record<string, unknown> | undefined {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  const input = rawInput as Record<string, unknown>;
+  const args = typeof input.server === "string" && "arguments" in input ? input.arguments : input;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  return JSON.stringify(args).length <= 200_000 ? (args as Record<string, unknown>) : undefined;
+}
+/** The MCP result of a connector call: Claude passes its content blocks, Codex the result or the error. */
+function mcpResultOf(rawOutput: unknown): unknown {
+  let result: unknown;
+  if (Array.isArray(rawOutput)) result = { content: rawOutput };
+  else if (typeof rawOutput === "string") result = { content: [{ type: "text", text: rawOutput }] };
+  else if (rawOutput && typeof rawOutput === "object") {
+    const output = rawOutput as Record<string, unknown>;
+    if ("result" in output || "error" in output) {
+      const error = output.error as { message?: unknown } | string | null | undefined;
+      result = output.result ?? { isError: true, content: [{ type: "text", text: String(typeof error === "object" && error ? error.message ?? "" : error ?? "it failed") }] };
+    } else if ("content" in output || "structuredContent" in output) result = output;
+  }
+  return result !== undefined && JSON.stringify(result).length <= 500_000 ? result : undefined;
+}
 type Ask = Extract<Item, { kind: "ask" }>;
 type QuestionItem = Extract<Item, { kind: "question" }>;
 type Say = Extract<Item, { kind: "say" }>;
@@ -55,7 +91,7 @@ type Live = {
   say: Say | null;
   think: { item: Think; started: number } | null;
   plan: Extract<Item, { kind: "plan" }> | null;
-  steps: Map<string, { item: Step; kind: string; title: string; agent?: boolean }>;
+  steps: Map<string, { item: Step; kind: string; title: string; agent?: boolean; mcp?: McpCall; appChecked?: boolean }>;
   /** Notes for the agent summarising older messages, by the agent's compaction id. */
   compactions: Map<string, Item & { kind: "note" }>;
   asks: Map<string, { item: Ask; resolve(response: acp.RequestPermissionResponse): void }>;
@@ -174,7 +210,8 @@ function describe(kind: string, title: string, files: string[]): string {
   if (/suggest_side_thread/.test(title)) return "Suggested a side thread";
   const browserStep = /browser_[a-z]+/.exec(title)?.[0];
   if (browserStep && BROWSER_STEPS[browserStep]) return BROWSER_STEPS[browserStep];
-  const connector = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(title);
+  // Codex names them mcp.<server>.<tool>.
+  const connector = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(title) ?? /^mcp\.([\w-]+)\.(.+)$/.exec(title);
   if (connector) return connector[1] === "arcex" ? "Checked the Arcex toolbox" : `Used ${connector[1]!.replace(/[-_]/g, " ")}`;
   if (title === "ToolSearch") return "Looked for the right tool";
   const name = files[0] ? path.basename(files[0]) : null;
@@ -556,8 +593,28 @@ export function createEngine(
       else if (update.status === "failed") step.item.status = "failed";
       step.item.detail = step.title.slice(0, 2000);
       readContent(step.item, update.content);
+      // H13: a connector call. If the connector's tool has an app, the step carries what the app is shown with.
+      const names = (settings.connectors ?? []).filter((connector) => connector.on).map((connector) => connector.name);
+      step.mcp ??= mcpCallOf(step.title, update.rawInput, names) ?? undefined;
+      if (step.mcp) {
+        const input = mcpInputOf(update.rawInput);
+        if (input) step.mcp.input = input;
+        if (update.rawOutput !== undefined && update.rawOutput !== null) step.mcp.result = mcpResultOf(update.rawOutput) ?? step.mcp.result;
+        if (step.item.app) Object.assign(step.item.app, { input: step.mcp.input, result: step.mcp.result });
+        const connector = (settings.connectors ?? []).find((entry) => entry.on && entry.name === step.mcp!.server);
+        if (connector && !step.appChecked) {
+          step.appChecked = true;
+          const known = step;
+          void appOf(connector, known.mcp!.tool).then((found) => {
+            if (!found || !known.mcp) return;
+            known.item.app = { connectorId: connector.id, tool: known.mcp.tool, uri: found.uri, input: known.mcp.input, result: known.mcp.result };
+            put(thread, known.item);
+          });
+        }
+      }
       step.item.label = describe(step.kind, step.title, step.item.files);
-      step.item.tool = /browser_[a-z]+/.test(step.title) ? "browser" : step.kind;
+      // Codex marks connector calls as commands; they read as using the connector, like Claude's.
+      step.item.tool = /browser_[a-z]+/.test(step.title) ? "browser" : step.mcp ? "other" : step.kind;
       // Claude's Agent and Task calls start a subagent. Its own steps fold under this one.
       if (claudeMeta?.toolName === "Agent" || claudeMeta?.toolName === "Task") step.agent = true;
       if (step.agent) {
@@ -598,6 +655,19 @@ export function createEngine(
   }
 
   /** Whether the thread still has an approval or a question waiting on the user. */
+  /** H13: a step with a connector app, and its connector, which must still be set up and on. */
+  function appStep(threadId: string, itemId: string) {
+    const live = lives.get(threadId);
+    const step = [...(live?.steps.values() ?? [])].find((entry) => entry.item.id === itemId)?.item
+      ?? db.items(threadId).find((entry): entry is Step => entry.kind === "step" && entry.id === itemId);
+    const app = step?.app;
+    if (!app) throw new Error("that step has no app");
+    const connector = (settings.connectors ?? []).find((entry) => entry.id === app.connectorId);
+    if (!connector) throw new Error("that connector was removed, so its app can't open");
+    if (!connector.on) throw new Error(`${connector.name} is turned off in Settings › Connectors`);
+    return { connector, app };
+  }
+
   const waiting = (threadId: string) => {
     const live = lives.get(threadId);
     return !!live && (live.asks.size > 0 || live.questions.size > 0);
@@ -1406,6 +1476,17 @@ export function createEngine(
       if (!connector) throw new Error("that connector was removed");
       await codexSignIn(connector);
       return { ok: true as const };
+    },
+    async "app.page"(params) {
+      const { connector, app } = appStep(params.threadId, params.itemId);
+      return readApp(connector, app.uri, app.tool);
+    },
+    async "app.callTool"(params) {
+      const { connector } = appStep(params.threadId, params.itemId);
+      const name = String(params.name ?? "").slice(0, 200);
+      const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
+      if (JSON.stringify(args).length > 200_000) throw new Error("that request is too big");
+      return callAppTool(connector, name, args);
     },
     "connectors.cancelSignIn"() {
       cancelSignIn();
@@ -2418,6 +2499,7 @@ ${question}`;
     },
     close() {
       clearInterval(scheduleClock);
+      closeApps();
       speech.close();
       processes.close();
       terminals.closeAll();

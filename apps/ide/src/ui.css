@@ -1026,3 +1026,11 @@ textarea.textfield.schedprompt { width: 320px; font: inherit; font-size: 14px; l
 .tag.machine svg { width: 12px; height: 12px; }
 .settings form.control { display: flex; gap: 8px; align-items: center; }
 .settings form.control .textfield { width: 190px; }
+
+/* H13: a connector's app under the step that called it. */
+.capp { margin: 6px 0 10px; border: 1px solid var(--line-2); border-radius: 14px; overflow: hidden; background: var(--raised); }
+.capp.bare { border-color: transparent; background: transparent; }
+.capp iframe { display: block; width: 100%; border: 0; background: transparent; color-scheme: normal; }
+.capp .appnote { margin: 0; padding: 14px 16px; }
+.appnote { color: var(--ink-3); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.appnote svg { width: 14px; height: 14px; flex: none; }
