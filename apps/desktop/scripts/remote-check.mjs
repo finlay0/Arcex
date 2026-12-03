@@ -73,7 +73,12 @@ function enginesLeft() {
 
 const firstLines = [];
 let started = Date.now();
-const first = await remote.connect(target, { resources, status: (line) => (firstLines.push(line), console.log(`  ${line}`)) });
+const first = await remote.connect(target, { resources, status: (line) => (firstLines.push(line), console.log(`  ${line}`)) }).catch((error) => {
+  console.log(`engine output there:\n${error.detail ?? "(none)"}`);
+  throw error;
+});
+// Anything going wrong below prints what the engine there said.
+process.on("exit", (code) => code && console.log(`engine output there:\n${first.output()}`));
 console.log(`connected to ${first.label} at ${first.url} in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 assert.ok(firstLines.some((line) => /Copying Arcex/.test(line)), "the first connection copies Arcex there");
 

@@ -242,17 +242,17 @@ function startEngine(target, root, id, facts, port) {
         reject(error);
       } else resolve(value);
     };
-    const timer = setTimeout(() => done(new Error(`The engine on ${labelOf(target)} took too long to start.${err ? ` ${err.trim().split(/\r?\n/).pop()}` : ""}`)), 90_000);
+    const timer = setTimeout(() => done(Object.assign(new Error(`The engine on ${labelOf(target)} took too long to start.`), { detail: err })), 90_000);
     child.stdout.on("data", (chunk) => {
       out = (out + chunk).slice(-8000);
-      if (/ARCEX_ENGINE_READY http:\/\/127\.0\.0\.1:\d+\//.test(out)) done(null, { child, url: `http://127.0.0.1:${port}/` });
+      if (/ARCEX_ENGINE_READY http:\/\/127\.0\.0\.1:\d+\//.test(out)) done(null, { child, url: `http://127.0.0.1:${port}/`, output: () => `${out}\n${err}` });
     });
     child.stderr.on("data", (chunk) => (err = (err + chunk).slice(-8000)));
     child.on("error", (error) => done(new Error(plainError(target, error.message))));
     child.on("close", (code) => {
       if (settled) return;
       const portInUse = /EADDRINUSE|forwarding failed|Address already in use/i.test(err);
-      done(Object.assign(new Error(portInUse ? "port in use" : plainError(target, err || `the engine stopped (code ${code})`)), { portInUse }));
+      done(Object.assign(new Error(portInUse ? "port in use" : plainError(target, err || `the engine stopped (code ${code})`)), { portInUse, detail: err }));
     });
   });
 }
@@ -286,6 +286,8 @@ async function connect(rawTarget, { resources, port: preferred, status = () => {
         url: started.url,
         port,
         alive: () => !closed,
+        /** What the engine there printed lately, for diagnosing a connection. */
+        output: started.output,
         onExit: (listener) => exits.add(listener),
         close: () => {
           if (closed) return;
