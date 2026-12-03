@@ -1650,6 +1650,14 @@ export function createEngine(
       if (!agentList(settings).some((agent) => agent.id === agentId)) throw new Error("unknown agent");
       await signIn(agentId, settings, about.dataDir, methodId);
       modelCache.delete(agentId);
+      if (agentId === "antigravity" || agentId === "gemini") {
+        try {
+          modelCache.set(agentId, await listModels(agentId, settings, about.dataDir));
+        } catch (error) {
+          if (error instanceof SignInNeeded) throw new Error("Google finished sign-in, but the CLI could not open a session. Check your account in Settings › Agents.");
+          throw error;
+        }
+      }
       return { ok: true };
     },
     "agents.openTerminal"(params) {

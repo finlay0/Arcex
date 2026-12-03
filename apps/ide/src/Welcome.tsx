@@ -12,12 +12,13 @@ import { call } from "./store.ts";
 export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[]; defaultAgent: string; done(): void; fail(error: unknown): void }) {
   const [status, setStatus] = useState<ProviderStatus[] | null>(null);
   const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [signInError, setSignInError] = useState<{ agentId: string; message: string } | null>(null);
   const check = () => {
     setStatus(null);
     call("providers.status", {}).then(setStatus).catch(fail);
   };
   useEffect(check, []);
-  const builtins = agents.filter((agent) => agent.builtin);
+  const builtins = agents.filter((agent) => agent.builtin && (agent.id !== "gemini" || status?.some(entry => entry.id === "gemini" && entry.signedIn === true)));
   const ready = (id: string) => {
     const state = status?.find((entry) => entry.id === id);
     return !!state?.installed && state.signedIn === true;
@@ -65,9 +66,10 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
                           disabled={signingIn !== null}
                           onClick={() => {
                             setSigningIn(agent.id);
+                            setSignInError(null);
                             call("agents.signIn", { agentId: agent.id, methodId: method.id })
                               .then(check)
-                              .catch(fail)
+                              .catch((error: Error) => setSignInError({ agentId: agent.id, message: error.message }))
                               .finally(() => setSigningIn(null));
                           }}
                         >
@@ -80,6 +82,7 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
                       </button>
                     ))}
                 </div>
+                {signInError?.agentId === agent.id && !ready(agent.id) && <p role="alert">{signInError.message}</p>}
               </div>
             );
           })}

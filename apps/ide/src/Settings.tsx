@@ -740,6 +740,7 @@ export const setupGuides: Record<string, string> = {
   codex: "https://learn.chatgpt.com/docs/codex/cli",
   opencode: "https://opencode.ai/docs/",
   gemini: "https://geminicli.com/docs/get-started/",
+  antigravity: "https://antigravity.google/docs/getting-started",
 };
 
 /** Directory icons are one-colour SVGs, drawn as a mask so they take the text colour, like every other icon. */
@@ -821,6 +822,7 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
   const [status, setStatus] = useState<ProviderStatus[] | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [signInError, setSignInError] = useState<{ agentId: string; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState<string | null>(null);
   const [refreshed, setRefreshed] = useState<{ agentId: string; count: number } | null>(null);
   const [name, setName] = useState("");
@@ -892,9 +894,10 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
                     disabled={signingIn !== null}
                     onClick={() => {
                       setSigningIn(agent.id);
+                      setSignInError(null);
                       call("agents.signIn", { agentId: agent.id, methodId: method.id })
                         .then(check)
-                        .catch(fail)
+                        .catch((error: Error) => setSignInError({ agentId: agent.id, message: error.message }))
                         .finally(() => setSigningIn(null));
                     }}
                   >
@@ -918,6 +921,7 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
                 </button>
               </Row>
             )}
+            {signInError?.agentId === agent.id && !ready && <p className="sdesc" role="alert">{signInError.message}</p>}
             {limits[agent.id] && limitText(agent.name, limits[agent.id], true) && (
               <Row title="Plan limit" hint={`As ${agent.name} last reported it${ago(limits[agent.id]!.at) === "now" ? ", just now" : `, ${ago(limits[agent.id]!.at)} ago`}.`}>
                 <span className="limitnote">{limitText(agent.name, limits[agent.id], true)}</span>

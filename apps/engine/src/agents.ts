@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -25,8 +26,21 @@ export const BUILTIN: Record<string, { name: string; adapter?: { pkg: string; bi
   claude: { name: "Claude", adapter: { pkg: "@agentclientprotocol/claude-agent-acp", bin: "claude-agent-acp" }, signIn: "claude auth login", release: { npm: "@anthropic-ai/claude-code", update: "claude update" } },
   codex: { name: "Codex", adapter: { pkg: "@agentclientprotocol/codex-acp", bin: "codex-acp" }, signIn: "codex login", release: { npm: "@openai/codex", update: "npm install -g @openai/codex@latest" } },
   opencode: { name: "OpenCode", command: "opencode acp", signIn: "opencode auth login", providers: "opencode auth login", release: { npm: "opencode-ai", update: "opencode upgrade" } },
-  gemini: { name: "Gemini", command: "gemini --experimental-acp", signIn: "gemini", release: { npm: "@google/gemini-cli", update: "npm install -g @google/gemini-cli@latest" } },
+  antigravity: { name: "Gemini (Antigravity)", command: "agy acp --process-per-session", signIn: "agy acp --login" },
+  gemini: { name: "Gemini CLI (legacy)", command: "gemini --experimental-acp", signIn: "gemini", release: { npm: "@google/gemini-cli", update: "npm install -g @google/gemini-cli@latest" } },
 };
+
+/** The official installer can put agy outside the PATH inherited by a desktop app. */
+export function antigravityExecutable(): string {
+  const exe = process.platform === "win32" ? "agy.exe" : "agy";
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(dir => path.isAbsolute(dir));
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+    const winget = path.join(process.env.LOCALAPPDATA, "Microsoft", "WinGet");
+    dirs.push(path.join(process.env.LOCALAPPDATA, "agy", "bin"), path.join(winget, "Links"),
+      path.join(winget, "Packages", "Google.AntigravityCLI_Microsoft.Winget.Source_8wekyb3d8bbwe"));
+  } else dirs.push(path.join(os.homedir(), ".local", "bin"));
+  return dirs.map(dir => path.join(dir, exe)).find(file => existsSync(file)) ?? exe;
+}
 
 export function agentList(settings: Settings): Agent[] {
   return [
@@ -44,6 +58,7 @@ const BUNDLED_CLI: Record<string, string> = {
 };
 
 async function launchOf(agentId: string, settings: Settings): Promise<Launch> {
+  if (agentId === "antigravity") return { command: antigravityExecutable(), args: ["acp", "--process-per-session"], shell: false };
   const builtin = BUILTIN[agentId];
   if (builtin?.adapter) {
     // Installed, each adapter is one bundled file in adapters/. From source, read the bin path from the package
@@ -86,7 +101,7 @@ function interactiveMethods(methods: acp.AuthMethod[] | null | undefined): SignI
   return (methods ?? [])
     .filter((method) => {
       const meta = (method as { _meta?: Record<string, unknown> | null })._meta ?? {};
-      return !("api-key" in meta) && !("gateway" in meta) && !/api.?key|vertex|gateway|token/i.test(`${method.id} ${method.name}`);
+      return method.id !== "agent-platform" && !("api-key" in meta) && !("gateway" in meta) && !/api.?key|vertex|gateway|token/i.test(`${method.id} ${method.name}`);
     })
     .slice(0, 5)
     .map((method) => ({ id: String(method.id).slice(0, 80), name: String(method.name).slice(0, 80) }));
@@ -462,7 +477,10 @@ export async function signIn(agentId: string, settings: Settings, cwd: string, m
   ));
   child.stderr!.resume();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const exited = new Promise<never>((_, reject) => child.once("exit", (code) => reject(new Error(`the agent stopped (${code})`))));
+  const exited = new Promise<never>((_, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`the agent stopped (${code})`)));
+  });
   const limit = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("sign-in took longer than five minutes")), 300_000)));
   try {
     const init = await Promise.race([
@@ -471,6 +489,11 @@ export async function signIn(agentId: string, settings: Settings, cwd: string, m
     ]);
     if (!interactiveMethods(init.authMethods).some((method) => method.id === methodId)) throw new Error("the agent doesn't offer that sign-in");
     await Promise.race([connection.agent.request("authenticate", { methodId }), exited, limit]);
+  } catch (error) {
+    if (agentId === "gemini" && error instanceof Error && /antigravity/i.test(error.message)) {
+      throw new Error("Google moved this account to Antigravity. Choose Gemini (Antigravity) in Arcex.");
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     connection.close();

@@ -1,6 +1,6 @@
-import { exec, spawn } from "node:child_process";
+import { exec, execFile, spawn } from "node:child_process";
 import type { ProviderStatus, Settings } from "@arcex/contracts";
-import { BUILTIN, agentList } from "./agents.ts";
+import { BUILTIN, agentList, antigravityExecutable } from "./agents.ts";
 
 /**
  * For agents with no sign-in check of their own: whether a session opens. Null when it could not tell. Opening a
@@ -10,7 +10,7 @@ export type Probe = (agentId: string) => Promise<{ signedIn: boolean | null; met
 
 // Fixed commands only. They ask each maker's own tool whether it is installed and signed in.
 // Arcex never reads the credentials themselves.
-const CHECKS: Record<string, { version: string; auth?: string; signedIn?(output: string, ok: boolean): boolean | null }> = {
+const CHECKS: Record<string, { version: string | (() => string); auth?: string; signedIn?(output: string, ok: boolean): boolean | null }> = {
   claude: {
     version: "claude --version",
     auth: "claude auth status",
@@ -23,6 +23,7 @@ const CHECKS: Record<string, { version: string; auth?: string; signedIn?(output:
   },
   opencode: { version: "opencode --version" },
   gemini: { version: "gemini --version" },
+  antigravity: { version: antigravityExecutable },
   // OpenCode and Gemini have no status command: the probe asks the agent itself.
 };
 
@@ -48,11 +49,13 @@ function older(a: string, b: string): boolean {
   return false;
 }
 
-function run(command: string): Promise<{ ok: boolean; output: string }> {
+function run(command: string | (() => string)): Promise<{ ok: boolean; output: string }> {
   return new Promise((resolve) => {
-    exec(command, { timeout: 10_000, windowsHide: true }, (error, stdout, stderr) =>
-      resolve({ ok: !error, output: `${stdout}${stderr}`.slice(0, 4000) }),
-    );
+    const options = { timeout: 10_000, windowsHide: true };
+    const done = (error: Error | null, stdout: string, stderr: string) =>
+      resolve({ ok: !error, output: `${stdout}${stderr}`.slice(0, 4000) });
+    if (typeof command === "function") execFile(command(), ["--version"], options, done);
+    else exec(command, options, done);
   });
 }
 
