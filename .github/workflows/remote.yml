@@ -38,7 +38,7 @@ jobs:
       - name: Open the real remote window and preview through SSH
         env:
           ARCEX_HIDDEN: "1"
-        run: xvfb-run -a apps/desktop/node_modules/.bin/electron --no-sandbox apps/desktop/scripts/remote-check.mjs ssh "$USER@localhost"
+        run: ARCEX_CHECK_SSH_HOST="$USER@localhost" xvfb-run -a apps/desktop/node_modules/.bin/electron --no-sandbox apps/desktop/scripts/remote-check.mjs
   wsl:
     runs-on: windows-2022
     timeout-minutes: 35

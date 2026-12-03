@@ -19,8 +19,9 @@ const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const require = createRequire(import.meta.url);
 const remote = require("../src/remote.cjs");
 const WebSocket = createRequire(path.resolve(desktop, "..", "engine", "package.json"))("ws");
-const [kind, name] = process.argv.slice(2);
+const [kind, name] = process.versions.electron ? ["ssh", process.env.ARCEX_CHECK_SSH_HOST] : process.argv.slice(2);
 assert.ok(kind === "ssh" || kind === "wsl", "usage: remote-check.mjs ssh|wsl <name>");
+assert.ok(name, "a remote computer is required");
 const target = { kind, name };
 const resources = path.join(desktop, "build", "stage");
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -183,7 +184,13 @@ async function desktopCheck() {
   }
 }
 
-if (process.versions.electron) await desktopCheck();
+// Electron emits ready after its entry module finishes. The check waits for ready after returning control to it.
+if (process.versions.electron) {
+  void desktopCheck().catch((error) => {
+    console.error(error);
+    require("electron").app.exit(1);
+  });
+}
 else await remoteCheck();
 
 async function remoteCheck() {
