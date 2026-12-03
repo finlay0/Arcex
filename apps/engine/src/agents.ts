@@ -204,7 +204,10 @@ export async function startSession(options: {
   onExit(detail: string): void;
 }): Promise<AgentSession> {
   const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(new Error("the agent took too long to start. Check its setup and try again.")), 20_000);
+  const agent = options.settings.agents.find((entry) => entry.id === options.agentId);
+  // On its first start uvx may need to download Python and install the agent before ACP can answer.
+  const startupMs = agent?.directory && /^uvx\s/.test(agent.command) ? 120_000 : 20_000;
+  const timer = setTimeout(() => timeout.abort(new Error("the agent took too long to start. Check its setup and try again.")), startupMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout.signal]) : timeout.signal;
   try {
     return await connectSession(options, signal);

@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { SignInNeeded } from "../src/agents.ts";
 import { openDb } from "../src/db.ts";
 import { createEngine } from "../src/engine.ts";
 
@@ -29,7 +30,11 @@ const env = {
   TEMP: home,
   TMP: home,
   UV_PYTHON: "3.13",
+  UV_CACHE_DIR: path.join(home, "uv-cache"),
 };
+// The engine's real launcher inherits its environment. Isolate it before either saved agent is started.
+for (const key of Object.keys(process.env)) delete process.env[key];
+Object.assign(process.env, env);
 
 async function initialize(installed) {
   // Same shell launch as a directory agent in Arcex. The environment contains only runner paths and agent options.
@@ -100,7 +105,19 @@ try {
   const saved = (await reopened.call("state.get", {})).settings.agents;
   assert.equal(saved.length, 2);
   assert.deepEqual(saved, settings.agents, "the directory agents retain their command, environment and version across engine restart");
-  for (const agent of saved) await initialize(agent);
+  const goose = saved.find((agent) => agent.id === "dir-goose");
+  await initialize(goose);
+
+  // Start Fast Agent on an empty uv cache through the same engine request that reads its model list in Arcex.
+  const fast = saved.find((agent) => agent.id === "dir-fast-agent");
+  const started = Date.now();
+  try {
+    await reopened.call("agents.models", { agentId: fast.id });
+    console.log(`${fast.name} ${fast.directory.version} initialized ACP and opened a session from its saved command in ${Date.now() - started} ms`);
+  } catch (error) {
+    if (!(error instanceof SignInNeeded)) throw error;
+    console.log(`${fast.name} ${fast.directory.version} initialized ACP from its saved command in ${Date.now() - started} ms and requires sign-in to open a session`);
+  }
 } finally {
   reopened.close();
 }
