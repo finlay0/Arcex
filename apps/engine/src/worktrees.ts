@@ -17,10 +17,15 @@ export type Copy = { path: string; branch: string; base: string; ready?: boolean
 
 const MAX_PATCH = 20_000_000;
 
-function git(cwd: string, args: string[], input?: string, literal = true, index?: string): Promise<{ ok: boolean; out: string; err: string }> {
+function git(cwd: string, args: string[], options: { literal?: boolean; index?: string } = {}): Promise<{ ok: boolean; out: string; err: string }> {
   return new Promise((resolve) => {
     // check-ignore takes no pathspec magic, so it runs without --literal-pathspecs.
-    const child = spawn("git", literal ? ["--literal-pathspecs", ...args] : args, { cwd, env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("git", options.literal === false ? args : ["--literal-pathspecs", ...args], {
+      cwd,
+      env: options.index ? { ...process.env, GIT_INDEX_FILE: options.index } : process.env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const chunks: Buffer[] = [];
     let err = "";
     let size = 0;
@@ -31,7 +36,6 @@ function git(cwd: string, args: string[], input?: string, literal = true, index?
     child.stderr.on("data", (chunk: Buffer) => (err = (err + chunk.toString()).slice(-4000)));
     child.on("error", (error) => resolve({ ok: false, out: "", err: (error as NodeJS.ErrnoException).code === "ENOENT" ? "Install Git to use separate copies." : error.message }));
     child.on("close", (code) => resolve({ ok: code === 0 && size <= MAX_PATCH, out: Buffer.concat(chunks).toString(), err: size > MAX_PATCH ? "the changes are too large to bring in at once" : err.trim() }));
-    child.stdin.end(input ?? "");
   });
 }
 
@@ -77,7 +81,7 @@ export async function setUpCopy(projectDir: string, copy: Copy, signal: AbortSig
   }
   const installer = INSTALLERS.find(([lock]) => existsSync(path.join(copy.path, lock)));
   const wanted = installer && existsSync(path.join(projectDir, "node_modules")) && !existsSync(path.join(copy.path, "node_modules"));
-  if (!installer || !wanted || !(await git(copy.path, ["check-ignore", "-q", "node_modules"], undefined, false)).ok) return { copied, command: null, ok: true, output: "" };
+  if (!installer || !wanted || !(await git(copy.path, ["check-ignore", "-q", "node_modules"], { literal: false })).ok) return { copied, command: null, ok: true, output: "" };
   const command = installer[1];
   return new Promise((resolve) => {
     // A fixed command, so a shell is safe here; it finds pnpm.cmd and npm.cmd on Windows.
@@ -106,11 +110,11 @@ async function copyTree(copy: Copy): Promise<{ working: string; staged: string }
   try {
     const staged = await git(copy.path, ["write-tree"]);
     if (!staged.ok) throw new Error(staged.err || "Git couldn't read the copy's staging area");
-    const seed = await git(copy.path, ["read-tree", staged.out.trim()], undefined, true, index);
+    const seed = await git(copy.path, ["read-tree", staged.out.trim()], { index });
     if (!seed.ok) throw new Error(seed.err || "Git couldn't read the copy's changes");
-    const add = await git(copy.path, ["add", "-A"], undefined, true, index);
+    const add = await git(copy.path, ["add", "-A"], { index });
     if (!add.ok) throw new Error(add.err || "Git couldn't read the copy's changes");
-    const tree = await git(copy.path, ["write-tree"], undefined, true, index);
+    const tree = await git(copy.path, ["write-tree"], { index });
     if (!tree.ok) throw new Error(tree.err || "Git couldn't read the copy's changes");
     return { working: tree.out.trim(), staged: staged.out.trim() };
   } finally {
