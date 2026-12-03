@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-12-02 · M3 Added a Windows runner check for the ACP registry's checksummed Goose ZIP and Fast Agent over uvx.
 - 2026-12-02 · D12 SSH previews wait for the tunnel and use an available local port. The Remote computers workflow opens the real desktop windows under a virtual screen and checks the Browser tab.
 - 2026-11-29 · G10 Put on GitHub checked end to end with a private test repository.
 - 2026-11-29 · C22 Goals: the agent keeps working, turn after turn, until it says the goal is met.

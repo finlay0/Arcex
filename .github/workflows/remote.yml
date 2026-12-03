@@ -66,3 +66,19 @@ jobs:
           node -v
       - name: Connect, use and close
         run: node apps/desktop/scripts/remote-check.mjs wsl Ubuntu-24.04
+  directory:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          enable-cache: false
+          python-version: "3.13"
+      - name: Download and initialize real binary and uvx agents
+        run: node apps/engine/scripts/directory-check.mjs
