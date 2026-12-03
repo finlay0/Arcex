@@ -8,7 +8,7 @@ import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, p
 import sprite from "./sprite.svg?raw";
 import { call, reconnect, saveDraft, showTimelines, useStore } from "./store.ts";
 import { ToolboxView } from "./Toolbox.tsx";
-import { PlanUsageView } from "./PlanUsage.tsx";
+import { PlanUsageView, SideUsage } from "./PlanUsage.tsx";
 import { Titlebar, type Place } from "./Titlebar.tsx";
 import { SchedulesView } from "./Schedules.tsx";
 import { Welcome } from "./Welcome.tsx";
@@ -707,7 +707,7 @@ export function App() {
         ...(settings?.terminal ? [{ id: "terminal", group: "Actions", label: "Show the terminal", icon: "code", keys: shown(keys.terminal), run: () => { setPanel(true); setTab("terminal"); } }] : []),
       ] : []),
       { id: "toolbox", group: "Actions", label: "Open the toolbox", icon: "box", run: () => setScreen({ kind: "toolbox" }) },
-      { id: "plan-usage", group: "Actions", label: "Plan usage", icon: "target", words: "quota limits remaining reset", run: () => setScreen({ kind: "plan-usage" }) },
+      { id: "plan-usage", group: "Actions", label: "Accounts and usage", icon: "target", words: "plan usage quota limits remaining reset 5-hour weekly accounts sign in", run: () => setScreen({ kind: "plan-usage" }) },
       { id: "schedules", group: "Actions", label: "Schedules", icon: "bell", run: () => setScreen({ kind: "schedules" }) },
       ...(project ? [{ id: "grep", group: "Actions", label: "Search in files", icon: "search", run: () => setFileSearch(true) }] : []),
     ...(thread ? [{ id: "fork", group: "Actions", label: "Fork this thread", icon: "branch", run: () => void forkThread(thread.id).catch(fail) }] : []),
@@ -745,7 +745,7 @@ export function App() {
 
   const showPanel = panelOpen && !!project && view.kind === "thread";
   const welcoming = view.kind === "new-project" && store.projects.length === 0 && !!settings && !settings.welcomed && store.status === "ready";
-  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "plan-usage" ? "Plan usage" : view.kind === "schedules" ? "Schedules" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
+  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "plan-usage" ? "Accounts and usage" : view.kind === "schedules" ? "Schedules" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
   const needle = query.trim().toLowerCase();
   const place: Place | null = view.kind === "thread" || view.kind === "new-project" ? "threads" : view.kind === "schedules" ? "schedules" : view.kind === "toolbox" ? "tools" : view.kind === "plan-usage" ? "usage" : null;
   const go = (to: Place) => {
@@ -928,6 +928,7 @@ export function App() {
         </div>
         <UpdateButton fail={fail} working={store.threads.filter(busy).length} />
         <Resizer name="side-w" edge="right" min={220} max={() => Math.min(460, window.innerWidth - 640)} label="Resize the sidebar" />
+        {store.status === "ready" && <SideUsage agents={store.agents} open={() => setScreen({ kind: "plan-usage" })} />}
         <div className="foot">
           <button className="row profile" title="Profile and settings" onClick={() => setScreen({ kind: "settings", section: "profile" })}>
             <span className="avatar">{initials(settings.name)}</span>
@@ -1029,6 +1030,7 @@ export function App() {
             connected={store.status === "ready"}
             manageAccounts={() => setScreen({ kind: "settings", section: "agents" })}
             openHistory={() => setScreen({ kind: "settings", section: "usage" })}
+            fail={fail}
           />
         ) : view.kind === "schedules" && settings ? (
           <SchedulesView

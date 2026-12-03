@@ -6,6 +6,8 @@ import { Icon, busy, nameOf, plural, stateLabel } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
 import { OPEN_FILE } from "./md.tsx";
 import { Ring, forkThread } from "./views.tsx";
+import { usePlanUsage } from "./usage.ts";
+import { WindowRow } from "./PlanUsage.tsx";
 
 type Step = Extract<Item, { kind: "step" }>;
 
@@ -57,6 +59,8 @@ export function RunCard({ thread, threads, project, open, showChanges, showPrevi
 
   const model = thread.model?.name ?? "Default model";
   const limit = store.limits[thread.provider];
+  // Every plan window of the account this thread runs on; the agent's own last report fills in until it's checked.
+  const windows = usePlanUsage().usage?.find((entry) => entry.agentId === thread.provider)?.windows ?? [];
   const context = thread.context && thread.context.size > 0 ? Math.min(1, thread.context.used / thread.context.size) : null;
   const steps = turn.filter((item): item is Step => item.kind === "step" && item.status !== "failed");
   const added = steps.reduce((sum, step) => sum + (step.added ?? 0), 0);
@@ -96,7 +100,8 @@ export function RunCard({ thread, threads, project, open, showChanges, showPrevi
             <span className="rval">{Math.round(context * 100)}% <span>full</span></span>
           </div>
         )}
-        {limit?.used !== null && limit?.used !== undefined && (
+        {windows.map((window, index) => <WindowRow key={`${window.label}-${window.detail ?? ""}-${index}`} window={window} compact />)}
+        {!windows.length && limit?.used !== null && limit?.used !== undefined && (
           <div className={limit.status === "ok" ? "rrow" : "rrow warn"} title={limit.resetsAt ? `Resets ${new Date(limit.resetsAt).toLocaleString()}` : "As the agent last reported it"}>
             <span className="rfill" style={{ width: `${Math.max(4, limit.used * 100)}%` }} />
             <span className="rlabel">{limit.window === "five_hour" ? "5-hour limit" : limit.window === "weekly" ? "Weekly limit" : "Plan limit"}</span>

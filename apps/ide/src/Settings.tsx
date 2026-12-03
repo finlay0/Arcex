@@ -884,10 +884,11 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
           .catch(fail)
           .finally(() => setAddingAccount(false));
       }}>
-        <Row title="Add an account" hint="Give a Claude or ChatGPT sign-in a label such as Work or Personal. Pick the account from the model menu when you start a thread.">
-          <select className="textfield narrow" aria-label="Account provider" value={accountProvider} onChange={(event) => setAccountProvider(event.target.value === "codex" ? "codex" : "claude")}>
+        <Row title="Add an account" hint="Add another Claude, ChatGPT or Google sign-in with a label such as Work or Personal. Each keeps its own sign-in, and you can run them side by side. Pick the account from the model menu when you start a thread.">
+          <select className="textfield narrow" aria-label="Account provider" value={accountProvider} onChange={(event) => setAccountProvider(event.target.value === "codex" || event.target.value === "gemini" ? event.target.value : "claude")}>
             <option value="claude">Claude</option>
             <option value="codex">ChatGPT (Codex)</option>
+            <option value="gemini">Google (Gemini CLI)</option>
           </select>
           <input className="textfield narrow" aria-label="Account name" value={accountName} maxLength={40} placeholder="Work" onChange={(event) => setAccountName(event.target.value)} />
           <button type="submit" className="btn" disabled={addingAccount || !accountName.trim()}>{addingAccount ? "Adding…" : "Add account"}</button>

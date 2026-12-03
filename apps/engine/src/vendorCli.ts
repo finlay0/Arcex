@@ -52,11 +52,17 @@ async function codexPath(): Promise<string | null> {
   return (process.platform === "win32" ? hits.find((hit) => /\.(exe|cmd)$/i.test(hit)) : hits[0]) ?? null;
 }
 
+/** Gemini CLI as the user installed it (an npm shim on Windows). */
+async function geminiPath(): Promise<string | null> {
+  const hits = await onPath("gemini");
+  return (process.platform === "win32" ? hits.find((hit) => /\.(exe|cmd)$/i.test(hit)) : hits[0]) ?? null;
+}
+
 /** Remembered for a minute, so starting several threads doesn't search PATH each time. */
-export async function vendorCli(agentId: "claude" | "codex"): Promise<string | null> {
+export async function vendorCli(agentId: "claude" | "codex" | "gemini"): Promise<string | null> {
   const cached = found.get(agentId);
   if (cached && Date.now() - cached.at < 60_000) return cached.path;
-  const result = agentId === "claude" ? await claudePath() : await codexPath();
+  const result = agentId === "claude" ? await claudePath() : agentId === "gemini" ? await geminiPath() : await codexPath();
   found.set(agentId, { path: result, at: Date.now() });
   return result;
 }

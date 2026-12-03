@@ -11,17 +11,21 @@ export function providerFamily(agentId: string, settings: Settings): string {
   return providerAccount(agentId, settings)?.provider ?? agentId;
 }
 
-export const isNamedProvider = (value: unknown): value is NamedProvider => value === "claude" || value === "codex";
+export const isNamedProvider = (value: unknown): value is NamedProvider => value === "claude" || value === "codex" || value === "gemini";
 
 // These are child process settings. The vendor's CLI owns any credentials it writes there.
 const accountOverlays: Record<NamedProvider, (home: string) => Record<string, string>> = {
   claude: (home) => ({ CLAUDE_CONFIG_DIR: home, ANTHROPIC_CONFIG_DIR: path.join(home, "anthropic") }),
   codex: (home) => ({ CODEX_HOME: home, CODEX_SQLITE_HOME: home }),
+  // Gemini CLI keeps its Google sign-in under GEMINI_CLI_HOME; file storage keeps each account's apart from the
+  // system keychain, which holds only one.
+  gemini: (home) => ({ GEMINI_CLI_HOME: home, GEMINI_FORCE_FILE_STORAGE: "true" }),
 };
 
 const authEnvironment: Record<NamedProvider, RegExp> = {
   claude: /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_(OAUTH|SESSION_ACCESS_TOKEN|API_KEY_FILE_DESCRIPTOR|WEBSOCKET_AUTH|EXTRA_BODY|EXECUTABLE)|CLAUDE_CONFIG_DIR$|CLAUDECODE$|CLAUDE_CODE_REMOTE$)/i,
   codex: /^(OPENAI_|CODEX_(?:API_KEY|ACCESS_TOKEN|AUTH|HOME|SQLITE_HOME|CONFIG|INTERNAL_|MODEL_PROVIDER|CHATGPT|TEAM|WORKSPACE|PROFILE|PATH)|DEFAULT_AUTH_REQUEST$|MODEL_PROVIDER$|AZURE_OPENAI_)/i,
+  gemini: /^(GEMINI_(?:API_KEY|CLI_HOME|FORCE_FILE_STORAGE|DEFAULT_AUTH_TYPE)|GOOGLE_(?:API_KEY|APPLICATION_CREDENTIALS|CLOUD_PROJECT|CLOUD_LOCATION|GENAI_USE_VERTEXAI|GENAI_USE_GCA))$/i,
 };
 
 export function scopedProviderEnv(agentId: string, settings: Settings, dataDir: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -43,6 +47,8 @@ export function scopedProviderEnv(agentId: string, settings: Settings, dataDir: 
 export function namedSignInStatus(provider: NamedProvider, executable: string, cwd: string, env: NodeJS.ProcessEnv): Promise<boolean | null> {
   return new Promise((resolve) => {
     const options = { cwd, env, timeout: 5000, windowsHide: true, maxBuffer: 256 * 1024 };
+    // Gemini CLI has no sign-in status command; its ACP session says whether it needs a sign-in.
+    if (provider === "gemini") return resolve(null);
     const done = (error: (Error & { code?: string | number; killed?: boolean }) | null, stdout: string, stderr: string) => {
       if (error?.killed || typeof error?.code === "string") return resolve(null);
       if (provider === "codex") {

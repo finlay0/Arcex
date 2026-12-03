@@ -68,7 +68,8 @@ export async function providerStatus(settings: Settings, dataDir: string, probe?
       if (agent.providerFamily) {
         const executable = await vendorCli(agent.providerFamily);
         let signedIn: boolean | null = null;
-        if (executable) {
+        if (executable && agent.providerFamily === "gemini") signedIn = probe ? (await probe(agent.id))?.signedIn ?? null : null;
+        else if (executable) {
           try {
             signedIn = await namedSignInStatus(agent.providerFamily, executable, dataDir, scopedProviderEnv(agent.id, settings, dataDir));
           } catch {
@@ -110,7 +111,7 @@ export async function openAccountTerminal(agentId: string, provider: NamedProvid
   const executable = await vendorCli(provider);
   if (!executable) throw new Error("Install the provider CLI first.");
   const env = scopedProviderEnv(agentId, settings, dataDir);
-  const args = provider === "claude" ? ["auth", "login", "--claudeai"] : ["login"];
+  const args = provider === "claude" ? ["auth", "login", "--claudeai"] : provider === "gemini" ? [] : ["login"];
   if (process.platform === "win32") {
     const child = spawn("cmd.exe", ["/d", "/c", `start "Arcex sign-in" /d "." cmd.exe /d /v:off /k ""%ARCEX_ACCOUNT_CLI%" ${args.join(" ")}"`], {
       detached: true, stdio: "ignore", windowsVerbatimArguments: true, windowsHide: true, cwd: dataDir, env: { ...env, ARCEX_ACCOUNT_CLI: executable },
@@ -118,7 +119,7 @@ export async function openAccountTerminal(agentId: string, provider: NamedProvid
     await spawned(child);
   } else if (process.platform === "darwin") {
     // Terminal can source a login shell profile with different auth variables than the engine inherited.
-    const profileVariables = provider === "claude" ? ["CLAUDE_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR"] : ["CODEX_HOME", "CODEX_SQLITE_HOME"];
+    const profileVariables = provider === "claude" ? ["CLAUDE_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR"] : provider === "gemini" ? ["GEMINI_CLI_HOME", "GEMINI_FORCE_FILE_STORAGE"] : ["CODEX_HOME", "CODEX_SQLITE_HOME"];
     const shellVariables = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "TERM", "SSL_CERT_FILE", ...profileVariables];
     const setup = shellVariables.filter((key) => env[key] !== undefined).map((key) => `${key}=${env[key]}`);
     const child = spawn("osascript", ["-e", `on run argv

@@ -28,7 +28,7 @@ export const BUILTIN: Record<string, { name: string; adapter?: { pkg: string; bi
   codex: { name: "Codex", adapter: { pkg: "@agentclientprotocol/codex-acp", bin: "codex-acp" }, signIn: "codex login", release: { npm: "@openai/codex", update: "npm install -g @openai/codex@latest" } },
   opencode: { name: "OpenCode", command: "opencode acp", signIn: "opencode auth login", providers: "opencode auth login", release: { npm: "opencode-ai", update: "opencode upgrade" } },
   antigravity: { name: "Gemini (Antigravity)", command: "agy acp --process-per-session", signIn: "agy acp --login" },
-  gemini: { name: "Gemini CLI (legacy)", command: "gemini --experimental-acp", signIn: "gemini", release: { npm: "@google/gemini-cli", update: "npm install -g @google/gemini-cli@latest" } },
+  gemini: { name: "Gemini CLI", command: "gemini --experimental-acp", signIn: "gemini", release: { npm: "@google/gemini-cli", update: "npm install -g @google/gemini-cli@latest" } },
 };
 
 /** The official installer can put agy outside the PATH inherited by a desktop app. */
@@ -252,8 +252,9 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
     CLAUDE_CODE_THINKING_DISPLAY: process.env.CLAUDE_CODE_THINKING_DISPLAY ?? "summarized",
   };
   const account = providerAccount(options.agentId, options.settings);
-  if (account) {
-    const status = await namedSignInStatus(account.provider, env[VENDOR_ENV[account.provider]]!, options.cwd, env);
+  // Gemini CLI has no status command: its own ACP session asks for a sign-in when the account has none.
+  if (account && account.provider !== "gemini") {
+    const status = await namedSignInStatus(account.provider, env[VENDOR_ENV[account.provider as "claude" | "codex"]]!, options.cwd, env);
     if (status === false) throw new SignInNeeded([]);
     if (status === null) throw new Error("Could not verify this account's sign-in. Update the provider CLI and check the account in Settings › Agents.");
     signal.throwIfAborted();

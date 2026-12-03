@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { codexWindows } from "../src/codexLimits.ts";
-import { antigravityWindows } from "../src/planUsage.ts";
+import { antigravityWindows, claudeWindows } from "../src/planUsage.ts";
 
 test("plan usage retains provider windows, quota groups, and zero remaining", () => {
   const codex = {
@@ -45,5 +45,14 @@ test("plan usage retains provider windows, quota groups, and zero remaining", ()
     { label: "5-hour", detail: "Gemini Models", remainingPercent: 0, resetsAt: 1796353279000 },
     { label: "Weekly", detail: "Gemini Models", remainingPercent: 87.5, resetsAt: null },
     { label: "Weekly", detail: "Claude and GPT models", remainingPercent: 100, resetsAt: null },
+  ]);
+});
+
+test("Claude Code's /usage report becomes its 5-hour and weekly windows", () => {
+  const now = new Date(2026, 11, 3, 19, 0).getTime();
+  const report = "You are currently using your subscription\n\nCurrent session: 38% used · resets Dec 3, 10:50pm (America/Halifax)\nCurrent week (all models): 9% used · resets Dec 7, 5am (America/Halifax)\n\nLast 24h · 1170 requests";
+  assert.deepEqual(claudeWindows(report, now), [
+    { label: "5-hour", remainingPercent: 62, resetsAt: new Date(2026, 11, 3, 22, 50).getTime() },
+    { label: "Weekly", remainingPercent: 91, resetsAt: new Date(2026, 11, 7, 5, 0).getTime(), detail: "All models" },
   ]);
 });

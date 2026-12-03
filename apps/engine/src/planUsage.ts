@@ -8,12 +8,14 @@ import { vendorCli } from "./vendorCli.ts";
 type Reading = Pick<PlanUsage, "status" | "windows" | "message"> & { codexLimit?: UsageLimit };
 type Cache = { result?: PlanUsage; good?: PlanUsage; pending?: Promise<PlanUsage>; attemptedAt?: number; codexLimit?: UsageLimit };
 const FRESH_FOR = 60_000;
+// Claude Code's /usage takes a while to start, so it is asked at most every few minutes unless the user refreshes.
+const CLAUDE_FRESH_FOR = 4 * 60_000;
 const KEEP_LAST_FOR = 24 * 60 * 60_000;
 const nativeClaude = "Run /usage in Claude Code to see all current windows.";
 
-function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ output: string; ok: boolean }> {
+function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout = 10_000): Promise<{ output: string; ok: boolean }> {
   return new Promise((resolve) => {
-    execFile(file, args, { cwd, env, windowsHide: true, timeout: 10_000, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
+    execFile(file, args, { cwd, env, windowsHide: true, timeout, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       resolve({ output: stdout || stderr, ok: !error });
     });
   });
@@ -69,6 +71,44 @@ async function readAntigravity(cwd: string, env: NodeJS.ProcessEnv): Promise<Rea
   return { status: "unavailable", windows: [], message: "Antigravity did not report any plan windows. Check /usage in the Antigravity CLI." };
 }
 
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** "Dec 3, 10:50pm (America/Halifax)" or "10:50pm" as Claude Code prints a reset time, in this computer's time. */
+export function claudeReset(text: string, now = Date.now()): number | null {
+  const match = text.replace(/\(.*?\)/g, "").trim().match(/^(?:([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i);
+  if (!match) return null;
+  const [, month, day, hour, minute, half] = match;
+  const date = new Date(now);
+  let hours = Number(hour) % 12 + (half!.toLowerCase() === "pm" ? 12 : 0);
+  if (hours > 23) hours = 0;
+  date.setHours(hours, Number(minute ?? 0), 0, 0);
+  if (month) {
+    const index = MONTHS.indexOf(month.toLowerCase());
+    if (index === -1) return null;
+    date.setMonth(index, Number(day));
+    if (date.getTime() < now - 2 * 86_400_000) date.setFullYear(date.getFullYear() + 1);
+  } else if (date.getTime() < now - 60_000) date.setDate(date.getDate() + 1);
+  return date.getTime();
+}
+
+/** The windows in Claude Code's own /usage report: the current session (5 hours) and each weekly limit. */
+export function claudeWindows(report: string, now = Date.now()): PlanUsageWindow[] {
+  const windows: PlanUsageWindow[] = [];
+  for (const line of report.split(/\r?\n/)) {
+    const match = line.trim().match(/^Current (session|week)(?:\s*\(([^)]{1,60})\))?\s*:\s*(\d{1,3}(?:\.\d+)?)%\s*used(?:\s*·\s*resets\s+(.+))?$/i);
+    if (!match) continue;
+    const [, kind, group, used, reset] = match;
+    const usedPercent = Math.max(0, Math.min(100, Number(used)));
+    windows.push({
+      label: kind!.toLowerCase() === "session" ? "5-hour" : "Weekly",
+      remainingPercent: 100 - usedPercent,
+      resetsAt: reset ? claudeReset(reset, now) : null,
+      ...(group && /^[\p{L}\p{N} ._-]+$/u.test(group) ? { detail: group.charAt(0).toUpperCase() + group.slice(1) } : {}),
+    });
+  }
+  return windows.slice(0, 6);
+}
+
 async function readClaude(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading> {
   const cli = await vendorCli("claude");
   if (!cli) return { status: "unavailable", windows: [], message: "Install Claude Code to check its plan limits." };
@@ -81,6 +121,18 @@ async function readClaude(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading>
     }
   } catch {
     // Older Claude versions may lack the JSON status command.
+  }
+  // Claude Code's own /usage command, run on its own: it answers locally, without a model call or any tokens.
+  const { output: usage } = await run(cli, ["-p", "/usage", "--output-format", "json"], cwd, env, 90_000);
+  try {
+    const report = JSON.parse(usage.slice(usage.indexOf("{"))) as { local_command?: unknown; result?: unknown; num_turns?: unknown };
+    if (report.local_command === "usage" && typeof report.result === "string") {
+      const windows = claudeWindows(report.result);
+      if (windows.length) return { status: "available", windows };
+      if (/api key|console|pay as you go/i.test(report.result)) return { status: "unsupported", windows: [], message: "This Claude sign-in does not have subscription windows." };
+    }
+  } catch {
+    // Older Claude Code versions print /usage only in their own window.
   }
   return { status: "unavailable", windows: [], message: nativeClaude };
 }
@@ -98,11 +150,11 @@ export function createPlanUsage(dataDir: string) {
     };
     const entry = cache.get(agentId) ?? {};
     if (entry.pending) return entry.pending;
-    if (!refresh && entry.result && now - (entry.attemptedAt ?? 0) < FRESH_FOR &&
+    if (!refresh && entry.result && now - (entry.attemptedAt ?? 0) < (provider === "claude" ? CLAUDE_FRESH_FOR : FRESH_FOR) &&
       entry.result.windows.every((window) => window.resetsAt === null || window.resetsAt > now)) return entry.result;
     const probe = async (): Promise<Reading> => {
       if (provider === "opencode") return { status: "unsupported", windows: [], message: "Check plan limits in OpenCode Console or with the provider that bills your account." };
-      if (provider === "gemini") return { status: "unsupported", windows: [], message: "Run /stats model in Gemini CLI to see any limits available for your account." };
+      if (provider === "gemini") return { status: "unsupported", windows: [], message: "Gemini CLI doesn't report plan limits outside its own window. Antigravity reports your Google account's 5-hour and weekly limits." };
       const env = scopedProviderEnv(agentId, settings, dataDir);
       if (provider === "antigravity") return readAntigravity(dataDir, env);
       if (provider === "codex") return readCodexPlan(env, dataDir, accountId !== null);

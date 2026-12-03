@@ -5,7 +5,8 @@
 export type ProviderId = string;
 
 /** A coding agent Arcex can start. Every agent speaks the Agent Client Protocol. */
-export type NamedProvider = "claude" | "codex";
+/** Agents that can hold more than one sign-in at once, each kept in its own folder by the maker's own CLI. */
+export type NamedProvider = "claude" | "codex" | "gemini";
 export type ProviderAccount = { id: string; provider: NamedProvider; name: string; disabled?: boolean };
 export type Agent = { id: string; name: string; builtin: boolean; /** The command that starts it, when it is not shipped with Arcex. */ command: string | null; providerFamily?: NamedProvider; disabled?: boolean };
 
