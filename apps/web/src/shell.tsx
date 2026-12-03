@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
 import { BarChart3, Bell, Bookmark, Cable, Check, CircleUser, Crosshair, History, Layers, Megaphone, Radio, Search, Trophy, type LucideIcon } from "lucide-react";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -10,7 +10,11 @@ import { CodeLine, CopyBlock, DAILY_LIMIT, GateModal, INSIDER_PRICE, InsiderModa
 
 export type FirstRun = { mcp?: boolean; blueprint?: boolean; dismissed?: boolean };
 type Session = {
-  status: "loading" | "in" | "out"; signedIn: boolean; userName: string | null; insider: boolean;
+  status: "loading" | "in" | "out" | "error"; signedIn: boolean; userName: string | null; insider: boolean;
+  sessionError?: unknown; reloadSession: () => void;
+  savedLoading: boolean; savedError?: unknown; reloadSaved: () => void;
+  watchesLoading: boolean; watchesError?: unknown; reloadWatches: () => void;
+  changesLoading: boolean; changesError?: unknown; reloadChanges: () => void;
   signOut: () => void; checkout: () => Promise<void>; portal: () => Promise<void>; notify: (message: string) => void;
   usage: Usage | null; setUsage: (usage: Usage) => void;
   saved: Product[]; isSaved: (id: string) => boolean; toggleSave: (p: Product) => void;
@@ -59,13 +63,13 @@ function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => vo
   const openProduct = useOpenProduct();
   const [text, setText] = useState("");
   const q = useDebounced(text.trim());
-  const { data } = useQuery((signal) => fetchRadar({ limit: 8, ...(q ? { q } : {}) }, signal), [q], open);
+  const { data, loading, error } = useQuery((signal) => fetchRadar({ limit: 8, ...(q ? { q } : {}) }, signal), [q], open);
   const go = (fn: () => void) => { setOpen(false); setText(""); fn(); };
   return (
     <CommandDialog open={open} onOpenChange={setOpen} title="Search Arcex" description="Search products and actions">
       <CommandInput placeholder="Search products..." value={text} onValueChange={setText} />
       <CommandList>
-        <CommandEmpty>No matches.</CommandEmpty>
+        <CommandEmpty>{loading ? "Searching…" : error ? errorMessage(error) : "No matches."}</CommandEmpty>
         {!!data?.items.length && (
           <CommandGroup heading="Products">
             {data.items.map((p) => (
@@ -166,19 +170,29 @@ function SessionProvider({ children, openers, insiderOpen }: { children: ReactNo
   const nav = useNavigate();
   const { pathname } = useLocation();
   const [status, setStatus] = useState<Session["status"]>("loading");
+  const [sessionError, setSessionError] = useState<unknown>();
   const [userName, setUserName] = useState<string | null>(null);
   const [insider, setInsider] = useState(false);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [saved, setSaved] = useState<Product[]>([]);
   const [watches, setWatches] = useState<Product[]>([]);
-  const [changes, setChanges] = useState<Change[]>([]);
+  const changesQuery = useQuery((signal) => api<{ items: Change[] }>("/api/v1/changes?limit=50", { signal }), []);
+  const changes = changesQuery.data?.items ?? [];
   const [notice, setNotice] = useState<string | null>(null);
   // The API has no read route for these, so they stay on this browser.
   const [history, setHistory] = usePersisted<Product[]>("arcex.history", []);
-  const [requested, setRequested] = usePersisted<string[]>("arcex.requested", []);
+  const [requested, setRequested] = useState<string[]>([]);
   const [seenAt, setSeenAt] = usePersisted<string>("arcex.changesSeenAt", STARTED_AT);
   const [firstRun, setFirstRunState] = usePersisted<FirstRun>("arcex.firstRun", {});
   const [loads, setLoads] = useState(0);
+  const mutations = useRef(new Set<string>());
+  const reloadSession = () => setLoads((n) => n + 1);
+  const signedIn = status === "in";
+  const savedQuery = useQuery((signal) => api<{ items: RawRow[] }>("/api/v1/me/saves?limit=100", { signal }), [], signedIn);
+  const watchesQuery = useQuery((signal) => api<{ items: RawRow[] }>("/api/v1/me/watches?limit=100", { signal }), [], signedIn);
+
+  useEffect(() => { if (signedIn && savedQuery.data) setSaved(savedQuery.data.items.map(toProduct)); }, [signedIn, savedQuery.data]);
+  useEffect(() => { if (signedIn && watchesQuery.data) setWatches(watchesQuery.data.items.map(toProduct)); }, [signedIn, watchesQuery.data]);
 
   const notify = useCallback((message: string) => setNotice(message), []);
   useEffect(() => {
@@ -193,32 +207,29 @@ function SessionProvider({ children, openers, insiderOpen }: { children: ReactNo
     (async () => {
       try {
         const me = await api<{ user: { name: string } | null; insider: boolean }>("/api/v1/me", { signal });
-        const [nextUsage, nextSaved, nextWatches] = await Promise.all([
-          api<Usage | { unlimited: true }>("/api/v1/me/usage", { signal }),
-          api<{ items: RawRow[] }>("/api/v1/me/saves?limit=100", { signal }),
-          api<{ items: RawRow[] }>("/api/v1/me/watches?limit=100", { signal }),
-        ]);
         if (signal.aborted) return;
+        setSessionError(undefined);
         setUserName(me.user?.name ?? null);
         setInsider(me.insider);
-        setUsage("used" in nextUsage ? nextUsage : null);
-        setSaved(nextSaved.items.map(toProduct));
-        setWatches(nextWatches.items.map(toProduct));
         setStatus("in");
       } catch (error) {
         if (signal.aborted) return;
-        if (!(error instanceof ApiError) || error.status !== 401) notify(errorMessage(error));
-        setStatus("out");
+        if (error instanceof ApiError && error.status === 401) setStatus("out");
+        else {
+          setSessionError(error);
+          setStatus("error");
+        }
+        return;
+      }
+      try {
+        const nextUsage = await api<Usage | { unlimited: true }>("/api/v1/me/usage", { signal });
+        if (!signal.aborted) setUsage("used" in nextUsage ? nextUsage : null);
+      } catch (error) {
+        if (!signal.aborted) notify(errorMessage(error));
       }
     })();
     return () => controller.abort();
   }, [loads, notify]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    api<{ items: Change[] }>("/api/v1/changes?limit=50", { signal: controller.signal }).then((r) => setChanges(r.items), () => {});
-    return () => controller.abort();
-  }, []);
 
   // Stripe sends people back here. The webhook may land a moment later, so reload the session.
   const checkoutResult = sp.get("checkout");
@@ -228,7 +239,9 @@ function SessionProvider({ children, openers, insiderOpen }: { children: ReactNo
       notify("Thanks. Insider turns on as soon as Stripe confirms your payment.");
       setLoads((n) => n + 1);
     }
-    nav(pathname, { replace: true });
+    const remaining = new URLSearchParams(sp);
+    remaining.delete("checkout");
+    nav({ pathname, search: remaining.toString() }, { replace: true, preventScrollReset: true });
   }, [checkoutResult]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const redirectTo = async (path: string) => {
@@ -241,7 +254,10 @@ function SessionProvider({ children, openers, insiderOpen }: { children: ReactNo
   };
 
   const value: Session = {
-    status, signedIn: status === "in", userName, insider, notify,
+    status, signedIn, userName, insider, notify, sessionError, reloadSession,
+    savedLoading: savedQuery.loading || (!savedQuery.data && !savedQuery.error), savedError: savedQuery.error, reloadSaved: savedQuery.reload,
+    watchesLoading: watchesQuery.loading || (!watchesQuery.data && !watchesQuery.error), watchesError: watchesQuery.error, reloadWatches: watchesQuery.reload,
+    changesLoading: changesQuery.loading, changesError: changesQuery.error, reloadChanges: changesQuery.reload,
     signOut: () => {
       api("/auth/logout", { method: "POST" }).then(() => {
         setStatus("out");
@@ -251,6 +267,7 @@ function SessionProvider({ children, openers, insiderOpen }: { children: ReactNo
         setSaved([]);
         setWatches([]);
         setHistory([]);
+        setRequested([]);
       }, (error) => notify(errorMessage(error)));
     },
     checkout: () => redirectTo("/api/v1/billing/checkout"),
@@ -259,12 +276,16 @@ function SessionProvider({ children, openers, insiderOpen }: { children: ReactNo
     saved,
     isSaved: (id) => saved.some((p) => p.id === id),
     toggleSave: (p) => {
+      const key = `save:${p.id}`;
+      if (savedQuery.error) { notify(errorMessage(savedQuery.error)); savedQuery.reload(); return; }
+      if (mutations.current.has(key) || savedQuery.loading || !savedQuery.data) return;
+      mutations.current.add(key);
       const on = saved.some((x) => x.id === p.id);
-      setSaved(on ? saved.filter((x) => x.id !== p.id) : [p, ...saved]);
+      setSaved((list) => on ? list.filter((x) => x.id !== p.id) : [p, ...list]);
       api(`/api/v1/me/saves/${encodeURIComponent(p.id)}`, { method: on ? "DELETE" : "PUT" }).catch((error) => {
         setSaved((list) => (on ? [p, ...list] : list.filter((x) => x.id !== p.id)));
         notify(errorMessage(error));
-      });
+      }).finally(() => mutations.current.delete(key));
     },
     history,
     visit: (p) => setHistory((h) => (h[0]?.id === p.id ? h : [p, ...h.filter((x) => x.id !== p.id)].slice(0, 50))),
@@ -279,13 +300,17 @@ function SessionProvider({ children, openers, insiderOpen }: { children: ReactNo
     watches,
     isWatching: (id) => watches.some((p) => p.id === id),
     toggleWatch: (p) => {
+      const key = `watch:${p.id}`;
+      if (watchesQuery.error) { notify(errorMessage(watchesQuery.error)); watchesQuery.reload(); return; }
+      if (mutations.current.has(key) || watchesQuery.loading || !watchesQuery.data) return;
+      mutations.current.add(key);
       const on = watches.some((x) => x.id === p.id);
-      setWatches(on ? watches.filter((x) => x.id !== p.id) : [p, ...watches]);
+      setWatches((list) => on ? list.filter((x) => x.id !== p.id) : [p, ...list]);
       api(`/api/v1/me/watches/${encodeURIComponent(p.id)}`, { method: on ? "DELETE" : "PUT" }).catch((error) => {
         setWatches((list) => (on ? [p, ...list] : list.filter((x) => x.id !== p.id)));
         if (error instanceof ApiError && error.code === "watch_limit") openers.openInsider();
         else notify(errorMessage(error));
-      });
+      }).finally(() => mutations.current.delete(key));
     },
     changes,
     unseen: changes.filter((c) => c.observed_at > seenAt),
@@ -357,7 +382,7 @@ function TopNav() {
           <Search className="size-4" /><kbd className="hidden lg:inline">⌘K</kbd>
         </button>
         <button onClick={s.openMcp} className="hidden h-10 items-center gap-2 rounded-xl px-3 font-medium text-t1 transition-colors hover:bg-s2 md:flex"><Cable className="size-4 text-t2" />MCP</button>
-        {s.status === "loading" ? <span className="size-10" /> : s.signedIn ? <AccountMenu /> : <button onClick={s.openSignIn} className="btn btn-primary h-10 px-3.5 md:px-4">Sign in</button>}
+        {s.status === "loading" ? <span className="size-10" /> : s.status === "error" ? <button className="btn btn-ghost h-10" onClick={s.reloadSession} title={errorMessage(s.sessionError)}>Retry account</button> : s.signedIn ? <AccountMenu /> : <button onClick={s.openSignIn} className="btn btn-primary h-10 px-3.5 md:px-4">Sign in</button>}
       </div>
     </header>
   );

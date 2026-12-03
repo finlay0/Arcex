@@ -564,8 +564,12 @@ export function AppPage() {
   // A shared link carries a signed position, which unlocks that one screen.
   const shared = sp.get("share") && sp.get("expires") && sp.get("signature") ? `?step=${sp.get("share")}&expires=${sp.get("expires")}&signature=${sp.get("signature")}` : "";
   // Opening a captured app uses one of today's free apps on the server. Reopening one doesn't.
-  const vault = useQuery((signal) => api<Vault>(`/api/v1/vault/${encodeURIComponent(slug)}${shared}`, { signal }), [slug, shared, s.status], s.status !== "loading");
-  const v = vault.data?.product.slug === slug ? vault.data : undefined;
+  const vaultKey = JSON.stringify([slug, shared, s.status]);
+  const vault = useQuery(async (signal) => ({
+    key: vaultKey,
+    detail: await api<Vault>(`/api/v1/vault/${encodeURIComponent(slug)}${shared}`, { signal }),
+  }), [vaultKey], s.status !== "loading");
+  const v = vault.data?.key === vaultKey ? vault.data.detail : undefined;
   const p = useMemo(() => (v ? vaultProduct(v) : undefined), [v]);
   const adsSeen = useMemo(() => (v ? adGroups(v.signals).reduce((n, g) => n + g.versions, 0) : 0), [v]);
   const pricingSummary = useMemo(() => (v?.publicPricing ? summarizeOffers(v.publicPricing.offers) : null), [v]);
@@ -708,8 +712,8 @@ export function AppPage() {
           </div>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
-          <button aria-pressed={saved} onClick={() => (s.signedIn ? s.toggleSave(p) : locked ? signIn() : s.openSignIn())} className="btn btn-ghost"><Bookmark className={`size-4 ${saved ? "fill-t1" : ""}`} />{saved ? "Saved" : "Save"}</button>
-          <button aria-pressed={watching} onClick={() => (s.signedIn ? s.toggleWatch(p) : locked ? signIn() : s.openSignIn())} className="btn btn-ghost"><Crosshair className={`size-4 ${watching ? "text-arc" : ""}`} />{watching ? "Tracking" : "Track"}</button>
+          <button aria-pressed={saved} disabled={s.signedIn && s.savedLoading} onClick={() => (s.signedIn ? s.toggleSave(p) : locked ? signIn() : s.openSignIn())} className="btn btn-ghost"><Bookmark className={`size-4 ${saved ? "fill-t1" : ""}`} />{saved ? "Saved" : "Save"}</button>
+          <button aria-pressed={watching} disabled={s.signedIn && s.watchesLoading} onClick={() => (s.signedIn ? s.toggleWatch(p) : locked ? signIn() : s.openSignIn())} className="btn btn-ghost"><Crosshair className={`size-4 ${watching ? "text-arc" : ""}`} />{watching ? "Tracking" : "Track"}</button>
           {full && (locked || blueprintId) && <button onClick={openAgent} className="btn btn-primary"><Zap className="size-4" />Send to my agent</button>}
         </div>
       </header>
@@ -812,7 +816,7 @@ export function AppPage() {
       </div>
 
       {(showGate || nudge) && s.status === "out" && <GateModal product={p} screens={v.outline?.length} onClose={closeGate} />}
-      {agent && blueprintId && <AgentDrawer p={p} blueprintId={blueprintId} onClose={() => setAgent(false)} />}
+      {s.signedIn && agent && blueprintId && <AgentDrawer key={blueprintId} p={p} blueprintId={blueprintId} onClose={() => setAgent(false)} />}
     </main>
   );
 }

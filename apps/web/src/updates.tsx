@@ -1,17 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import { Link } from "react-router";
+import { errorMessage } from "./api";
 import { CHANGE_LABEL, shortDate, type ChangeKind } from "./data";
 import { useOpenProduct, useSession } from "./shell";
-import { PageHeading, ProductIcon } from "./ui";
+import { ErrorPanel, PageHeading, ProductIcon } from "./ui";
 
 export function Updates() {
   const s = useSession();
   const openProduct = useOpenProduct();
   const [kind, setKind] = useState<ChangeKind | null>(null);
   // Keep the "new" dots for this visit, then count everything as seen.
-  const [fresh] = useState(() => new Set(s.unseen.map((c) => c.id)));
-  useEffect(() => s.markSeen(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const readFeed = useRef(false);
+  useEffect(() => {
+    if (s.changesLoading || s.changesError || readFeed.current) return;
+    readFeed.current = true;
+    setFresh(new Set(s.unseen.map((c) => c.id)));
+    s.markSeen();
+  }, [s.changesLoading, s.changesError, s.unseen, s.markSeen]);
 
   const shown = s.changes.filter((c) => !kind || c.kind === kind);
   const days = [...new Set(shown.map((c) => shortDate(c.observed_at)))];
@@ -24,7 +31,9 @@ export function Updates() {
         {(Object.keys(CHANGE_LABEL) as ChangeKind[]).map((k) => <button key={k} className="chip" data-on={kind === k} onClick={() => setKind(k)}>{CHANGE_LABEL[k]}</button>)}
       </div>}
       <div className="mt-5 flex max-w-[900px] flex-col gap-5">
-        {!shown.length && (kind ? <p className="panel rounded-2xl p-6 text-center text-t2">No changes of this kind yet.</p> : (
+        {s.changesLoading ? <p role="status" className="text-t2">Loading changes…</p>
+          : s.changesError ? <ErrorPanel message={errorMessage(s.changesError)} onRetry={s.reloadChanges} />
+          : !shown.length && (kind ? <p className="panel rounded-2xl p-6 text-center text-t2">No changes of this kind yet.</p> : (
           <div className="panel flex flex-col items-start gap-3 rounded-2xl p-6">
             <div className="font-medium">Nothing has changed yet</div>
             <p className="max-w-[560px] text-t2">We check every product daily. When a price, paywall, onboarding step or ad campaign changes, it lands here once we've reviewed it. Track the products you care about to follow their changes in one place.</p>

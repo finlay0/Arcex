@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
 import { Check, ChevronDown } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { fetchProviders, MCP_URL, signInUrl, type Usage } from "./api";
+import { errorMessage, fetchProviders, MCP_URL, SIGN_IN_LABEL, signInUrl, useQuery, type Usage } from "./api";
 import { DASH } from "./data";
 
 export const DAILY_LIMIT = 10;
@@ -152,8 +152,7 @@ const IN_APP_BROWSER = /Twitter|FBAN|FBAV|Instagram|LinkedInApp/i;
 export function GateModal({ product, screens, onClose }: { product?: { name: string }; screens?: number; onClose: () => void }) {
   const inApp = IN_APP_BROWSER.test(navigator.userAgent);
   const { copied, copy } = useCopy();
-  const [providers, setProviders] = useState<string[] | null>(null);
-  useEffect(() => { void fetchProviders().then(setProviders); }, []);
+  const providers = useQuery(fetchProviders, []);
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="overflow-hidden rounded-2xl border-line-strong bg-s1 p-0 sm:max-w-[440px]" overlayClassName={OVERLAY}>
@@ -173,8 +172,10 @@ export function GateModal({ product, screens, onClose }: { product?: { name: str
             </div>
           )}
           <div className="mt-6 flex min-h-11 flex-col gap-2">
-            {providers?.includes("google") && <a className="btn btn-primary h-11 w-full" href={signInUrl("google")}><GoogleIcon className="size-4" />Continue with Google</a>}
-            {providers?.length === 0 && <p role="status" className="text-center text-t2">Sign-in isn't available right now. Please try again soon.</p>}
+            {providers.data?.map((name) => <a key={name} className="btn btn-primary h-11 w-full" href={signInUrl(name)}>{name === "google" && <GoogleIcon className="size-4" />}Continue with {SIGN_IN_LABEL[name]}</a>)}
+            {providers.loading && <p role="status" className="text-center text-t2">Checking sign-in options…</p>}
+            {!!providers.error && <p role="alert" className="text-center text-t2">{errorMessage(providers.error)} <button className="btn btn-ghost" onClick={providers.reload}>Retry</button></p>}
+            {providers.data?.length === 0 && <p role="status" className="text-center text-t2">Sign-in is unavailable right now.</p>}
           </div>
           <div className="mt-4 text-center text-[12px] leading-[18px] text-t3">Free account includes {DAILY_LIMIT} apps and {DAILY_LIMIT} blueprint pulls a day. No credit card required.</div>
         </div>

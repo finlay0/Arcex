@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown,ChartNoAxesColumnIncreasing, Check, ChevronLeft, ChevronRight, Circle, Layers, Lock, Search, SlidersHorizontal, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { errorMessage, fetchRadar, useQuery, type Product } from "./api";
-import { ago, CATEGORY_LABEL, compactRank, DASH, formatRevenue, PRICE_TITLE, priceLabel, TIER_LABEL, TRAFFIC_TITLE, type Category } from "./data";
+import { ago, CATEGORY_LABEL, compactRank, DASH, formatRevenue, MODEL_LABEL, PRICE_TITLE, priceLabel, TIER_LABEL, TRAFFIC_TITLE, type Category } from "./data";
 import { useOpenProduct, useSession } from "./shell";
 import { Confidence, ErrorPanel, FilterMenu, PageHeading, ProductIcon, useDebounced, useMedia, VideoCountIcon } from "./ui";
 
@@ -222,6 +222,7 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
   const wideFilters = useMedia("(min-width: 768px)");
   const cat = sp.get("cat") ?? "";
   const price = sp.get("price") ?? "";
+  const model = sp.get("model") ?? "";
   const signal = sp.get("signal") ?? "";
   const added = sp.get("added") ?? "";
   const coverage = sp.get("coverage") ?? "";
@@ -257,6 +258,7 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
       ...(query && { q: query }),
       ...(cat && { category: cat }),
       ...(price && { price }),
+      ...(model && { monetization: model }),
       ...(coverage && { coverage }),
       ...(firstSeen && { firstSeenDays: firstSeen }),
       ...(signal === "ads30" && { minObservedAdDays: 30 }),
@@ -265,7 +267,7 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
       ...(signal === "changed" && { changedDays: 7 }),
       ...(sort && { sort, dir }),
     };
-  }, [query, cat, price, coverage, added, preset, signal, sort, dir, page]);
+  }, [query, cat, price, model, coverage, added, preset, signal, sort, dir, page]);
   const remote = useQuery((abort) => fetchRadar(params, abort), [JSON.stringify(params)], scope === "radar");
 
   // Saved and history are short lists the session already holds.
@@ -274,7 +276,7 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
     const needle = q.trim().toLowerCase();
     const pool = scope === "saved" ? s.saved : s.history;
     const out = pool.filter((p) =>
-      (!cat || p.category === cat) && (price !== "free" || hasFree(p)) && (price !== "paid_only" || paidOnly(p)) && (!coverage || p.coverage === coverage) &&
+      (!cat || p.category === cat) && (!model || p.monetization === model) && (price !== "free" || hasFree(p)) && (price !== "paid_only" || paidOnly(p)) && (!coverage || p.coverage === coverage) &&
       (!added || (!!p.first_seen && Date.now() - Date.parse(p.first_seen) <= Number(added) * DAY)) &&
       (signal !== "ads30" || (p.longest_ad_days ?? 0) >= 30) &&
       (signal !== "sponsored" || (p.sponsors ?? 0) > 0) &&
@@ -290,7 +292,7 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
       if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
       return (x < y ? -1 : x > y ? 1 : 0) * sign;
     });
-  }, [scope, s.saved, s.history, s.changes, cat, price, signal, added, coverage, q, sort, dir]);
+  }, [scope, s.saved, s.history, s.changes, cat, price, model, signal, added, coverage, q, sort, dir]);
 
   const total = scope === "radar" ? remote.data?.total ?? 0 : local.length;
   const rows = useMemo(() => (scope === "radar" ? remote.data?.items ?? [] : local.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)), [scope, remote.data, local, page]);
@@ -301,7 +303,7 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
     tableRef.current?.scrollTo(0, 0);
     if (!wide) window.scrollTo(0, 0);
   };
-  const firstLoad = scope === "radar" ? remote.loading && !remote.data : s.status === "loading";
+  const firstLoad = scope === "radar" ? remote.loading && !remote.data : s.status === "loading" || (s.signedIn && scope === "saved" && s.savedLoading);
   const failed = scope === "radar" && !!remote.error;
   const unseenSlugs = useMemo(() => new Set(s.unseen.map((c) => c.slug)), [s.unseen]);
   const open = (p: Product) => {
@@ -346,6 +348,7 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
   const chips = [
     q && { label: `Search: ${q}`, key: "q" },
     cat && { label: `Category: ${CATEGORY_LABEL[cat as Category] ?? cat}`, key: "cat" },
+    model && { label: MODEL_LABEL[model as keyof typeof MODEL_LABEL] ?? model, key: "model" },
     price && { label: PRICES.find((x) => x.value === price)?.label ?? price, key: "price" },
     signal && { label: SIGNALS.find((x) => x.value === signal)?.label ?? signal, key: "signal" },
     added && { label: ADDED.find((x) => x.value === added)?.label ?? added, key: "added" },
@@ -368,7 +371,8 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
   const sampleProduct = rows.find((p) => p.open_sample && p.coverage === "full");
   const firstApp = rows.find((p) => p.coverage === "full") ?? rows[0];
   const onboardingDone = !!s.firstRun.dismissed || (s.history.length > 0 && !!s.firstRun.blueprint && !!s.firstRun.mcp);
-  const lockedList = s.status === "out" && scope === "saved";
+  const lockedList = s.status === "out" && scope !== "radar";
+  const accountError = scope === "radar" ? undefined : s.status === "error" ? s.sessionError : scope === "saved" && s.signedIn ? s.savedError : undefined;
 
   return (
     <div className="px-4 py-5 lg:px-6 lg:py-6 xl:h-[calc(100dvh-68px)]">
@@ -425,9 +429,11 @@ export function Radar({ scope = "radar" }: { scope?: keyof typeof SCOPE }) {
         </div>
 
         <div ref={tableRef} data-empty={emptyColumns} className="panel mt-3 min-h-0 flex-1 overflow-y-auto rounded-2xl p-1.5">
-          {lockedList ? (
+          {accountError ? (
+            <ErrorPanel message={errorMessage(accountError)} onRetry={s.status === "error" ? s.reloadSession : s.reloadSaved} />
+          ) : lockedList ? (
             <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="text-t2">Sign in to keep your saved products here.</div>
+              <div className="text-t2">{scope === "saved" ? "Sign in to keep your saved products here." : "Sign in to see the apps you've opened."}</div>
               <button className="btn btn-primary" onClick={s.openSignIn}>Sign in</button>
             </div>
           ) : failed ? (

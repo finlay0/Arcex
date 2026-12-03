@@ -28,8 +28,9 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     headers: options.body === undefined ? undefined : { "content-type": "application/json" },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok) throw new ApiError(typeof body.error === "string" ? body.error : "Something went wrong", response.status, body);
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok) throw new ApiError(typeof body?.error === "string" ? body.error : "Something went wrong", response.status, body ?? {});
+  if (body === null) throw new ApiError("Arcex returned an invalid response. Try again.", response.status, {});
   return body as T;
 }
 
@@ -43,10 +44,16 @@ export function useQuery<T>(load: (signal: AbortSignal) => Promise<T>, deps: unk
     if (!enabled) return;
     const controller = new AbortController();
     setState((s) => ({ ...s, error: undefined, loading: true }));
-    load(controller.signal).then(
-      (data) => { if (!controller.signal.aborted) setState({ data, loading: false }); },
-      (error) => { if (!controller.signal.aborted) setState((s) => ({ ...s, error, loading: false })); },
-    );
+    // Wait through effect cleanup before starting a request, including StrictMode's setup replay.
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return;
+      try {
+        const data = await load(controller.signal);
+        if (!controller.signal.aborted) setState({ data, loading: false });
+      } catch (error) {
+        if (!controller.signal.aborted) setState((s) => ({ ...s, error, loading: false }));
+      }
+    });
     return () => controller.abort();
   }, [enabled, attempt, ...deps]); // eslint-disable-line react-hooks/exhaustive-deps
   return { ...state, reload: () => setAttempt((n) => n + 1) };
@@ -174,16 +181,13 @@ export function vaultProduct(v: Vault): Product {
 
 export type BlueprintExport = { title: string; spec: Record<string, unknown>; partners: { name: string; url: string; relationship: string; disclosure: string; role: string }[] };
 
-// GitHub's callback is on the workers.dev host, so its session wouldn't reach arcex.dev.
-const SAME_SITE_PROVIDERS = ["google"];
-let providers: Promise<string[]> | undefined;
-export function fetchProviders() {
-  providers ??= api<{ providers: { id: string; configured: boolean }[] }>("/auth/providers")
-    .then((r) => r.providers.filter((p) => p.configured && SAME_SITE_PROVIDERS.includes(p.id)).map((p) => p.id))
-    .catch(() => { providers = undefined; return []; });
-  return providers;
+export type SignInProvider = "google" | "github";
+export const SIGN_IN_LABEL: Record<SignInProvider, string> = { google: "Google", github: "GitHub" };
+export async function fetchProviders(signal?: AbortSignal): Promise<SignInProvider[]> {
+  const result = await api<{ providers: { id: string; configured: boolean }[] }>("/auth/providers", { signal });
+  return result.providers.flatMap(({ id, configured }) => configured && (id === "google" || id === "github") ? [id] : []);
 }
-export const signInUrl = (provider: string) => apiUrl(`/auth/${provider}/start?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
+export const signInUrl = (provider: SignInProvider) => apiUrl(`/auth/${provider}/start?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
 
 export type TrafficMover = { slug: string; name: string; category: Category; rankNow: number | null; rankThen: number | null; comparedOn: string; change: number; tierNow: string };
 export type MarketMovers = { meaning: string; historyStartsOn: string | null; since: string | null; until: string | null; items: TrafficMover[] };

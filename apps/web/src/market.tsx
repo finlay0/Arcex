@@ -83,7 +83,7 @@ function Movers({ data }: { data?: MarketMovers }) {
 export function Market() {
   const [sp, setSp] = useSearchParams();
   const cat = (sp.get("cat") ?? "") as Category | "";
-  const scope = cat ? `category=${cat}` : "";
+  const scope = cat ? `category=${encodeURIComponent(cat)}` : "";
   const overview = useQuery((signal) => api<MarketOverview>(`/api/v1/market/overview${scope ? `?${scope}` : ""}`, { signal }), [cat]);
   const movers = useQuery((signal) => api<MarketMovers>(`/api/v1/market/movers?metric=traffic&window=7&limit=8${scope ? `&${scope}` : ""}`, { signal }), [cat]);
   const setCat = (value: string) => setSp(value ? { cat: value } : {}, { replace: true, preventScrollReset: true });
@@ -103,7 +103,7 @@ export function Market() {
         {(Object.keys(CATEGORY_LABEL) as Category[]).map((c) => <button key={c} className="chip" data-on={cat === c} onClick={() => setCat(c)}>{CATEGORY_LABEL[c]}</button>)}
       </div>
 
-      {overview.error && !o ? (
+      {overview.error ? (
         <div className="mt-5"><ErrorPanel message={errorMessage(overview.error)} onRetry={overview.reload} /></div>
       ) : !o || !pricing ? (
         <div aria-busy="true" className="mt-5 grid gap-3 md:grid-cols-4">{[0, 1, 2, 3].map((i) => <div key={i} className="h-28 animate-pulse rounded-xl bg-s2" />)}</div>
@@ -138,7 +138,7 @@ export function Market() {
             </Panel>
             <div className="flex flex-col gap-4">
               <Panel title="Biggest traffic climbers this week" note={movers.data?.items.length ? movers.data.meaning : undefined}>
-                <Movers data={movers.data} />
+                {movers.error ? <ErrorPanel message={errorMessage(movers.error)} onRetry={movers.reload} /> : <Movers data={movers.data} />}
               </Panel>
               {!cat && (
                 <Panel title="Categories">

@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { api, ApiError, errorMessage, fetchProviders, signInUrl, useQuery } from "./api";
+import { api, ApiError, errorMessage, fetchProviders, SIGN_IN_LABEL, signInUrl, useQuery } from "./api";
 
 type Profile = { user: { name: string; handle: string }; insider: boolean };
 type Device = { id: string; created_at: string; expires_at: string };
@@ -24,12 +24,14 @@ function Frame({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function SignIn({ owner = false }: { owner?: boolean }) {
-  const providers = useQuery(() => fetchProviders(), []);
-  const available = providers.data?.filter((name) => owner ? name === "github" : name === "google" || name === "github");
+  const providers = useQuery(fetchProviders, []);
+  const available = providers.data?.filter((name) => !owner || name === "github");
   return (
     <div className="flex flex-wrap items-center gap-3">
-      {available?.map((name) => <a key={name} className="btn btn-primary" href={signInUrl(name)}>Continue with {name === "google" ? "Google" : "GitHub"}</a>)}
-      <p role="status" className="text-t2">{providers.loading ? "Checking sign-in options…" : available?.length ? "" : "Sign-in is unavailable right now."}</p>
+      {available?.map((name) => <a key={name} className="btn btn-primary" href={signInUrl(name)}>Continue with {SIGN_IN_LABEL[name]}</a>)}
+      {providers.loading && <p role="status" className="text-t2">Checking sign-in options…</p>}
+      {!!providers.error && <p role="alert" className="text-t2">{errorMessage(providers.error)} <button className="btn btn-ghost" onClick={providers.reload}>Retry</button></p>}
+      {!providers.loading && !providers.error && !available?.length && <p role="status" className="text-t2">Sign-in is unavailable right now.</p>}
     </div>
   );
 }

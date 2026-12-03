@@ -3,7 +3,7 @@ import { Bell, ChevronRight, Crosshair, Search, X } from "lucide-react";
 import { api, errorMessage, fetchRadar, toProduct, useQuery, type Change } from "./api";
 import { CHANGE_LABEL, DASH } from "./data";
 import { useOpenProduct, useSession } from "./shell";
-import { FREE_WATCHES, GrowthValue, INSIDER_PRICE, PageHeading, ProductIcon, useDebounced } from "./ui";
+import { ErrorPanel, FREE_WATCHES, GrowthValue, INSIDER_PRICE, PageHeading, ProductIcon, useDebounced } from "./ui";
 
 const CARD_TITLE = "font-display text-[18px] font-semibold leading-[24px] tracking-[-0.01em]";
 
@@ -12,14 +12,18 @@ type OwnProduct = { id: string; url: string };
 function YourProducts() {
   const s = useSession();
   const [url, setUrl] = useState("");
+  const [adding, setAdding] = useState(false);
   const mine = useQuery((signal) => api<{ items: OwnProduct[] }>("/api/v1/me/products", { signal }), []);
   const add = async () => {
+    setAdding(true);
     try {
       await api("/api/v1/me/products", { method: "POST", body: { url: url.trim() } });
       setUrl("");
       mine.reload();
     } catch (error) {
       s.notify(errorMessage(error));
+    } finally {
+      setAdding(false);
     }
   };
   const remove = (id: string) => api(`/api/v1/me/products/${encodeURIComponent(id)}`, { method: "DELETE" }).then(mine.reload, (error) => s.notify(errorMessage(error)));
@@ -29,10 +33,11 @@ function YourProducts() {
       <p className="mt-1 text-[13px] leading-[18px] text-t2">Add yours so it's on file for when side-by-side comparison opens.</p>
       <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); void add(); }}>
         <input required type="url" pattern="https://.*" maxLength={500} aria-label="Your product's URL" placeholder="https://" value={url} onChange={(e) => setUrl(e.target.value)} className="h-[38px] min-w-0 flex-1 rounded-[10px] border border-line-strong bg-canvas px-3 outline-none focus:border-arc" />
-        <button className="btn btn-primary">Add</button>
+        <button className="btn btn-primary" disabled={adding}>{adding ? "Adding…" : "Add"}</button>
       </form>
+      {!!mine.error && <p role="alert" className="mt-2 text-t2">{errorMessage(mine.error)} <button className="btn btn-ghost" onClick={mine.reload}>Retry</button></p>}
       <div className="mt-2 flex flex-col gap-1">
-        {mine.data?.items.map((m) => (
+        {!mine.error && mine.data?.items.map((m) => (
           <div key={m.id} className="flex items-center gap-2 rounded-lg bg-s2 px-3 py-2 text-[13px]">
             <span className="min-w-0 flex-1 truncate">{m.url}</span>
             <button aria-label={`Remove ${m.url}`} onClick={() => void remove(m.id)} className="text-t2 hover:text-t1"><X className="size-4" /></button>
@@ -46,23 +51,29 @@ function YourProducts() {
 function EmailAlerts() {
   const s = useSession();
   const [on, setOn] = useState(false);
-  const alerts = useQuery((signal) => api<{ emailAlerts: boolean }>("/api/v1/me/alerts", { signal }), [], s.insider);
+  const [saving, setSaving] = useState(false);
+  const alerts = useQuery((signal) => api<{ emailAlerts: boolean; deliveryEnabled: boolean }>("/api/v1/me/alerts", { signal }), [], s.insider);
   useEffect(() => {
     if (alerts.data) setOn(alerts.data.emailAlerts);
   }, [alerts.data]);
   const change = (next: boolean) => {
+    setSaving(true);
     setOn(next);
     api("/api/v1/me/alerts", { method: "PUT", body: { emailAlerts: next } }).catch((error) => {
       setOn(!next);
       s.notify(errorMessage(error));
-    });
+    }).finally(() => setSaving(false));
   };
   return (
     <section className="panel rounded-2xl p-4">
       <h2 className={`${CARD_TITLE} flex items-center gap-2`}><Bell className="size-4 text-t2" />Email alerts</h2>
       <p className="mt-1 text-[13px] leading-[18px] text-t2">Get an email when a tracked product has a reviewed change to its paywall, pricing page, onboarding or ads.</p>
       {s.insider ? (
-        <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="accent-arc" checked={on} disabled={!alerts.data} onChange={(e) => change(e.target.checked)} />Email me about changes</label>
+        <>
+          <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="accent-arc" checked={on} disabled={saving || !alerts.data || !!alerts.error || (!alerts.data.deliveryEnabled && !on)} onChange={(e) => change(e.target.checked)} />Email me about changes</label>
+          {!!alerts.error && <p role="alert" className="mt-2 text-t2">{errorMessage(alerts.error)} <button className="btn btn-ghost" onClick={alerts.reload}>Retry</button></p>}
+          {alerts.data && !alerts.data.deliveryEnabled && <p role="status" className="mt-2 text-t2">Email delivery is currently unavailable.</p>}
+        </>
       ) : (
         <button onClick={s.openInsider} className="btn btn-ghost mt-3 w-full">Go Insider ({INSIDER_PRICE})</button>
       )}
@@ -83,7 +94,7 @@ export function Tracking() {
     return (
       <main className="px-4 py-5 lg:px-6 lg:py-6">
         <PageHeading title="Tracking" sub="Add your product, watch your competitors and see every change they make." />
-        <div className="panel mt-5 flex min-h-[280px] flex-col items-center justify-center gap-3 rounded-2xl p-6 text-center">
+        {s.status === "error" ? <ErrorPanel message={errorMessage(s.sessionError)} onRetry={s.reloadSession} /> : <div className="panel mt-5 flex min-h-[280px] flex-col items-center justify-center gap-3 rounded-2xl p-6 text-center">
           <Crosshair className="size-6 text-t2" />
           {s.status === "loading" ? <div className="text-t2">Loading...</div> : (
             <>
@@ -91,12 +102,12 @@ export function Tracking() {
               <button className="btn btn-primary" onClick={s.openSignIn}>Sign in</button>
             </>
           )}
-        </div>
+        </div>}
       </main>
     );
   }
 
-  const matches = q ? (search.data?.items ?? []).filter((p) => !s.isWatching(p.id)).slice(0, 5) : [];
+  const matches = q && !search.loading && !search.error ? (search.data?.items ?? []).filter((p) => !s.isWatching(p.id)).slice(0, 5) : [];
   const atCap = !s.insider && s.watches.length >= FREE_WATCHES;
 
   return (
@@ -119,12 +130,14 @@ export function Tracking() {
                   <div key={p.slug} className="flex items-center gap-3 rounded-lg px-2 py-2">
                     <ProductIcon p={p} size={28} />
                     <span className="min-w-0 flex-1"><span className="block truncate font-medium">{p.name}</span><span className="block truncate text-[12px] text-t2">{p.description}</span></span>
-                    <button onClick={() => { if (atCap) s.openInsider(); else { s.toggleWatch(p); setText(""); } }} className="btn btn-ghost !h-8">{atCap ? "Go Insider to add" : "Track"}</button>
+                    <button disabled={s.watchesLoading || !!s.watchesError} onClick={() => { if (atCap) s.openInsider(); else { s.toggleWatch(p); setText(""); } }} className="btn btn-ghost !h-8">{atCap ? "Go Insider to add" : "Track"}</button>
                   </div>
                 ))}
               </div>
             )}
-            {q && !search.loading && !matches.length && <p className="mt-3 text-[13px] text-t2">No matches.</p>}
+            {q && (search.loading ? <p role="status" className="mt-3 text-[13px] text-t2">Searching…</p>
+              : search.error ? <p role="alert" className="mt-3 text-[13px] text-t2">{errorMessage(search.error)} <button className="btn btn-ghost" onClick={search.reload}>Retry</button></p>
+              : !matches.length && <p className="mt-3 text-[13px] text-t2">No matches.</p>)}
             <div className="mt-3 flex flex-col gap-0.5">
               {s.watches.map((raw) => {
                 const p = toProduct(raw);
@@ -139,7 +152,9 @@ export function Tracking() {
                   </div>
                 );
               })}
-              {!s.watches.length && !q && <p className="py-4 text-center text-[13px] text-t2">Nothing tracked yet. Search above, or press Track on any app's page.</p>}
+              {!!s.watchesError ? <p role="alert" className="py-4 text-center text-[13px] text-t2">{errorMessage(s.watchesError)} <button className="btn btn-ghost" onClick={s.reloadWatches}>Retry</button></p>
+                : s.watchesLoading ? <p role="status" className="py-4 text-center text-[13px] text-t2">Loading tracked products…</p>
+                : !s.watches.length && !q && <p className="py-4 text-center text-[13px] text-t2">Nothing tracked yet. Search above, or press Track on any app's page.</p>}
             </div>
           </section>
 
@@ -154,7 +169,7 @@ export function Tracking() {
                   <ChevronRight className="size-4 shrink-0 text-t2" />
                 </button>
               ))}
-              {changes.error ? <p className="py-4 text-center text-[13px] text-t2">{errorMessage(changes.error)}</p>
+              {changes.error ? <p role="alert" className="py-4 text-center text-[13px] text-t2">{errorMessage(changes.error)} <button className="btn btn-ghost" onClick={changes.reload}>Retry</button></p>
                 : changes.data && !changes.data.items.length && <p className="py-4 text-center text-[13px] text-t2">{s.watches.length ? "No changes published yet for these products." : "Changes show up here once you track a product."}</p>}
             </div>
           </section>
