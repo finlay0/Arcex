@@ -106,10 +106,10 @@ assert.ok(folders.home.startsWith("/"), "a Linux home folder");
 console.log(`home ${folders.home}: ${folders.folders.length} folders`);
 
 const project = await rpc.call("project.create", { goal: "", cwd: folders.home });
+await rpc.call("settings.set", { terminal: true });
 const terminal = await rpc.call("terminal.open", { projectId: project.id, cols: 80, rows: 24 }).catch((error) => error);
-if (terminal instanceof Error) {
-  console.log(`no terminal there: ${terminal.message}`);
-} else {
+assert.ok(!(terminal instanceof Error), `a terminal opens there: ${terminal.message}`);
+{
   await rpc.call("terminal.write", { id: terminal.id, data: "echo arcex-$((40+2)) $(uname -s)\r" });
   for (let tries = 0; tries < 40 && !rpc.heard.some((raw) => raw.includes("arcex-42 Linux")); tries++) await wait(250);
   assert.ok(rpc.heard.some((raw) => raw.includes("arcex-42 Linux")), "the terminal runs on that computer");
