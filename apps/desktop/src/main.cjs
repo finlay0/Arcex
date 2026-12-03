@@ -255,8 +255,8 @@ if (scheduled) {
   app.whenReady().then(() => {
     const launch = engineCommand(process.argv.slice(scheduleIndex));
     const child = spawn(launch.command, launch.args, { cwd: engineDir, env: launch.env, stdio: "ignore", windowsHide: true });
-    child.on("exit", () => app.quit());
-    child.on("error", () => app.quit());
+    child.once("exit", (code) => app.exit(code ?? 1));
+    child.once("error", () => app.exit(1));
   });
 }
 

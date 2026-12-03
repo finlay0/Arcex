@@ -22,17 +22,31 @@ const dataDir = flag("--data-dir") ?? process.env.ARCEX_DATA_DIR ?? path.join(pr
 const scheduleRun = flag("--run-schedule");
 const handoffFile = path.join(dataDir, "engine.json");
 if (scheduleRun) {
-  try {
-    const open = JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number; port: number; key: string };
-    process.kill(open.pid, 0);
-    const reply = await fetch(`http://127.0.0.1:${open.port}/schedule/run`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-arcex-key": open.key },
-      body: JSON.stringify({ id: scheduleRun }),
-    });
-    if (reply.status !== 403) process.exit(0);
-  } catch {
-    // No engine is open. This one runs it.
+  if (existsSync(handoffFile)) {
+    try {
+      const open = JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number; port: number; key: string };
+      process.kill(open.pid, 0);
+      const reply = await fetch(`http://127.0.0.1:${open.port}/schedule/run`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-arcex-key": open.key },
+        body: JSON.stringify({ id: scheduleRun }),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!reply.ok) {
+        throw new Error(`the open engine did not accept the schedule (HTTP ${reply.status})`);
+      }
+      const accepted = await reply.json() as { result?: unknown } | null;
+      if (!accepted || typeof accepted.result !== "string" || !accepted.result) throw new Error("the open engine did not return a scheduled thread");
+      process.exit(0);
+    } catch (error) {
+      // Only a missing owner or a removed handoff file permits starting a second engine.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ESRCH" && code !== "ENOENT") {
+        console.error("[engine] schedule handoff failed:", error instanceof Error ? error.message : "unknown error");
+        process.exit(1);
+      }
+    }
   }
 }
 const TYPES: Record<string, string> = {
@@ -284,11 +298,20 @@ server.listen(scheduleRun ? 0 : Number(process.env.ARCEX_ENGINE_PORT ?? 4517), "
 /** A scheduled run with Arcex closed: start the thread, wait for it and its wrap-up, then stop. At most three hours. */
 async function runAndExit(id: string) {
   const started = Date.now();
-  await engine.runSchedule(id).catch((error: unknown) => console.error("[engine] scheduled run failed:", error));
+  try {
+    await engine.runSchedule(id);
+  } catch (error) {
+    console.error("[engine] scheduled run failed:", error);
+    process.exitCode = 1;
+    shutdown();
+    return;
+  }
   let quiet = 0;
   const check = setInterval(() => {
     quiet = engine.busy() ? 0 : quiet + 1;
-    if (quiet >= 2 || Date.now() - started > 3 * 3_600_000) {
+    const expired = Date.now() - started > 3 * 3_600_000;
+    if (quiet >= 2 || expired) {
+      if (expired) process.exitCode = 1;
       clearInterval(check);
       shutdown();
     }
@@ -309,7 +332,7 @@ function shutdown() {
   wss.close();
   server.close();
   if (process.connected) process.disconnect?.();
-  setTimeout(() => process.exit(0), 3000).unref();
+  setTimeout(() => process.exit(process.exitCode ?? 0), 3000).unref();
 }
 // One agent or request going wrong must never take the whole workspace down. Log it and keep serving.
 process.on("uncaughtException", (error) => {
