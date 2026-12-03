@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UsageReport } from "@arcex/contracts";
 import type { ConnectorAuth, ImportScan } from "@arcex/contracts";
+import type { RemoteTarget } from "./shared.tsx";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
@@ -9,7 +10,7 @@ import { KEY_ACTIONS, changed, comboOf, refusal, resetKeys, setKey, shown, useKe
 import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
 import { forgetModels } from "./ModelPicker.tsx";
 
-export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "import" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "usage" | "diagnostics" | "shortcuts" | "about";
+export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "import" | "machines" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "usage" | "diagnostics" | "shortcuts" | "about";
 const SECTIONS: [Section, string][] = [
   ["profile", "Profile"],
   ["general", "General"],
@@ -17,6 +18,7 @@ const SECTIONS: [Section, string][] = [
   ["agents", "Agents"],
   ["connectors", "Connectors"],
   ["import", "Bring over"],
+  ["machines", "Other computers"],
   ["skills", "Skills and hooks"],
   ["memory", "Memory"],
   ["voice", "Voice"],
@@ -67,6 +69,7 @@ export const SETTINGS_INDEX: [Section, string, string][] = [
   ["memory", "Your instructions, in every project", "personal instructions memory always"],
   ["connectors", "Connectors", "mcp servers tools integrations"],
   ["import", "Bring over", "import claude code codex migrate existing setup conversations sessions mcp"],
+  ["machines", "Other computers", "remote ssh wsl linux server machine devbox another computer"],
   ["storage", "Storage", "disk space clear attachments cache"],
   ["diagnostics", "Report", "logs memory cpu processes debug"],
   ["usage", "Usage", "usage over time tokens turns days cost history"],
@@ -410,6 +413,7 @@ export function SettingsView(props: {
           {props.section === "agents" && <Agents agents={props.agents} recheck={props.recheck} fail={fail} />}
 
           {props.section === "import" && <BringOver openThread={props.openThread} fail={fail} />}
+          {props.section === "machines" && <Machines fail={fail} />}
           {props.section === "connectors" && <Connectors connectors={settings.connectors ?? []} projects={props.projects} start={props.projectId} fail={fail} />}
 
           {props.section === "projects" && (
@@ -1433,6 +1437,110 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
  * a recent conversation becomes a thread here that carries on the same conversation. Only their settings and
  * conversation files are read; sign-in files are never opened, and secret values are left for the user to fill in.
  */
+/**
+ * D12: projects on another computer. Arcex starts itself there over SSH or inside WSL and opens a window on it; the
+ * agents, their sign-ins and the files stay on that computer.
+ */
+function Machines({ fail }: { fail(error: unknown): void }) {
+  const desktop = window.arcex;
+  const [targets, setTargets] = useState<RemoteTarget[] | null>(null);
+  const [host, setHost] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [line, setLine] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!desktop?.remoteTargets) return;
+    desktop.onRemoteStatus?.(setLine);
+    desktop.remoteTargets().then(setTargets).catch(() => setTargets([]));
+  }, []);
+  if (desktop?.remote) {
+    return (<><h2>Other computers</h2><p className="sdesc">This window is on {desktop.remote}. Open other computers from Arcex's main window.</p></>);
+  }
+  if (!desktop?.openRemote) {
+    return (<><h2>Other computers</h2><p className="sdesc">Opening another computer needs the Arcex desktop app.</p></>);
+  }
+  const open = (target: { kind: "ssh" | "wsl"; name: string }) => {
+    const key = `${target.kind}:${target.name}`;
+    setBusy(key);
+    setError(null);
+    setLine("");
+    desktop.openRemote!(target)
+      .catch((reason: unknown) => setError(String(reason instanceof Error ? reason.message : reason).replace(/^Error invoking remote method '[\w-]+': (Error: )?/, "")))
+      .finally(() => setBusy(null));
+  };
+  const status = (key: string) => busy === key ? <p className="mono">{line || "Connecting…"}</p> : null;
+  const wsl = targets?.filter((target) => target.kind === "wsl") ?? [];
+  const ssh = targets?.filter((target) => target.kind === "ssh") ?? [];
+  return (
+    <>
+      <h2>Other computers</h2>
+      <p className="sdesc">
+        Work on projects that live on another computer, or inside WSL. Arcex starts itself there and opens a window for it. The agents run there with
+        that computer's own sign-ins, and closing the window stops them.
+      </p>
+      {error && <p className="fperror" role="alert">{error}</p>}
+      {(wsl.length > 0 || desktop.platform === "win32") && (
+        <>
+          <h2 className="sub2">WSL</h2>
+          <div className="card">
+            {targets && wsl.length === 0 && (
+              <Row title="No Linux distributions" hint="Install one with: wsl --install Ubuntu. It needs Node 22.13 or newer, and the agents you want to use, installed inside it.">
+                <span />
+              </Row>
+            )}
+            {wsl.map((target) => (
+              <div key={target.name} className="srow cconn">
+                <div>
+                  <b>{target.name}</b>
+                  {status(`wsl:${target.name}`) ?? <p>Linux on this computer</p>}
+                </div>
+                <div className="control">
+                  <button className="btn" disabled={busy !== null} onClick={() => open(target)}>{busy === `wsl:${target.name}` ? "Opening…" : "Open"}</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <h2 className="sub2">SSH</h2>
+      <div className="card">
+        {ssh.map((target) => (
+          <div key={target.name} className="srow cconn">
+            <div>
+              <b>{target.name}</b>
+              {status(`ssh:${target.name}`) ?? <p>From your SSH config</p>}
+            </div>
+            <div className="control">
+              <button className="btn" disabled={busy !== null} onClick={() => open(target)}>{busy === `ssh:${target.name}` ? "Opening…" : "Open"}</button>
+            </div>
+          </div>
+        ))}
+        <div className="srow cconn" data-setting="Other computers">
+          <div>
+            <b>Another computer</b>
+            {status(`ssh:${host.trim()}`) ?? (
+              <p>
+                A name from your SSH config, or user@address. Arcex signs in with your SSH key, the way ssh does without asking, and never asks for a
+                password. The computer needs Node 22.13 or newer.
+              </p>
+            )}
+          </div>
+          <form
+            className="control"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (host.trim()) open({ kind: "ssh", name: host.trim() });
+            }}
+          >
+            <input className="textfield mono" aria-label="Computer to open" placeholder="me@devbox" value={host} maxLength={200} spellCheck={false} onChange={(event) => setHost(event.target.value)} />
+            <button className="btn" disabled={busy !== null || !host.trim()}>{busy === `ssh:${host.trim()}` ? "Opening…" : "Open"}</button>
+          </form>
+        </div>
+      </div>
+    </>
+  );
+}
+
 function BringOver(props: { openThread(threadId: string): void; fail(error: unknown): void }) {
   const [scan, setScan] = useState<ImportScan | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());

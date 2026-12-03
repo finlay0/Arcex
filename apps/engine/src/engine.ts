@@ -1243,6 +1243,23 @@ export function createEngine(
       return { ok: true };
     },
 
+    async "machine.folders"(params) {
+      const home = os.homedir();
+      const wanted = typeof params.path === "string" && params.path.trim() ? params.path.trim().slice(0, 1000) : home;
+      const dir = path.resolve(wanted.replace(/^~(?=$|[\\/])/, home));
+      let entries: import("node:fs").Dirent[];
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        throw new Error(`can't open ${dir}`);
+      }
+      const shown = entries
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !(process.platform === "win32" && /^\$|^System Volume Information$/i.test(entry.name)))
+        .map((entry) => ({ name: entry.name, path: path.join(dir, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+      const parent = path.dirname(dir);
+      return { path: dir, parent: parent === dir ? null : parent, home, folders: shown.slice(0, 500), more: shown.length > 500 };
+    },
     async "diagnostics.get"() {
       const running = [...lives].flatMap(([threadId, live]) => {
         const thread = threads.get(threadId);

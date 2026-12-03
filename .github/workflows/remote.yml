@@ -1,0 +1,64 @@
+name: Remote computers
+# Checks D12 (projects on another computer) against real Linux: over SSH to the runner itself, and inside WSL on a
+# Windows runner. Run by hand. Opens no window and sends no agent messages (apps/desktop/scripts/remote-check.mjs).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ssh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The build Arcex sends to other computers
+        run: node apps/desktop/scripts/package.mjs --stage-only
+      - name: An SSH server on the runner, reached with a key like a real one
+        run: |
+          sudo apt-get update && sudo apt-get install -y openssh-server
+          sudo systemctl start ssh
+          ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          chmod 755 ~
+          # Node from setup-node lives outside the default PATH, as nvm's would; Arcex must find it through the login shell.
+          echo "export PATH=$(dirname "$(command -v node)"):\$PATH" >> ~/.profile
+          echo "export PATH=$(dirname "$(command -v node)"):\$PATH" >> ~/.bashrc
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$USER@localhost" 'echo reached $(uname -s)'
+      - name: Connect, use and close
+        run: node apps/desktop/scripts/remote-check.mjs ssh "$USER@localhost"
+  wsl:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The build Arcex sends to other computers
+        run: node apps/desktop/scripts/package.mjs --stage-only
+      - uses: Vampire/setup-wsl@v5
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: curl ca-certificates
+      - name: Node inside WSL
+        shell: wsl-bash {0}
+        run: |
+          curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+          apt-get install -y nodejs
+          node -v
+      - name: Connect, use and close
+        run: node apps/desktop/scripts/remote-check.mjs wsl Ubuntu-24.04

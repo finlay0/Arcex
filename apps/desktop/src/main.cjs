@@ -6,6 +6,7 @@ const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { createAgentBrowser } = require("./browser.cjs");
 const { snip } = require("./snip.cjs");
+const remote = require("./remote.cjs");
 
 // Installed, the engine and the client sit in the app's resources folder and Arcex.exe runs the engine in Node mode.
 // From source, the engine runs through the system's Node with tsx, and Update pulls and rebuilds this checkout.
@@ -259,6 +260,114 @@ if (scheduled) {
   });
 }
 
+// ── D12: windows on other computers (SSH or WSL). Each has its own engine there, reached through remote.cjs.
+// Keyed by the window's webContents id. The build sent there is the installed resources, or the staged build from source.
+const remoteWindows = new Map();
+const remoteResources = packaged ? process.resourcesPath : path.resolve(__dirname, "..", "build", "stage");
+const remotePortsFile = () => path.join(app.getPath("userData"), "remote-ports.json");
+/** Each computer keeps its port, so its window's address (and what the window remembers) stays the same. */
+function remotePorts() {
+  try {
+    return JSON.parse(require("node:fs").readFileSync(remotePortsFile(), "utf8"));
+  } catch {
+    return {};
+  }
+}
+const remoteOf = (event) => {
+  const entry = remoteWindows.get(event.sender.id);
+  return entry && !entry.win.isDestroyed() && event.senderFrame?.parent === null && event.senderFrame.url.startsWith(entry.connection.url) ? entry : null;
+};
+async function connectRemote(target, status, preferred) {
+  const key = `${target.kind}:${target.name}`;
+  const connection = await remote.connect(target, { resources: remoteResources, port: preferred ?? remotePorts()[key], status });
+  const ports = { ...remotePorts(), [key]: connection.port };
+  await writeFile(remotePortsFile(), JSON.stringify(ports)).catch(() => {});
+  return connection;
+}
+/** Opens (or brings forward) a window on another computer. */
+async function openRemote(raw, status) {
+  const target = remote.targetOf(raw);
+  const key = `${target.kind}:${target.name}`;
+  for (const entry of remoteWindows.values()) {
+    if (entry.key !== key || entry.win.isDestroyed()) continue;
+    if (!process.env.ARCEX_HIDDEN) entry.win.show();
+    entry.win.focus();
+    return { label: entry.connection.label, url: entry.connection.url };
+  }
+  const connection = await connectRemote(target, status);
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1100,
+    minHeight: 680,
+    backgroundColor: "#0b0b0c",
+    title: `Arcex · ${connection.label}`,
+    show: !process.env.ARCEX_HIDDEN,
+    titleBarStyle: "hidden",
+    ...(process.platform === "darwin"
+      ? { trafficLightPosition: { x: 20, y: 24 } }
+      : { titleBarOverlay: { color: "#0e0e10", symbolColor: "#f4f4f5", height: 63 } }),
+    webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
+  });
+  win.setMenuBarVisibility(false);
+  const entry = { key, target, connection, win, working: 0, forwards: new Map(), closeConfirmed: false };
+  remoteWindows.set(win.webContents.id, entry);
+  const id = win.webContents.id;
+  win.on("page-title-updated", (event) => {
+    // The window's name says which computer it is on.
+    event.preventDefault();
+    win.setTitle(`Arcex · ${entry.connection.label}`);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (!url.startsWith(entry.connection.url)) openOutside(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!url.startsWith(entry.connection.url)) event.preventDefault();
+  });
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
+    const step = input.key === "=" || input.key === "+" ? 1 : input.key === "-" ? -1 : input.key === "0" ? 0 : null;
+    if (step === null) return;
+    event.preventDefault();
+    win.webContents.send("zoom-key", step);
+  });
+  win.on("close", (event) => {
+    if (entry.closeConfirmed || entry.working === 0 || quitting || process.env.ARCEX_SHOT) return;
+    event.preventDefault();
+    void dialog.showMessageBox(win, {
+      type: "question",
+      title: "Arcex",
+      message: entry.working === 1 ? "A thread is still working on this computer." : `${entry.working} threads are still working on this computer.`,
+      detail: "Closing this window stops Arcex there, and them with it. Open the computer again and they pick up where they were (unless you turned that off in Settings).",
+      buttons: ["Close anyway", "Keep working"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    }).then(({ response }) => {
+      if (response !== 0) return;
+      entry.closeConfirmed = true;
+      win.close();
+    });
+  });
+  win.on("closed", () => {
+    remoteWindows.delete(id);
+    entry.connection.close();
+    for (const forwarded of entry.forwards.values()) forwarded?.close();
+  });
+  await win.loadURL(connection.url);
+  return { label: connection.label, url: connection.url };
+}
+function closeRemotes() {
+  for (const entry of remoteWindows.values()) {
+    entry.connection.close();
+    for (const forwarded of entry.forwards.values()) forwarded?.close();
+  }
+}
+const openOutside = (url) => {
+  if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+};
+
 // One Arcex at a time (D6): a second launch brings the open window forward instead of starting another engine.
 const primary = scheduled || app.requestSingleInstanceLock();
 if (!primary) app.quit();
@@ -398,6 +507,15 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   agentBrowser.watch(win);
 
   ipcMain.handle("ensure-engine", async (event) => {
+    const away = remoteOf(event);
+    if (away) {
+      // The other computer's engine stopped or the connection dropped: start it again on the same port when it's free.
+      if (away.connection.alive()) return;
+      const connection = await connectRemote(away.target, () => {}, away.connection.port);
+      away.connection = connection;
+      if (!away.win.webContents.getURL().startsWith(connection.url)) await away.win.loadURL(connection.url);
+      return;
+    }
     const frame = event.senderFrame;
     if (event.sender !== win.webContents || !frame || frame.parent !== null || !frame.url.startsWith(engineUrl)) throw new Error("Only the Arcex workspace can reconnect.");
     // The window asking is a fresh start for the crash guard.
@@ -437,6 +555,28 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     if (cancel === true) return void (await agentBrowser.cancelPick());
     return agentBrowser.pick();
   });
+  // D12: other computers. Only the main window starts them; each remote window may forward its own previews.
+  ipcMain.on("window-remote", (event) => {
+    const entry = remoteWindows.get(event.sender.id);
+    event.returnValue = entry ? entry.connection.label : null;
+  });
+  ipcMain.handle("remote-targets", (event) => (fromWorkspace(event) ? remote.listTargets() : []));
+  ipcMain.handle("remote-open", (event, target) => {
+    if (!fromWorkspace(event)) throw new Error("Only the Arcex workspace can open another computer.");
+    const sender = event.sender;
+    return openRemote(target, (line) => {
+      if (!sender.isDestroyed()) sender.send("remote-status", String(line).slice(0, 300));
+    });
+  });
+  ipcMain.handle("remote-forward", async (event, port) => {
+    const entry = remoteOf(event);
+    const wanted = Math.floor(Number(port));
+    if (!entry || entry.target.kind !== "ssh" || entry.forwards.has(wanted)) return false;
+    const forwarded = await remote.forward(entry.target, wanted).catch(() => null);
+    entry.forwards.set(wanted, forwarded);
+    forwarded?.child.on("close", () => entry.forwards.get(wanted) === forwarded && entry.forwards.delete(wanted));
+    return !!forwarded;
+  });
   ipcMain.handle("pick-folder", async (_event, title) => {
     const result = await dialog.showOpenDialog(win, { title: typeof title === "string" && title ? title.slice(0, 100) : "Choose your project folder", properties: ["openDirectory"] });
     return result.canceled ? null : (result.filePaths[0] ?? null);
@@ -444,12 +584,13 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   // X7: the client owns the interface size. The window's own zoom keys are passed to it instead (0 means reset),
   // and the drawn title bar's height follows the size so the window buttons stay in line with it.
   ipcMain.on("set-zoom", (event, factor) => {
-    if (event.sender !== win.webContents) return;
+    const target = event.sender === win.webContents ? win : remoteOf(event)?.win;
+    if (!target) return;
     const zoom = Math.min(1.75, Math.max(0.7, Number(factor) || 1));
-    win.webContents.setZoomFactor(zoom);
+    target.webContents.setZoomFactor(zoom);
     // macOS has no drawn overlay (setTitleBarOverlay throws there); its own buttons move to stay centred instead.
-    if (process.platform === "darwin") win.setWindowButtonPosition({ x: 20, y: Math.round((63 * zoom - 14) / 2) });
-    else win.setTitleBarOverlay({ height: Math.round(63 * zoom) });
+    if (process.platform === "darwin") target.setWindowButtonPosition({ x: 20, y: Math.round((63 * zoom - 14) / 2) });
+    else target.setTitleBarOverlay({ height: Math.round(63 * zoom) });
   });
   win.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
@@ -458,20 +599,20 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     event.preventDefault();
     win.webContents.send("zoom-key", step);
   });
-  ipcMain.on("set-theme", (_event, theme) => {
+  ipcMain.on("set-theme", (event, theme) => {
+    const target = remoteOf(event)?.win ?? win;
     const dark = theme === "dark";
-    if (process.platform !== "darwin") win.setTitleBarOverlay({ color: dark ? "#0e0e10" : "#fafafa", symbolColor: dark ? "#f4f4f5" : "#111113" });
-    win.setBackgroundColor(dark ? "#0b0b0c" : "#f1f1f2");
+    if (process.platform !== "darwin" && !target.isDestroyed()) target.setTitleBarOverlay({ color: dark ? "#0e0e10" : "#fafafa", symbolColor: dark ? "#f4f4f5" : "#111113" });
+    if (!target.isDestroyed()) target.setBackgroundColor(dark ? "#0b0b0c" : "#f1f1f2");
   });
   // Web links open in the user's own browser, never inside the app window. Only http and https are passed on.
-  const openOutside = (url) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
-  };
   ipcMain.on("open-external", (_event, url) => openOutside(url));
   // D7: while threads work, the computer stays awake (the screen may still turn off), and closing asks first.
   let working = 0;
   let blocker = null;
   ipcMain.on("working", (event, count, keepAwake) => {
+    const away = remoteOf(event);
+    if (away) return void (away.working = Math.max(0, Math.min(1000, Math.floor(Number(count) || 0))));
     if (!fromWorkspace(event)) return;
     working = Math.max(0, Math.min(1000, Math.floor(Number(count) || 0)));
     const want = working > 0 && keepAwake !== false;
@@ -582,7 +723,10 @@ if (!scheduled && primary) app.whenReady().then(async () => {
 app.on("window-all-closed", () => {
   if (!scheduled) app.quit();
 });
-app.on("before-quit", () => (quitting = true));
+app.on("before-quit", () => {
+  quitting = true;
+  closeRemotes();
+});
 app.on("quit", () => {
   if (engine?.connected) engine.disconnect();
 });

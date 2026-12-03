@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
 import type { Agent, Thread, UsageLimit } from "@arcex/contracts";
 
+/** D12: a computer Arcex can open a window on: a WSL distribution, or a host from the SSH config. */
+export type RemoteTarget = { kind: "ssh" | "wsl"; name: string; label: string };
+
 declare global {
   interface Window {
     /** Present only inside the desktop shell. */
-    arcex?: { pickFolder(title?: string): Promise<string | null>; setTheme(theme: string): void; setWorking?(count: number, keepAwake: boolean): void; setZoom?(factor: number): void; setBackground?(on: boolean): void; setUpdateTrack?(track: string): void; snip?(): Promise<string | null>; pathOf?(file: File): string | null; onZoomKey?(callback: (step: number) => void): void; onOpenLink?(callback: (url: string) => void): void; openExternal(url: string): void; ensureEngine(): Promise<void>;
+    arcex?: { pickFolder?(title?: string): Promise<string | null>; setTheme(theme: string): void; setWorking?(count: number, keepAwake: boolean): void; setZoom?(factor: number): void; setBackground?(on: boolean): void; setUpdateTrack?(track: string): void; snip?(): Promise<string | null>; pathOf?(file: File): string | null; onZoomKey?(callback: (step: number) => void): void; onOpenLink?(callback: (url: string) => void): void; openExternal(url: string): void; ensureEngine(): Promise<void>;
       checkForUpdate?(): Promise<UpdateInfo | null>;
       update?(): Promise<{ ok?: true; error?: string; detail?: string }>;
       onUpdateReady?(callback: () => void): void;
@@ -12,7 +15,14 @@ declare global {
       platform?: string;
       pickElement?(): Promise<PickedElement | null>;
       findInPreview?(query: string, step: -1 | 0 | 1): Promise<{ at: number; total: number } | null>;
-      cancelPick?(): Promise<void> };
+      cancelPick?(): Promise<void>;
+      /** D12: set in a window on another computer, to that computer's name. */
+      remote?: string;
+      /** D12: makes a port on that computer (a running app) reachable here too, for the Browser tab. */
+      forwardPort?(port: number): Promise<boolean>;
+      remoteTargets?(): Promise<RemoteTarget[]>;
+      openRemote?(target: { kind: "ssh" | "wsl"; name: string }): Promise<{ label: string; url: string }>;
+      onRemoteStatus?(callback: (line: string) => void): void };
   }
 }
 

@@ -400,7 +400,11 @@ export type ProviderStatus = {
   update?: { latest: string; command: string };
 };
 
-export type About = { version: string; dataDir: string; projectsDir: string };
+/** `machine` is set when the engine runs on another computer (D12): its name, and its system. */
+export type About = { version: string; dataDir: string; projectsDir: string; machine?: { host: string; system: string } };
+
+/** D12: folders on the engine's computer, for choosing a project where no folder dialog can reach. */
+export type FolderList = { path: string; parent: string | null; home: string; folders: { name: string; path: string }[]; more: boolean };
 
 export type DraftTarget = { projectId: string; threadId?: string };
 export type DesktopAccount = { id: string; name: string; handle: string; pro: boolean; expiresAt: string; devicesUrl: string };
@@ -420,6 +424,8 @@ export type Requests = {
   "thread.goal": { params: { threadId: string; action: "pause" | "resume" | "stop" }; result: Thread };
   "usage.report": { params: { days: number }; result: UsageReport };
   "diagnostics.get": { params: Record<string, never>; result: Diagnostics };
+  /** Folders inside a folder on the engine's computer (home when none is given). Hidden ones are left out. */
+  "machine.folders": { params: { path?: string }; result: FolderList };
   /** What Arcex keeps on this computer, by kind (X9). */
   "storage.get": { params: Record<string, never>; result: StorageEntry[] };
   /** Removes what nothing needs from one kind. */

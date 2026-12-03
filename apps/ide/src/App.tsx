@@ -16,6 +16,7 @@ import { Feedback, OPEN_FEEDBACK } from "./Feedback.tsx";
 import { copyThread, saveThread } from "./exportThread.ts";
 import { OPEN_FILE_SEARCH, SearchFiles } from "./SearchFiles.tsx";
 import { GitHubView } from "./GitHub.tsx";
+import { FolderPickerHost } from "./FolderPicker.tsx";
 import { PANEL_CHANNEL, type PanelMessage } from "./PanelWindow.tsx";
 import { ADD_TO_DRAFT, Conversation, FILES_CHANGED, NewProject, OPEN_BESIDE, OPEN_GITHUB, OPEN_PREVIEW, prDraft, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
 
@@ -944,6 +945,7 @@ export function App() {
             </>
           )}
           <h1 className="trunc">{title}</h1>
+          {window.arcex?.remote && <span className="tag machine" title={`Projects, agents and threads in this window are on ${window.arcex.remote}`}><Icon name="globe" /> {window.arcex.remote}</span>}
           {thread && <Menu label="Thread options" items={threadMenu(thread)} />}
           <span className="fill" />
           {thread && stateLabel(thread) && <span className="tag live" role="status">{stateLabel(thread)}</span>}
@@ -1149,6 +1151,7 @@ export function App() {
         />
       )}
       {feedback && <Feedback threadId={feedback.threadId} close={() => setFeedback(null)} />}
+      <FolderPickerHost />
       {fileSearch && project && <SearchFiles projectId={project.id} projectName={project.name} close={() => setFileSearch(false)} />}
       {toast && <div className="toast" role="alert">{toast}</div>}
       {undo && !toast && (

@@ -41,7 +41,12 @@ const TYPES: Record<string, string> = {
 };
 
 const sockets = new Set<WebSocket>();
-const about = { version: process.env.ARCEX_VERSION ?? "0.1.0", dataDir, projectsDir: path.join(os.homedir(), "Arcex Projects") };
+// D12: started on another computer by the desktop app, over SSH or inside WSL. It stops when that connection closes.
+const remote = !!process.env.ARCEX_REMOTE;
+const about = {
+  version: process.env.ARCEX_VERSION ?? "0.1.0", dataDir, projectsDir: path.join(os.homedir(), "Arcex Projects"),
+  ...(remote ? { machine: { host: os.hostname(), system: `${os.type()} ${os.release()}` } } : {}),
+};
 // The connector runs as its own process, so it reads the toolbox from a file.
 mkdirSync(dataDir, { recursive: true });
 const toolboxFile = path.join(dataDir, "toolbox.json");
@@ -311,3 +316,9 @@ process.on("unhandledRejection", (error) => {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 process.on("disconnect", shutdown);
+if (remote) {
+  // The connection's end of this engine's input closes when the window closes, the network drops or ssh is stopped.
+  process.stdin.on("end", shutdown);
+  process.stdin.on("error", shutdown);
+  process.stdin.resume();
+}

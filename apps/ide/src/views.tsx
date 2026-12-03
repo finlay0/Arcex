@@ -1,3 +1,4 @@
+import { chooseFolder } from "./FolderPicker.tsx";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { Agent, Attachment, Change, FileEntry, Item, Project, ProviderStatus, PublishState, PullRequestEntry, Requests, Thread } from "@arcex/contracts";
 import { AgentChoices, ModelPicker, useAgentCommands, type Choice } from "./ModelPicker.tsx";
@@ -45,7 +46,7 @@ export function NewProject(props: {
 
   const pick = async () => {
     try {
-      const chosen = window.arcex ? await window.arcex.pickFolder() : window.prompt("Full path of the project folder");
+      const chosen = await chooseFolder();
       if (chosen) setFolder(chosen);
     } catch (error) {
       props.fail(error);
@@ -1286,7 +1287,7 @@ export function Panel(props: {
             <Icon name="grow" />
           </button>
         )}
-        {!props.popped && (
+        {!props.popped && !window.arcex?.remote && (
           <button
             className="icon"
             aria-label="Open in its own window"
@@ -1998,7 +1999,7 @@ function SideThreads({ thread, threads, fail }: { thread: Thread; threads: Threa
 
 /** Asks for a folder and lets the thread's agent work in it too. */
 export async function addThreadFolder(thread: Thread, fail: (error: unknown) => void) {
-  const chosen = window.arcex ? await window.arcex.pickFolder("Choose a folder this thread can also use") : window.prompt("Full path of the folder");
+  const chosen = await chooseFolder("Choose a folder this thread can also use");
   if (!chosen?.trim()) return;
   await call("thread.update", { threadId: thread.id, folders: [...thread.folders, chosen.trim()] }).catch(fail);
 }
@@ -2788,7 +2789,14 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
     if (!project.previewUrl) return;
     let current = true;
     setReach("checking");
-    call("project.probePreview", { projectId: project.id }).then((result) => current && setReach(result.reachable ? "yes" : "no")).catch(() => current && setReach("yes"));
+    call("project.probePreview", { projectId: project.id })
+      .then(async (result) => {
+        // D12: over SSH, the other computer's running app is brought to the same port here before the page loads.
+        const local = /^https?:\/\/(localhost|127\.0\.0\.1)(?::(\d+))?/i.exec(project.previewUrl ?? "");
+        if (result.reachable && local && window.arcex?.forwardPort) await window.arcex.forwardPort(Number(local[2] ?? 80)).catch(() => false);
+        if (current) setReach(result.reachable ? "yes" : "no");
+      })
+      .catch(() => current && setReach("yes"));
     return () => {
       current = false;
     };
