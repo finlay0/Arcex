@@ -225,9 +225,11 @@ async function freePort(preferred) {
 function startEngine(target, root, id, facts, port) {
   return new Promise((resolve, reject) => {
     const dir = `${facts.home}/.arcex/engine/${id}`;
-    const words = ["env", `ARCEX_ENGINE_PORT=${port}`, "ARCEX_REMOTE=1", facts.node, `${dir}/engine/dist/main.js`, "--data-dir", `${facts.home}/.arcex/data`];
-    // Same port on both ends, so the address the window uses is the one the engine knows as its own.
-    const { file, args } = commandOn(target, words, ["-o", "ExitOnForwardFailure=yes", "-L", `${port}:127.0.0.1:${port}`]);
+    // WSL shares this computer's localhost, so the engine there takes the window's port itself. Over SSH it takes a
+    // port of its own there, forwarded to the window's port here, and is told the window's port so it accepts it.
+    const there = target.kind === "wsl" ? port : 42000 + Math.floor(Math.random() * 18000);
+    const words = ["env", `ARCEX_ENGINE_PORT=${there}`, `ARCEX_CLIENT_PORT=${port}`, "ARCEX_REMOTE=1", facts.node, `${dir}/engine/dist/main.js`, "--data-dir", `${facts.home}/.arcex/data`];
+    const { file, args } = commandOn(target, words, ["-o", "ExitOnForwardFailure=yes", "-L", `${port}:127.0.0.1:${there}`]);
     const child = spawn(file, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {});
     let err = "";

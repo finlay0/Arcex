@@ -183,10 +183,12 @@ function servePreview(token: string, request: IncomingMessage, response: import(
   createReadStream(link.file).pipe(response);
 }
 
+// D12: over SSH the window reaches this engine through a forwarded port of its own computer, which it names here.
+const clientPort = remote && /^\d{2,5}$/.test(process.env.ARCEX_CLIENT_PORT ?? "") ? Number(process.env.ARCEX_CLIENT_PORT) : null;
 function localHost(host: string | undefined) {
   const address = server.address();
-  return address && typeof address === "object" &&
-    (host === `127.0.0.1:${address.port}` || host === `localhost:${address.port}`);
+  if (!address || typeof address !== "object") return false;
+  return [address.port, clientPort].some((port) => port !== null && (host === `127.0.0.1:${port}` || host === `localhost:${port}`));
 }
 
 const server = createServer((request, response) => {
@@ -266,6 +268,11 @@ wss.on("connection", (socket) => {
   });
 });
 
+// An engine that can't take its address has nothing to do: it says why and stops, so whoever started it can try another.
+server.on("error", (error) => {
+  console.error(`[engine] can't listen: ${error.message}`);
+  process.exit(1);
+});
 server.listen(scheduleRun ? 0 : Number(process.env.ARCEX_ENGINE_PORT ?? 4517), "127.0.0.1", () => {
   const address = server.address();
   if (!address || typeof address !== "object") return;

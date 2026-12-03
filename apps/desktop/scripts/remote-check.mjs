@@ -78,7 +78,17 @@ const first = await remote.connect(target, { resources, status: (line) => (first
   throw error;
 });
 // Anything going wrong below prints what the engine there said.
-process.on("exit", (code) => code && console.log(`engine output there:\n${first.output()}`));
+process.on("exit", (code) => {
+  if (!code) return;
+  console.log(`engine output there:\n${first.output()}\nconnection open: ${first.alive()}`);
+  if (kind === "wsl") {
+    for (const args of [["-l", "-v"], ["-d", name, "--exec", "sh", "-c", "ss -ltn; pgrep -af dist/main.js"]]) {
+      const result = spawnSync("wsl.exe", args);
+      const raw = result.stdout ?? Buffer.alloc(0);
+      console.log(`wsl ${args.join(" ")}:\n${(raw.includes(0) ? raw.toString("utf16le") : raw.toString("utf8")).replace(/\0/g, "")}`);
+    }
+  }
+});
 console.log(`connected to ${first.label} at ${first.url} in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 assert.ok(firstLines.some((line) => /Copying Arcex/.test(line)), "the first connection copies Arcex there");
 
