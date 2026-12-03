@@ -5,7 +5,8 @@ import { mkdtempSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { createDirectory } from "../src/directory.ts";
+import { openDb } from "../src/db.ts";
+import { createEngine } from "../src/engine.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true", "run registry agent checks on the disposable GitHub runner");
 assert.equal(process.platform, "win32");
@@ -56,7 +57,7 @@ async function initialize(installed) {
         params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "arcex", version: "0.1.0" } },
       }) + "\n");
     });
-    console.log(`${installed.name} ${installed.version} initialized ACP 1`);
+    console.log(`${installed.name} ${installed.directory.version} initialized ACP 1 from its saved command`);
   } finally {
     clearTimeout(deadline);
     lines.close();
@@ -67,19 +68,39 @@ async function initialize(installed) {
   }
 }
 
-const directory = createDirectory(home);
-const agents = await directory.list(true);
-assert.equal(agents.find((entry) => entry.id === "goose")?.runs, "binary");
-const registry = JSON.parse(readFileSync(path.join(home, "agent-directory.json"), "utf8"));
-const target = registry.agents.find((entry) => entry.id === "goose").distribution.binary["windows-x86_64"];
-assert.match(target.archive, /\.zip$/i);
-assert.match(target.sha256, /^[a-f0-9]{64}$/i, "the real Windows ZIP carries a checksum");
-const goose = await directory.install("goose");
-assert.ok(statSync(path.join(home, "agents", "goose", goose.version, target.cmd)).isFile(), "the checksummed ZIP is unpacked at the registry's executable path");
-console.log(`${goose.name} ${goose.version} downloaded, checksum checked and unpacked`);
-await initialize(goose);
+function openEngine() {
+  const db = openDb(home);
+  const engine = createEngine(db, { version: "directory-check", dataDir: home, projectsDir: home }, { script: "unused", toolboxFile: "unused" }, () => {});
+  return { call: engine.handle, close: () => { engine.close(); db.close(); } };
+}
 
-assert.equal(agents.find((entry) => entry.id === "fast-agent")?.runs, "uvx");
-const fast = await directory.install("fast-agent");
-assert.match(fast.command, /^uvx /);
-await initialize(fast);
+const instance = openEngine();
+let settings;
+try {
+  const agents = await instance.call("agents.directory", { refresh: true });
+  assert.equal(agents.find((entry) => entry.id === "goose")?.runs, "binary");
+  assert.equal(agents.find((entry) => entry.id === "fast-agent")?.runs, "uvx");
+  const registry = JSON.parse(readFileSync(path.join(home, "agent-directory.json"), "utf8"));
+  const { version, distribution } = registry.agents.find((entry) => entry.id === "goose");
+  const target = distribution.binary["windows-x86_64"];
+  assert.match(target.archive, /\.zip$/i);
+  assert.match(target.sha256, /^[a-f0-9]{64}$/i, "the real Windows ZIP carries a checksum");
+  const added = await instance.call("agents.addFromDirectory", { id: "goose" });
+  assert.equal(added.agents.find((entry) => entry.id === "dir-goose")?.directory.version, version);
+  assert.ok(statSync(path.join(home, "agents", "goose", version, target.cmd)).isFile(), "the checksummed ZIP is unpacked at the registry's executable path");
+  console.log(`Goose ${version} downloaded, checksum checked and unpacked`);
+  settings = await instance.call("agents.addFromDirectory", { id: "fast-agent" });
+  assert.match(settings.agents.find((entry) => entry.id === "dir-fast-agent").command, /^uvx /);
+} finally {
+  instance.close();
+}
+
+const reopened = openEngine();
+try {
+  const saved = (await reopened.call("state.get", {})).settings.agents;
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved, settings.agents, "the directory agents retain their command, environment and version across engine restart");
+  for (const agent of saved) await initialize(agent);
+} finally {
+  reopened.close();
+}
