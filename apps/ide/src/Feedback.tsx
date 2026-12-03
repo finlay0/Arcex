@@ -57,7 +57,17 @@ export function Feedback({ threadId, close }: { threadId: string | null; close()
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
-  const conversation = useMemo(() => (thread ? transcript(store.items[thread.id] ?? []) : ""), [thread, store.items]);
+  const [recent, setRecent] = useState<Item[]>([]);
+  const timeline = threadId ? store.timelines[threadId] : undefined;
+  useEffect(() => {
+    if (!threadId || !attach || timeline?.loaded || store.status !== "ready") return;
+    let current = true;
+    void call("thread.timeline", { threadId }).then((page) => {
+      if (current) setRecent(page.items);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [threadId, attach, timeline?.loaded, store.status]);
+  const conversation = useMemo(() => transcript(timeline?.items ?? recent), [timeline?.items, recent]);
   const body = [
     "**What happened**",
     what.trim() || "(Describe what you expected and what happened instead.)",

@@ -6,7 +6,7 @@ import { actionOf, shown, useKeys } from "./keys.ts";
 import { SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
 import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
-import { call, loadItems, reconnect, saveDraft, useStore } from "./store.ts";
+import { call, reconnect, saveDraft, showTimelines, useStore } from "./store.ts";
 import { ToolboxView } from "./Toolbox.tsx";
 import { SchedulesView } from "./Schedules.tsx";
 import { Welcome } from "./Welcome.tsx";
@@ -304,8 +304,8 @@ export function App() {
   const threads = useMemo(() => live.filter((t) => t.projectId === project?.id), [live, project?.id]);
   const splitThread = screen.kind === "thread" && split && split !== thread?.id ? live.find((t) => t.id === split) ?? null : null;
   useEffect(() => {
-    if (split && store.status === "ready") void loadItems(split).catch(() => {});
-  }, [split, store.status]);
+    showTimelines(thread?.id, splitThread?.id);
+  }, [thread?.id, splitThread?.id, store.status]);
   // Side threads open beside the thread on screen.
   useEffect(() => {
     const beside = (event: Event) => {
@@ -386,9 +386,6 @@ export function App() {
     if (project) localStorage.setItem("arcex:project", project.id);
   }, [project?.id]);
   useEffect(() => localStorage.setItem("arcex:expanded", JSON.stringify([...expanded])), [expanded]);
-  useEffect(() => {
-    for (const t of threads) void loadItems(t.id).catch(() => {});
-  }, [threads, store.status]);
   useEffect(() => {
     if (store.status === "ready") call("providers.status", {}).then(setStatus).catch(() => {});
   }, [store.status, store.agents.length]);
@@ -520,8 +517,7 @@ export function App() {
       if (!before || before === t.state) continue;
       const wasBusy = before === "working" || before === "starting" || before === "needs_you" || before === "stopping";
       // A failure says why when the reason has arrived, so "Failed" never reads like "Finished".
-      const reason = [...(store.items[t.id] ?? [])].reverse().find((item) => item.kind === "error");
-      const failed = t.state === "failed" || t.state === "interrupted" ? `${stateLabel(t)}${reason?.kind === "error" ? `: ${reason.text.slice(0, 160)}` : ""}` : null;
+      const failed = t.state === "failed" || t.state === "interrupted" ? `${stateLabel(t)}${t.failureReason ? `: ${t.failureReason}` : ""}` : null;
       const body = t.state === "needs_you" ? "Needs your OK to continue" : t.state === "idle" && wasBusy ? "Finished" : failed;
       if (!body) continue;
       spoken.push(`${t.title}: ${body}.`);
@@ -1074,7 +1070,7 @@ export function App() {
             projects={store.projects}
             project={project}
             thread={thread}
-            items={thread ? store.items[thread.id] ?? [] : []}
+            timeline={thread ? store.timelines[thread.id] : undefined}
             agents={store.agents}
             status={status}
             choice={picked}
@@ -1113,7 +1109,7 @@ export function App() {
             projects={store.projects}
             project={store.projects.find((p) => p.id === splitThread.projectId) ?? null}
             thread={splitThread}
-            items={store.items[splitThread.id] ?? []}
+            timeline={store.timelines[splitThread.id]}
             agents={store.agents}
             status={status}
             choice={picked}
@@ -1135,7 +1131,7 @@ export function App() {
         )}
           </div>
           {showPanel && project && (
-            <Panel key={project.id} project={project} threads={threads} items={store.items} connected={store.status === "ready"} tab={tab} setTab={setTab} open={openThread} review={(prompt) => void startThread(prompt ?? REVIEW_PROMPT).catch(fail)} openFile={openFile} terminal={settings.terminal} thread={thread} startDraft={(text) => { setSeed(text); setScreen({ kind: "thread", threadId: null }); }} fail={fail} close={() => setPanel(false)} />
+            <Panel key={project.id} project={project} threads={threads} connected={store.status === "ready"} tab={tab} setTab={setTab} open={openThread} review={(prompt) => void startThread(prompt ?? REVIEW_PROMPT).catch(fail)} openFile={openFile} terminal={settings.terminal} thread={thread} startDraft={(text) => { setSeed(text); setScreen({ kind: "thread", threadId: null }); }} fail={fail} close={() => setPanel(false)} />
           )}
         </div>
       </section>

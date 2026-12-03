@@ -19,7 +19,7 @@ import { Md } from "./md.tsx";
 import { MediaPreview, RichText, richKind, useRichMode } from "./Previews.tsx";
 import { highlight, languageOf } from "./highlight.ts";
 import { AutoText, Icon, Loader, Menu, Resizer, STARTERS, ago, limitText, busy, dotClass, nameOf, onEnter, plural, prefs, stateLabel, type Actions, type PickedElement } from "./shared.tsx";
-import { call, clearSentDraft, saveDraft, useStore } from "./store.ts";
+import { call, clearSentDraft, loadTimeline, saveDraft, useStore, type Timeline } from "./store.ts";
 
 type Step = Extract<Item, { kind: "step" }>;
 type Ask = Extract<Item, { kind: "ask" }>;
@@ -116,6 +116,9 @@ export function NewProject(props: {
 /** One message from the user and everything the agent did in response, in the order it happened. */
 type Plan = Extract<Item, { kind: "plan" }>;
 type Turn = { id: string; user: string | null; files: Attachment[]; parts: Exclude<Item, { kind: "user" | "plan" }>[]; plan: Plan | null };
+
+const EMPTY_ITEMS: Item[] = [];
+const userMessages = (items: Item[]) => items.flatMap((item) => item.kind === "user" && item.text.trim() ? [item.text] : []).reverse();
 
 function turns(items: Item[]): Turn[] {
   const out: Turn[] = [];
@@ -651,7 +654,7 @@ export function Conversation(props: {
   projects: Project[];
   project: Project | null;
   thread: Thread | null;
-  items: Item[];
+  timeline?: Timeline;
   agents: Agent[];
   status: ProviderStatus[] | null;
   choice: Choice;
@@ -675,9 +678,12 @@ export function Conversation(props: {
   setUnassignedDraft(value: string): void;
   connected: boolean;
 }) {
-  const { project, thread, actions } = props;
+  const { project, thread, actions, timeline } = props;
   const allThreads = useStore().threads;
-  const list = useMemo(() => turns(props.items), [props.items]);
+  const pageItems = timeline?.items ?? EMPTY_ITEMS;
+  const leadingUser = timeline?.leadingUser;
+  const items = useMemo(() => leadingUser ? [leadingUser, ...pageItems] : pageItems, [leadingUser, pageItems]);
+  const list = useMemo(() => turns(items), [items]);
   const target = project ? { projectId: project.id, threadId: thread?.id } : null;
   const draftKey = thread?.id ?? project?.id;
   const draft = draftKey ? props.drafts[draftKey] ?? "" : props.unassignedDraft;
@@ -727,34 +733,39 @@ export function Conversation(props: {
   const pendingSend = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const flow = useRef<HTMLDivElement>(null);
-  // Ctrl+F finds text in this thread.
   const [finding, setFinding] = useState(false);
-  // D10: a long thread draws its latest turns first and earlier ones as the user scrolls up (all of them while
-  // finding), so opening a 1,000-message thread stays quick.
-  const [shownTurns, setShownTurns] = useState(TURN_WINDOW);
-  useEffect(() => setShownTurns(TURN_WINDOW), [thread?.id]);
-  const visible = finding || list.length <= shownTurns ? list : list.slice(-shownTurns);
-  const hiddenTurns = list.length - visible.length;
+  const [findQuery, setFindQuery] = useState("");
+  const searching = finding && Boolean(findQuery.trim());
+  const before = timeline?.before;
+  const hasEarlier = before != null;
+  const canLoadEarlier = Boolean(thread && props.connected && hasEarlier && !timeline?.loading);
   const keepPlace = useRef<{ height: number; top: number } | null>(null);
   const showEarlier = () => {
+    if (!thread || !canLoadEarlier) return;
     const el = scroller.current;
-    if (el) keepPlace.current = { height: el.scrollHeight, top: el.scrollTop };
-    setShownTurns((count) => count + TURN_WINDOW);
+    if (el && !searching) keepPlace.current = { height: el.scrollHeight, top: el.scrollTop };
+    void loadTimeline(thread.id, true);
   };
   useLayoutEffect(() => {
+    if (timeline?.loading) return;
     const el = scroller.current;
     const place = keepPlace.current;
     keepPlace.current = null;
-    if (el && place) el.scrollTop = place.top + (el.scrollHeight - place.height);
-  }, [shownTurns]);
+    if (el && place && timeline?.loaded && !timeline.problem) el.scrollTop = place.top + (el.scrollHeight - place.height);
+  }, [before, timeline?.loading, timeline?.loaded, timeline?.problem]);
   const earlier = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    // Find checks the rendered conversation, including its visible tool and result text. Fetch older pages only
+    // after the user types a query and stop between pages when Find closes.
+    if (searching && canLoadEarlier && thread && !timeline?.problem) void loadTimeline(thread.id, true);
+  }, [searching, canLoadEarlier, thread?.id, before, timeline?.problem]);
+  useEffect(() => {
     const button = earlier.current;
-    if (!button || !scroller.current) return;
-    const watch = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && showEarlier(), { root: scroller.current, rootMargin: "600px 0px 0px 0px" });
+    if (!button || !scroller.current || searching || !away || !canLoadEarlier || timeline?.problem) return;
+    const watch = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && showEarlier(), { root: scroller.current, rootMargin: "450px 0px 0px 0px" });
     watch.observe(button);
     return () => watch.disconnect();
-  }, [hiddenTurns > 0, shownTurns, thread?.id]);
+  }, [searching, away, canLoadEarlier, before, thread?.id, timeline?.problem]);
   useEffect(() => {
     if (!thread) return;
     const onKey = (event: KeyboardEvent) => {
@@ -762,7 +773,7 @@ export function Conversation(props: {
         // In split view only the pane the user is in answers.
         const pane = flow.current?.closest(".pane");
         const other = [...document.querySelectorAll(".pane")].find((entry) => entry !== pane && entry.contains(document.activeElement));
-        if (other) return;
+        if (other || (pane?.classList.contains("second") && !pane.contains(document.activeElement))) return;
         event.preventDefault();
         setFinding(true);
       }
@@ -771,18 +782,32 @@ export function Conversation(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [thread?.id]);
   // Up arrow in an empty box brings back earlier messages from this thread, newest first; Down goes forward again.
-  const sent = useMemo(() => props.items.flatMap((item) => (item.kind === "user" && item.text.trim() ? [item.text] : [])).reverse(), [props.items]);
+  const sent = useMemo(() => userMessages(items), [items]);
   const recalled = useRef(-1);
   const recall = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return false;
-    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !sent.length) return false;
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || (!sent.length && !hasEarlier)) return false;
     const box = event.currentTarget;
     const browsing = recalled.current >= 0 && draft === sent[recalled.current];
     if (event.key === "ArrowUp") {
       // Only from an empty box, or while already stepping back, and not from inside a long recalled message.
       if (!(draft === "" || browsing) || (browsing && box.value.slice(0, box.selectionStart).includes("\n"))) return false;
-      if (recalled.current >= sent.length - 1 && browsing) return true;
-      recalled.current = browsing ? recalled.current + 1 : 0;
+      const next = browsing ? recalled.current + 1 : 0;
+      if (next >= sent.length) {
+        if (!thread || !hasEarlier) return browsing;
+        event.preventDefault();
+        if (!canLoadEarlier) return true;
+        const id = thread.id;
+        void loadTimeline(id, true).then((page) => {
+          if (!page || threadIdRef.current !== id || latestDraft.current !== draft) return;
+          const history = userMessages(page.leadingUser ? [page.leadingUser, ...page.items] : page.items);
+          if (history[next] === undefined) return;
+          recalled.current = next;
+          setDraft(history[next]);
+        });
+        return true;
+      }
+      recalled.current = next;
     } else {
       if (!browsing) return false;
       recalled.current -= 1;
@@ -793,11 +818,13 @@ export function Conversation(props: {
   };
   const working = !!thread && busy(thread);
 
+  // Reconnection and rewind replace the visible window with the newest page.
+  useEffect(() => { if (!timeline?.loaded) setAway(false); }, [timeline?.loaded]);
   // Follow new output unless the user has scrolled up to read something.
   useEffect(() => {
     const el = scroller.current;
     if (el && !away) el.scrollTo({ top: el.scrollHeight });
-  }, [props.items, away, thread?.state]);
+  }, [items, away, thread?.state]);
 
   const agentId = thread ? thread.provider : props.choice.agentId;
   const health = props.status?.find((entry) => entry.id === agentId);
@@ -994,33 +1021,43 @@ export function Conversation(props: {
     actions.prompt(thread.id, lastTurn.user ?? "", lastTurn.files.map((file) => file.id)).catch(actions.fail).finally(() => setSending(false));
   };
   // The question the agent is waiting on sits just above the message box, like the plan while it works.
+  const active = [...(timeline?.active ?? []), ...(lastTurn?.parts ?? [])];
   const pendingAsk = working && thread.state === "needs_you"
-    ? list.at(-1)?.parts.findLast((part): part is Ask => part.kind === "ask" && !part.answer)
+    ? active.findLast((part): part is Ask => part.kind === "ask" && !part.answer)
     : undefined;
   const pendingQuestion = working && thread.state === "needs_you"
-    ? list.at(-1)?.parts.findLast((part): part is QuestionItem => part.kind === "question" && !part.answer)
+    ? active.findLast((part): part is QuestionItem => part.kind === "question" && !part.answer)
     : undefined;
+  const plan = lastTurn?.plan ?? timeline?.active?.find((item): item is Plan => item.kind === "plan");
   return (
     <div className="convo">
-      {finding && <FindBar root={flow} watch={props.items} close={() => setFinding(false)} />}
+      {finding && <FindBar root={flow} watch={items} queryChanged={setFindQuery}
+        loading={hasEarlier && props.connected && !timeline?.problem}
+        incomplete={hasEarlier && (!props.connected || !!timeline?.problem)}
+        close={() => { setFinding(false); setFindQuery(""); }} />}
       <QuoteSelection root={flow} threadId={thread.id} />
-      <Minimap scroller={scroller} watch={props.items} />
+      <Minimap scroller={scroller} watch={items} />
       <div
         className="scroll"
         ref={scroller}
         onScroll={(event) => {
           const el = event.currentTarget;
+          if (keepPlace.current) keepPlace.current.top = el.scrollTop;
           setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 160);
         }}
       >
         <div className="flow" ref={flow}>
-          {hiddenTurns > 0 && (
-            <button ref={earlier} className="link earlier" onClick={showEarlier}>Show earlier messages ({hiddenTurns} more {hiddenTurns === 1 ? "turn" : "turns"})</button>
+          {!timeline?.loaded && props.connected && !timeline?.problem && <p className="muted">Loading messages…</p>}
+          {timeline?.problem && <p className="oops" role="alert">{timeline.problem}</p>}
+          {!timeline?.loaded && timeline?.problem && (
+            <button className="link earlier" disabled={!props.connected} onClick={() => void loadTimeline(thread.id)}>Retry loading messages</button>
           )}
-          {visible.map((turn, at) => {
-            const index = at + hiddenTurns;
-            return <TurnView key={turn.id} thread={thread} turn={turn} live={working && index === list.length - 1} last={index === list.length - 1} preview={!!project?.previewUrl} actions={actions} edit={editTurn} />;
-          })}
+          {hasEarlier && (
+            <button ref={earlier} className="link earlier" disabled={!canLoadEarlier} onClick={showEarlier}>
+              {timeline?.loading ? "Loading earlier messages…" : timeline?.problem ? "Retry loading earlier messages" : "Show earlier messages"}
+            </button>
+          )}
+          {list.map((turn, index) => <TurnView key={turn.id} thread={thread} turn={turn} live={working && index === list.length - 1} last={index === list.length - 1} preview={!!project?.previewUrl} actions={actions} edit={editTurn} />)}
           {thread.state === "interrupted" && <p className="oops">This turn was interrupted. Check the project for partial changes before you retry.</p>}
           {thread.state === "stopped" && <p className="muted">Turn stopped. Any changes already made may still be in the project.</p>}
           {["failed", "interrupted", "stopped"].includes(thread.state) && lastTurn && (lastTurn.user || lastTurn.files.length > 0) && (
@@ -1043,7 +1080,7 @@ export function Conversation(props: {
             <Icon name="down" /> Latest
           </button>
         )}
-        {working && thread.state !== "needs_you" && list.at(-1)?.plan && <PlanList plan={list.at(-1)!.plan!} docked />}
+        {working && thread.state !== "needs_you" && plan && <PlanList plan={plan} docked />}
         {pendingAsk && <AskCard thread={thread} item={pendingAsk} actions={actions} active />}
         {!pendingAsk && pendingQuestion && <QuestionCard key={pendingQuestion.id} thread={thread} item={pendingQuestion} fail={actions.fail} />}
         {(thread.queued?.length ?? 0) > 0 && (
@@ -1147,7 +1184,6 @@ export function popOutPanel(tab: PanelTab, projectId: string): boolean {
 export function Panel(props: {
   project: Project;
   threads: Thread[];
-  items: Record<string, Item[]>;
   connected: boolean;
   tab: PanelTab;
   setTab(tab: PanelTab): void;
@@ -1212,17 +1248,15 @@ export function Panel(props: {
     setViewLine(props.openFile.line);
   }, [props.openFile?.nonce]);
   const tabsId = useId();
-  // Addresses the agents mentioned while working, newest first, offered as one-click previews.
-  const found = useMemo(() => {
-    const urls: string[] = [];
-    for (const thread of threads) {
-      for (const item of props.items[thread.id] ?? []) {
-        const text = item.kind === "say" ? item.text : item.kind === "step" ? item.detail : "";
-        for (const match of text.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/[^\s`"')\]]*)?/g)) urls.push(match[0].replace(/[.,]+$/, ""));
-      }
-    }
-    return [...new Set(urls.reverse())].slice(0, 4);
-  }, [threads, props.items]);
+  const [found, setFound] = useState<string[]>([]);
+  useEffect(() => {
+    if (!props.connected || props.tab === "terminal") return;
+    let current = true;
+    void call("project.previewSuggestions", { projectId: project.id }).then((urls) => {
+      if (current) setFound(urls);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [project.id, props.tab, settled]);
 
   const tabs: PanelTab[] = order.filter((id) => id !== "terminal" || props.terminal);
   const isWide = !!(wide || props.tab === "browser" || props.tab === "terminal" || ((viewing || watching) && props.tab === "details"));
@@ -1618,9 +1652,6 @@ function ContextMeter({ thread, compact }: { thread: Thread; compact(): void }) 
     </span>
   );
 }
-
-/** How many turns a thread draws at first, and adds each time the user scrolls to the top (D10). */
-const TURN_WINDOW = 60;
 
 /** Sent when the project's files change outside a turn, so the side panel looks again. */
 export const FILES_CHANGED = "arcex:files-changed";

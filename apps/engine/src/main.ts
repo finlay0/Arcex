@@ -55,6 +55,7 @@ const TYPES: Record<string, string> = {
 };
 
 const sockets = new Set<WebSocket>();
+const legacyTimelines = new WeakMap<WebSocket, Set<string>>();
 // D12: started on another computer by the desktop app, over SSH or inside WSL. It stops when that connection closes.
 const remote = !!process.env.ARCEX_REMOTE;
 const about = {
@@ -127,9 +128,18 @@ const account = createAccountClient(process.send ? {
   read: () => vaultRequest("read"),
   write: async (token) => { await vaultRequest("write", token); },
 } : undefined, process.env.ARCEX_ACCOUNTS_API);
-const engine = createEngine(openDb(dataDir), about, connector, (message) => {
+const db = openDb(dataDir);
+const engine = createEngine(db, about, connector, (message) => {
   const data = JSON.stringify(message);
-  for (const socket of sockets) socket.send(data);
+  let legacyData: string | undefined;
+  for (const socket of sockets) {
+    socket.send(data);
+    if ((message.event === "timelineReset" || message.event === "itemRemoved") && legacyTimelines.get(socket)?.has(message.threadId)) {
+      // Older clients that opened this timeline still expect a replacement. Current clients only get the delta.
+      legacyData ??= JSON.stringify({ event: "items", threadId: message.threadId, items: db.items(message.threadId) });
+      socket.send(legacyData);
+    }
+  }
 }, account, {
   browser: browserBridge,
   // On Windows and macOS, schedules get a task (Task Scheduler or launchd) that starts this engine the same way it runs
@@ -265,6 +275,8 @@ const wss = new WebSocketServer({
 });
 wss.on("connection", (socket) => {
   sockets.add(socket);
+  const legacy = new Set<string>();
+  legacyTimelines.set(socket, legacy);
   socket.on("close", () => sockets.delete(socket));
   socket.on("message", (raw) => {
     let message: { id?: unknown; method?: unknown; params?: unknown };
@@ -275,8 +287,14 @@ wss.on("connection", (socket) => {
     }
     const { id } = message;
     if (typeof id !== "number" || typeof message.method !== "string") return;
+    const timeline = (message.method === "thread.timeline" || message.method === "thread.items")
+      ? message.params as { threadId?: unknown; snapshot?: unknown } | null | undefined : undefined;
+    if (typeof timeline?.threadId === "string" && message.method === "thread.timeline") legacy.delete(timeline.threadId);
     engine.handle(message.method, message.params).then(
-      (result) => socket.send(JSON.stringify({ id, result })),
+      (result) => {
+        if (message.method === "thread.items" && typeof timeline?.threadId === "string" && timeline.snapshot !== true) legacy.add(timeline.threadId);
+        socket.send(JSON.stringify({ id, result }));
+      },
       (error: unknown) => socket.send(JSON.stringify({ id, error: String(error instanceof Error ? error.message : error) })),
     );
   });

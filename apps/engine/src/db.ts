@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import type { Copy } from "./worktrees.ts";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Item, Project, QueuedMessage, Settings, Thread, Schedule } from "@arcex/contracts";
+import type { Item, Project, QueuedMessage, Settings, Thread, Schedule, TimelinePage } from "@arcex/contracts";
 
 /** `carry`: a recap for the agent's next fresh session (after a rewind or leaving a separate copy), kept until sent. */
 /** `named`: the user renamed the thread, so its agent no longer titles it. */
@@ -92,8 +92,16 @@ export function openDb(dataDir: string) {
 
   const nextSeq = db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE thread_id = ?");
   const upsertItem = db.prepare(
-    "INSERT INTO items (thread_id, id, seq, json) VALUES (?, ?, ?, ?) ON CONFLICT (thread_id, id) DO UPDATE SET json = excluded.json",
+    "INSERT INTO items (thread_id, id, seq, json) VALUES (?, ?, ?, ?) ON CONFLICT (thread_id, id) DO UPDATE SET json = excluded.json RETURNING seq",
   );
+
+  const recentItems = db.prepare("SELECT seq, json FROM items WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?");
+  const previousUser = db.prepare(
+    "SELECT json FROM items WHERE thread_id = ? AND seq < ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1",
+  );
+  const endOfTimeline = Number.MAX_SAFE_INTEGER;
+  const PAGE_ITEMS = 64;
+  const PAGE_BYTES = 384 * 1024;
 
   return {
     resumable,
@@ -156,6 +164,43 @@ export function openDb(dataDir: string) {
     items: (threadId: string) =>
       db.prepare("SELECT json FROM items WHERE thread_id = ? ORDER BY seq").all(threadId)
         .map((row) => JSON.parse(row.json as string) as Item),
+    itemPage(threadId: string, before = endOfTimeline): TimelinePage {
+      const items: Item[] = [];
+      let oldest = before;
+      let bytes = 0;
+      let more = false;
+      for (const row of recentItems.iterate(threadId, before, PAGE_ITEMS + 1)) {
+        const json = row.json as string;
+        bytes += Buffer.byteLength(json);
+        // A single large entry remains readable and still advances the cursor.
+        if (items.length && (items.length >= PAGE_ITEMS || bytes > PAGE_BYTES)) {
+          more = true;
+          break;
+        }
+        items.push(JSON.parse(json) as Item);
+        oldest = row.seq as number;
+      }
+      items.reverse();
+      const head = more && items[0]?.kind !== "user" ? previousUser.get(threadId, oldest) : undefined;
+      const leadingUser = head ? JSON.parse(head.json as string) as TimelinePage["leadingUser"] : null;
+      return { items, before: more ? oldest : null, leadingUser };
+    },
+    /** A small projection for the sidebar, without parsing a thread's history. */
+    failureReason(threadId: string) {
+      const row = db.prepare(
+        `SELECT substr(json_extract(json, '$.text'), 1, 160) AS text
+         FROM (SELECT seq, json FROM items WHERE thread_id = ? ORDER BY seq DESC LIMIT 64)
+         WHERE json_extract(json, '$.kind') = 'error' ORDER BY seq DESC LIMIT 1`,
+      ).get(threadId);
+      return typeof row?.text === "string" ? row.text : undefined;
+    },
+    previewTexts(threadId: string) {
+      return db.prepare(
+        `SELECT substr(CASE json_extract(json, '$.kind')
+           WHEN 'say' THEN json_extract(json, '$.text') WHEN 'step' THEN json_extract(json, '$.detail') END, 1, 16000) AS text
+         FROM (SELECT seq, json FROM items WHERE thread_id = ? ORDER BY seq DESC LIMIT 32) ORDER BY seq DESC`,
+      ).all(threadId).flatMap(({ text }) => typeof text === "string" ? [text] : []);
+    },
     /** Messages (the user's and the agent's) whose text contains `needle`, newest threads first. */
     searchItems(needle: string, limit: number) {
       // "!" escapes LIKE's own wildcards, so a search for "50%" means those characters.
@@ -201,7 +246,7 @@ export function openDb(dataDir: string) {
     },
     saveItem(threadId: string, item: Item) {
       const { seq } = nextSeq.get(threadId) as { seq: number };
-      upsertItem.run(threadId, item.id, seq, JSON.stringify(item));
+      return upsertItem.get(threadId, item.id, seq, JSON.stringify(item))!.seq as number;
     },
   };
 }

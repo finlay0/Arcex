@@ -34,7 +34,7 @@ export function threadMarkdown(thread: Thread, items: Item[], projectName: strin
 }
 
 async function markdownOf(thread: Thread, projectName: string): Promise<string> {
-  return threadMarkdown(thread, await call("thread.items", { threadId: thread.id }), projectName);
+  return threadMarkdown(thread, await call("thread.items", { threadId: thread.id, snapshot: true }), projectName);
 }
 
 export async function copyThread(thread: Thread, projectName: string): Promise<void> {

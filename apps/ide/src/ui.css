@@ -180,7 +180,7 @@ kbd { font: 11.500px "Geist", sans-serif; white-space: nowrap; flex: none; }
 
 /* ── Conversation */
 .convo { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
-.scroll { overflow-y: auto; padding: 32px 28px 24px; }
+.scroll { overflow-y: auto; overflow-anchor: none; padding: 32px 28px 24px; }
 .flow { max-width: 800px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .flow > * { animation: arrive .2s ease-out; }
 @keyframes arrive { from { opacity: 0; transform: translateY(4px); } }

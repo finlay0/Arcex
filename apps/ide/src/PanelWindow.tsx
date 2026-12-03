@@ -61,7 +61,6 @@ export function PanelWindow({ tab: firstTab, projectId }: { tab: PanelTab; proje
         <Panel
           project={project}
           threads={threads}
-          items={store.items}
           connected={store.status === "ready"}
           tab={tab}
           setTab={setTab}

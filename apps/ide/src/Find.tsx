@@ -28,7 +28,7 @@ function rangesIn(root: HTMLElement, needle: string): Range[] {
 }
 
 /** Ctrl+F in a thread: a small bar that marks every match and steps through them. */
-export function FindBar(props: { root: RefObject<HTMLElement | null>; watch: unknown; close(): void }) {
+export function FindBar(props: { root: RefObject<HTMLElement | null>; watch: unknown; loading: boolean; incomplete: boolean; queryChanged(query: string): void; close(): void }) {
   const [query, setQuery] = useState("");
   const [current, setCurrent] = useState(0);
   const [ranges, setRanges] = useState<Range[]>([]);
@@ -70,7 +70,7 @@ export function FindBar(props: { root: RefObject<HTMLElement | null>; watch: unk
         value={query}
         placeholder="Find in this thread"
         aria-label="Find in this thread"
-        onChange={(event) => setQuery(event.target.value)}
+        onChange={(event) => { setQuery(event.target.value); props.queryChanged(event.target.value); }}
         onKeyDown={(event) => {
           if (event.key === "Enter") step(event.shiftKey ? -1 : 1);
           else if (event.key === "Escape") props.close();
@@ -79,7 +79,7 @@ export function FindBar(props: { root: RefObject<HTMLElement | null>; watch: unk
           event.stopPropagation();
         }}
       />
-      <span className="count" aria-live="polite">{query.trim() ? (ranges.length ? `${at + 1} of ${ranges.length}` : "No matches") : ""}</span>
+      <span className="count" aria-live="polite">{query.trim() ? (props.loading ? "Searching…" : props.incomplete ? "Partial history" : ranges.length ? `${at + 1} of ${ranges.length}` : "No matches") : ""}</span>
       <button className="icon" aria-label="Previous match" title="Previous (Shift+Enter)" disabled={!ranges.length} onClick={() => step(-1)}>
         <Icon name="up" />
       </button>

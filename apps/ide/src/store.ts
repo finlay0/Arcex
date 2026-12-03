@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
-import type { ProcessInfo, About, Agent, DraftTarget, EventMessage, Item, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, UsageLimit } from "@arcex/contracts";
+import type { ProcessInfo, About, Agent, DraftTarget, EventMessage, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, TimelinePage, UsageLimit } from "@arcex/contracts";
+
+export type Timeline = TimelinePage & { loaded: boolean; loading: boolean; problem: string | null };
+type ItemChange = Extract<EventMessage, { event: "item" | "itemRemoved" }>;
 
 export type State = {
   /** "reconnecting" keeps the workspace on screen while the engine comes back; "lost" means it hasn't for a while. */
@@ -10,8 +13,8 @@ export type State = {
   settings: Settings | null;
   about: About | null;
   drafts: Record<string, string>;
-  /** Timelines that have been loaded. Live items for other threads are ignored until they are loaded. */
-  items: Record<string, Item[]>;
+  /** Only the timelines shown in the conversation panes. */
+  timelines: Record<string, Timeline>;
   /** The last time an agent used a project's browser, so the Browser tab can be shown. */
   browse: { projectId: string; at: number } | null;
   /** Voice dictation's model, once the client has asked about it. */
@@ -24,7 +27,7 @@ export type State = {
   limits: Record<string, UsageLimit>;
 };
 
-let state: State = { status: "connecting", agents: [], projects: [], threads: [], settings: null, about: null, items: {}, drafts: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
+let state: State = { status: "connecting", agents: [], projects: [], threads: [], settings: null, about: null, timelines: {}, drafts: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
 const listeners = new Set<() => void>();
 const set = (next: Partial<State>) => {
   state = { ...state, ...next };
@@ -105,7 +108,8 @@ function connect() {
       droppedAt = 0;
       const runs = await call("process.list", {}).catch(() => []);
       const limits = await call("agents.limits", {}).catch(() => ({}));
-      set({ ...snapshot, status: "ready", drafts, items: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
+      if (connection !== socket || connection.readyState !== WebSocket.OPEN) return;
+      set({ ...snapshot, status: "ready", drafts, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
       for (const key of unsavedDrafts.keys()) void persistDraft(key);
     } catch {
       connection.close();
@@ -118,12 +122,13 @@ function connect() {
     if (connection !== socket) return;
     for (const request of pending.values()) request.reject(new Error("Arcex is reconnecting. Try again in a moment."));
     pending.clear();
+    timelineLoads.clear();
     droppedAt ||= Date.now();
     const waited = Date.now() - droppedAt;
     set({ status: waited > SHOW_PROBLEM_AFTER ? "lost" : state.settings ? "reconnecting" : "connecting" });
     scheduleRetry();
   };
-  connection.onmessage = receive;
+  connection.onmessage = (message) => { if (connection === socket) receive(message); };
 }
 
 /** Try again now instead of waiting for the next automatic attempt. */
@@ -144,13 +149,7 @@ function receive({ data }: MessageEvent) {
     if ("error" in message) waiting?.reject(new Error(message.error));
     else waiting?.resolve(message.result);
   } else if (message.event === "project") set({ projects: upsert(state.projects, message.project) });
-  else if (message.event === "thread") {
-    const known = state.threads.some((thread) => thread.id === message.thread.id);
-    set({
-      threads: upsert(state.threads, message.thread),
-      items: known ? state.items : { ...state.items, [message.thread.id]: [] },
-    });
-  }
+  else if (message.event === "thread") set({ threads: upsert(state.threads, message.thread) });
   else if (message.event === "speech") set({ speech: message.speech });
   else if (message.event === "terminal") for (const listener of terminalListeners) listener({ id: message.id, data: message.data });
   else if (message.event === "terminalExit") for (const listener of terminalListeners) listener({ id: message.id, exit: message.code });
@@ -166,27 +165,79 @@ function receive({ data }: MessageEvent) {
   else if (message.event === "gone") {
     if (message.kind === "thread") set({ threads: state.threads.filter((t) => t.id !== message.id) });
     else set({ projects: state.projects.filter((p) => p.id !== message.id), threads: state.threads.filter((t) => t.projectId !== message.id) });
-  } else if (message.event === "items") {
-    if (state.items[message.threadId]) set({ items: { ...state.items, [message.threadId]: message.items } });
-    if (loading.has(message.threadId)) loading.set(message.threadId, message.items);
-  } else if (message.event === "item") {
-    const loaded = state.items[message.threadId];
-    if (loaded) set({ items: { ...state.items, [message.threadId]: upsert(loaded, message.item) } });
-    const incoming = loading.get(message.threadId);
-    if (incoming) loading.set(message.threadId, upsert(incoming, message.item));
+  } else if (message.event === "timelineReset" || message.event === "items") {
+    if (!openTimelines.has(message.threadId)) return;
+    timelineLoads.delete(message.threadId);
+    setTimeline(message.threadId, EMPTY_TIMELINE);
+    void loadTimeline(message.threadId);
+  } else if (message.event === "item" || message.event === "itemRemoved") {
+    const { threadId } = message;
+    if (!openTimelines.has(threadId)) return;
+    const itemId = message.event === "item" ? message.item.id : message.itemId;
+    timelineLoads.get(threadId)?.changes.set(itemId, message);
+    const timeline = state.timelines[threadId];
+    if (timeline?.loaded) setTimeline(threadId, applyChange(timeline, message));
   }
 }
 
-const loading = new Map<string, Item[]>();
-export async function loadItems(threadId: string) {
-  if (state.status !== "ready" || state.items[threadId] || loading.has(threadId)) return;
-  loading.set(threadId, []);
+const EMPTY_TIMELINE: Timeline = { items: [], before: null, leadingUser: null, loaded: false, loading: false, problem: null };
+let openTimelines = new Set<string>();
+const timelineLoads = new Map<string, { changes: Map<string, ItemChange> }>();
+
+function setTimeline(threadId: string, timeline: Timeline) {
+  set({ timelines: { ...state.timelines, [threadId]: timeline } });
+}
+
+function applyChange<T extends TimelinePage>(page: T, change: ItemChange): T {
+  if (change.event === "itemRemoved") return { ...page, items: page.items.filter((item) => item.id !== change.itemId) };
+  const { item, seq } = change;
+  // An old result or tool call can change in place. Wait for its page instead of treating it as new output.
+  const known = page.items.some((entry) => entry.id === item.id);
+  const items = !known && seq !== undefined && page.before !== null && seq < page.before
+    ? page.items : upsert(page.items, item);
+  const active = item.kind === "user" && !known ? [] : page.active?.map((entry) => entry.id === item.id ? item : entry);
+  return { ...page, items, active };
+}
+
+export function showTimelines(...ids: (string | undefined)[]) {
+  openTimelines = new Set(ids.filter((id): id is string => id !== undefined));
+  const closed = Object.keys(state.timelines).filter((id) => !openTimelines.has(id));
+  if (closed.length) {
+    const timelines = { ...state.timelines };
+    for (const id of closed) {
+      delete timelines[id];
+      timelineLoads.delete(id);
+    }
+    set({ timelines });
+  }
+  for (const id of openTimelines) {
+    if (!state.timelines[id]?.loaded) void loadTimeline(id);
+  }
+}
+
+export async function loadTimeline(threadId: string, older = false) {
+  if (state.status !== "ready" || !openTimelines.has(threadId) || timelineLoads.has(threadId)) return;
+  const previous = state.timelines[threadId] ?? EMPTY_TIMELINE;
+  if (older && previous.before === null) return;
+  const request = { changes: new Map<string, ItemChange>() };
+  timelineLoads.set(threadId, request);
+  setTimeline(threadId, { ...previous, loading: true, problem: null });
   try {
-    const items = await call("thread.items", { threadId });
-    const live = loading.get(threadId) ?? [];
-    set({ items: { ...state.items, [threadId]: live.reduce(upsert, items) } });
-  } finally {
-    loading.delete(threadId);
+    const page = await call("thread.timeline", { threadId, ...(older && previous.before !== null ? { before: previous.before } : {}) });
+    if (timelineLoads.get(threadId) !== request) return;
+    const current = state.timelines[threadId]!;
+    const combined = older
+      ? { ...page, items: [...page.items, ...current.items], active: current.active }
+      : page;
+    const merged = [...request.changes.values()].reduce(applyChange, combined);
+    timelineLoads.delete(threadId);
+    setTimeline(threadId, { ...merged, loaded: true, loading: false, problem: null });
+    return merged;
+  } catch (error) {
+    if (timelineLoads.get(threadId) !== request) return;
+    const current = state.timelines[threadId]!;
+    timelineLoads.delete(threadId);
+    setTimeline(threadId, { ...current, loading: false, problem: error instanceof Error ? error.message : String(error) });
   }
 }
 

@@ -89,6 +89,7 @@ type Live = {
   turnFailure: "failed" | "interrupted" | null;
   stopTimer?: ReturnType<typeof setTimeout>;
   say: Say | null;
+  setup?: Step;
   think: { item: Think; started: number } | null;
   plan: Extract<Item, { kind: "plan" }> | null;
   steps: Map<string, { item: Step; kind: string; title: string; agent?: boolean; mcp?: McpCall; appChecked?: boolean }>;
@@ -458,6 +459,7 @@ export function createEngine(
   };
   const publicThread = ({ sessionId: _sessionId, worktree, carry: _carry, named: _named, ...thread }: ThreadRow): Thread => ({
     ...thread,
+    ...(thread.state === "failed" || thread.state === "interrupted" ? { failureReason: db.failureReason(thread.id) } : {}),
     copy: worktree ? { path: worktree.path } : null,
     steering: lives.get(thread.id)?.session?.steering === true,
     ...(thread.folders.length && lives.get(thread.id)?.session?.folders === false ? { foldersSupported: false } : {}),
@@ -488,9 +490,9 @@ export function createEngine(
 
   /** Saves and broadcasts a timeline item. Streaming text is broadcast on every chunk but saved once it ends. */
   function put(thread: ThreadRow, item: Item, save = true) {
-    if (save) db.saveItem(thread.id, item);
+    const seq = save ? db.saveItem(thread.id, item) : undefined;
     if (item.kind === "error" && save) log(`[${thread.provider}] thread ${thread.id.slice(0, 8)}: ${item.text}`);
-    emit({ event: "item", threadId: thread.id, item });
+    emit({ event: "item", threadId: thread.id, item, seq });
   }
 
   function endSay(thread: ThreadRow) {
@@ -880,9 +882,16 @@ export function createEngine(
   async function prepareCopy(thread: ThreadRow, project: Project, signal: AbortSignal) {
     const copy = thread.worktree!;
     const step: Item = { id: randomUUID(), kind: "step", label: "Setting up the separate copy", detail: "", status: "running", files: [], tool: "execute" };
+    const live = liveOf(thread.id);
+    live.setup = step;
     put(thread, step, false);
-    const result = await setUpCopy(project.cwd, copy, signal);
-    signal.throwIfAborted();
+    const result = await setUpCopy(project.cwd, copy, signal).then((result) => {
+      signal.throwIfAborted();
+      return result;
+    }).catch((error: unknown) => {
+      emit({ event: "itemRemoved", threadId: thread.id, itemId: step.id });
+      throw error;
+    }).finally(() => { delete live.setup; });
     const did = [result.copied.length ? `copied ${result.copied.join(", ")}` : "", result.command ? (result.ok ? "installed its packages" : "couldn't install its packages") : ""].filter(Boolean);
     if (did.length) {
       put(thread, {
@@ -893,8 +902,7 @@ export function createEngine(
         ...(result.output ? { output: result.output } : {}),
       });
     } else {
-      // Nothing was needed: the step was never saved, so the saved timeline drops it.
-      emit({ event: "items", threadId: thread.id, items: db.items(thread.id) });
+      emit({ event: "itemRemoved", threadId: thread.id, itemId: step.id });
     }
     thread.worktree = { ...copy, ready: true };
     db.saveThread(thread);
@@ -1929,6 +1937,25 @@ export function createEngine(
       return searchFiles(project.cwd, query);
     },
 
+    "project.previewSuggestions"(params) {
+      const project = projectOf(params.projectId);
+      const recent = [...threads.values()]
+        .filter((thread) => thread.projectId === project.id && !thread.archived)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 8);
+      const urls = new Set<string>();
+      for (const thread of recent) {
+        for (const text of db.previewTexts(thread.id)) {
+          const matches = [...text.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/[^\s`"')\]]*)?/g)];
+          for (const match of matches.reverse()) {
+            urls.add(match[0].replace(/[.,]+$/, "").slice(0, 1000));
+            if (urls.size === 4) return [...urls];
+          }
+        }
+      }
+      return [...urls];
+    },
+
     "project.changes": (params) => git.changes(projectOf(params.projectId).cwd),
     async "project.branchChanges"(params) {
       const { cwd } = projectOf(params.projectId);
@@ -2045,7 +2072,7 @@ export function createEngine(
       thread.queued = [];
       db.saveThread(thread);
       setState(thread, "idle");
-      emit({ event: "items", threadId: thread.id, items: kept });
+      emit({ event: "timelineReset", threadId: thread.id });
       return { ...result, text: message.text, ...(message.attachments?.length ? { attachments: message.attachments } : {}) };
     },
     async "thread.turnDiff"(params) {
@@ -2172,6 +2199,20 @@ export function createEngine(
         if (found.size >= 30) break;
       }
       return [...found].map(([threadId, snippet]) => ({ threadId, snippet }));
+    },
+
+    "thread.timeline"(params) {
+      const thread = threadOf(params.threadId);
+      const { before } = params;
+      if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new Error("invalid timeline cursor");
+      const page = db.itemPage(thread.id, before);
+      if (before !== undefined) return page;
+      const live = lives.get(thread.id);
+      if (!live) return page;
+      const transient = [live.setup, live.think?.item, live.say].filter((item): item is NonNullable<typeof item> => !!item);
+      const active = [live.plan, [...live.asks.values()].at(-1)?.item, [...live.questions.values()].at(-1)?.item]
+        .filter((item): item is NonNullable<typeof item> => !!item && !page.items.some((entry) => entry.id === item.id));
+      return { ...page, items: [...page.items, ...transient], active };
     },
 
     "thread.items"(params) {

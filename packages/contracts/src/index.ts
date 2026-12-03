@@ -124,6 +124,8 @@ export type Thread = {
   state: ThreadState;
   /** Archived threads are hidden from the sidebar and the board but keep their history. */
   archived: boolean;
+  /** Short reason for the last failure, for the sidebar. */
+  failureReason?: string;
   /** Pinned threads stay at the top of their project in the sidebar. */
   pinned: boolean;
   /** Folders outside the project the agent may also read and write in this thread. */
@@ -424,6 +426,17 @@ export type DesktopAccount = { id: string; name: string; handle: string; pro: bo
 export type DesktopLink = { code: string; verificationUrl: string; expiresAt: string; interval: number };
 
 /** Client to engine. Every request gets exactly one response with the same id. */
+export type TimelinePage = {
+  /** In chronological order. Includes transient streaming items on the newest page. */
+  items: Item[];
+  /** Pass this value back to read the previous page. */
+  before: number | null;
+  /** The user message starting a turn whose later items straddle the page boundary. */
+  leadingUser: Extract<Item, { kind: "user" }> | null;
+  /** A plan or outstanding decision can precede the newest page in a long live turn. */
+  active?: Item[];
+};
+
 export type Requests = {
   "account.status": { params: Record<string, never>; result: { account: DesktopAccount | null; link?: DesktopLink } };
   "account.start": { params: Record<string, never>; result: DesktopLink };
@@ -481,6 +494,7 @@ export type Requests = {
   "project.update": { params: { projectId: string; name?: string; goal?: string }; result: Project };
   /** Forgets the project and its threads. The folder and its files are left alone. */
   "project.remove": { params: { projectId: string }; result: { ok: true } };
+  "project.previewSuggestions": { params: { projectId: string }; result: string[] };
   "project.setPreview": { params: { projectId: string; url: string | null }; result: Project };
   /** Whether anything answers at the project's preview address (P11). */
   "project.probePreview": { params: { projectId: string }; result: { reachable: boolean } };
@@ -602,7 +616,9 @@ export type Requests = {
   "thread.remove": { params: { threadId: string }; result: { ok: true } };
   /** Threads whose messages contain `query`, with a snippet around the first match. */
   "thread.search": { params: { query: string }; result: { threadId: string; snippet: string }[] };
-  "thread.items": { params: { threadId: string }; result: Item[] };
+  "thread.timeline": { params: { threadId: string; before?: number }; result: TimelinePage };
+  /** Whole-timeline snapshot for export and existing clients. */
+  "thread.items": { params: { threadId: string; snapshot?: true }; result: Item[] };
   /** Asks a throwaway copy of the thread's conversation a question, without touching the thread or its running turn. */
   "thread.aside": { params: { threadId: string; text: string }; result: { asideId: string } };
   /** Stops background work the thread's agent started. */
@@ -643,7 +659,9 @@ export type ResponseMessage = { id: number; result: unknown } | { id: number; er
 export type EventMessage =
   | { event: "project"; project: Project }
   | { event: "thread"; thread: Thread }
-  | { event: "item"; threadId: string; item: Item }
+  | { event: "item"; threadId: string; item: Item; seq?: number }
+  | { event: "itemRemoved"; threadId: string; itemId: string }
+  | { event: "timelineReset"; threadId: string }
   /** The thread's whole timeline, after a rewind removed part of it. */
   | { event: "items"; threadId: string; items: Item[] }
   | { event: "settings"; settings: Settings; agents: Agent[] }
