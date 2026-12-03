@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-12-03 · UI redesign (docs/ade-redesign.md), in dark and light with dark as the default. It adds a titlebar with project switcher, places, activity and Find, and puts the conversation on a raised sheet with Chat/Changes/Files tabs. Step groups get nodes and durations. The details rail shows status, meters, outputs and an execution timeline with a step popover. The engine now stamps item times.
 - 2026-12-03 · The Linux release check exposed a closed input pipe during a Git worktree transfer. The worktree commands now run with standard input closed, as every call takes its input from arguments or files.
 - 2026-12-03 · The desktop sidebar now shows account plan usage before starting a thread. Codex and Gemini (Antigravity) report their own quota windows. Claude shows the limits it last reported during an Arcex session. Settings › Agents supports separate Claude and ChatGPT sign-ins with a distinct account choice for each thread.
 - 2026-12-02 · D12 and M3 verified at `11c38a8` on Ubuntu SSH, Windows WSL 2 and Windows ACP agents. [Workflow results](https://github.com/finlay0/Arcex/actions/runs/47027166161).

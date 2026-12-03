@@ -162,7 +162,7 @@ export type Thread = {
 export type AskOption = { id: string; name: string; kind: string };
 
 /** One entry in a thread's timeline. Items are upserted by id, so a step or a reply can grow in place. */
-export type Item =
+export type Item = (
   | { id: string; kind: "user"; text: string; attachments?: Attachment[] }
   | { id: string; kind: "say"; text: string }
   | {
@@ -218,7 +218,12 @@ export type Item =
       undone?: string[] | boolean;
     }
   /** Closes every turn: how it ended and how long it took. */
-  | { id: string; kind: "end"; outcome: "done" | "stopped" | "failed" | "interrupted"; seconds: number };
+  | { id: string; kind: "end"; outcome: "done" | "stopped" | "failed" | "interrupted"; seconds: number }) & {
+  /** When the engine first saw the item (ms). Older items lack it. */
+  at?: number;
+  /** Steps: when it stopped running (ms). */
+  end?: number;
+};
 
 /** H15: what agents did, by day and by thread, from Arcex's own record of each turn. Tokens only where the agent reported them. */
 export type UsageReport = {

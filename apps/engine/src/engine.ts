@@ -495,6 +495,11 @@ export function createEngine(
 
   /** Saves and broadcasts a timeline item. Streaming text is broadcast on every chunk but saved once it ends. */
   function put(thread: ThreadRow, item: Item, save = true) {
+    // When each item started, and when a step stopped, for the step durations and the execution timeline.
+    const now = Date.now();
+    if (item.at === undefined) item.at = now;
+    if (item.kind === "step" && item.status !== "running" && item.end === undefined) item.end = now;
+    if (item.kind === "think" && item.seconds !== null && item.end === undefined) item.end = now;
     const seq = save ? db.saveItem(thread.id, item) : undefined;
     if (item.kind === "error" && save) log(`[${thread.provider}] thread ${thread.id.slice(0, 8)}: ${item.text}`);
     emit({ event: "item", threadId: thread.id, item, seq });

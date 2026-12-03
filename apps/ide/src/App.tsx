@@ -9,6 +9,7 @@ import sprite from "./sprite.svg?raw";
 import { call, reconnect, saveDraft, showTimelines, useStore } from "./store.ts";
 import { ToolboxView } from "./Toolbox.tsx";
 import { PlanUsageView } from "./PlanUsage.tsx";
+import { Titlebar, type Place } from "./Titlebar.tsx";
 import { SchedulesView } from "./Schedules.tsx";
 import { Welcome } from "./Welcome.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
@@ -19,7 +20,7 @@ import { OPEN_FILE_SEARCH, SearchFiles } from "./SearchFiles.tsx";
 import { GitHubView } from "./GitHub.tsx";
 import { FolderPickerHost } from "./FolderPicker.tsx";
 import { PANEL_CHANNEL, type PanelMessage } from "./PanelWindow.tsx";
-import { ADD_TO_DRAFT, Conversation, FILES_CHANGED, NewProject, OPEN_BESIDE, OPEN_GITHUB, OPEN_PREVIEW, prDraft, OPEN_THREAD, forkThread, Panel, REVIEW_PROMPT, addThreadFolder, type PanelTab } from "./views.tsx";
+import { ADD_TO_DRAFT, Conversation, FILES_CHANGED, NewProject, OPEN_BESIDE, OPEN_GITHUB, OPEN_PREVIEW, prDraft, OPEN_THREAD, forkThread, Panel, ProjectPage, REVIEW_PROMPT, SheetTabs, addThreadFolder, type PanelTab, type SheetTab } from "./views.tsx";
 
 /** An arcex:// link to open, from the desktop app. */
 const OPEN_LINK = "arcex:open-link";
@@ -110,6 +111,8 @@ export function App() {
   const [sidebar, setSidebar] = useState(true);
   const [panel, setPanel] = useState<boolean | null>(null);
   const [tab, setTab] = useState<PanelTab>("details");
+  // What the sheet shows for the open project: the conversation, its changes, or its files.
+  const [sheetTab, setSheetTab] = useState<SheetTab>("chat");
   // "Open preview" in a turn shows the project's running app in the side panel.
   useEffect(() => {
     const show = () => {
@@ -556,6 +559,7 @@ export function App() {
   const openThread = (t: Thread) => {
     setProjectId(t.projectId);
     setExpanded((open) => new Set(open).add(t.projectId));
+    setSheetTab("chat");
     setScreen({ kind: "thread", threadId: t.id });
   };
   const newThreadIn = (id: string | null) => {
@@ -743,36 +747,41 @@ export function App() {
   const welcoming = view.kind === "new-project" && store.projects.length === 0 && !!settings && !settings.welcomed && store.status === "ready";
   const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "plan-usage" ? "Plan usage" : view.kind === "schedules" ? "Schedules" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
   const needle = query.trim().toLowerCase();
+  const place: Place | null = view.kind === "thread" || view.kind === "new-project" ? "threads" : view.kind === "schedules" ? "schedules" : view.kind === "toolbox" ? "tools" : view.kind === "plan-usage" ? "usage" : null;
+  const go = (to: Place) => {
+    if (to === "threads") {
+      setSheetTab("chat");
+      if (place !== "threads") setScreenRaw(last.kind === "thread" || last.kind === "new-project" ? last : { kind: "thread", threadId: null });
+    } else setScreen({ kind: to === "schedules" ? "schedules" : to === "tools" ? "toolbox" : "plan-usage" });
+  };
 
   return (
     <div className={["app", window.arcex && "desktop", window.arcex?.platform === "darwin" && "mac", !sidebar && "noside"].filter(Boolean).join(" ")}>
       <div style={{ position: "absolute", width: 0, height: 0 }} dangerouslySetInnerHTML={{ __html: sprite }} />
       <div className="sronly" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
 
+      <Titlebar
+        sidebar={sidebar}
+        toggleSidebar={() => setSidebar(!sidebar)}
+        sidebarKey={shown(keys.sidebar)}
+        projects={store.projects}
+        project={project}
+        pickProject={(id) => { setSheetTab("chat"); newThreadIn(id); }}
+        newProject={() => setScreen({ kind: "new-project" })}
+        place={place}
+        go={go}
+        threads={live}
+        open={openThread}
+        find={() => setPalette(true)}
+        findKey={shown(keys.palette)}
+        settings={() => setScreen({ kind: "settings", section: "general" })}
+      />
       <aside className={sidebar ? "sidebar" : "sidebar shut"}>
-        <div className="brand">
-          <img className="mark lockup" src="./lockup.png" alt="Arcex" />
-        </div>
-        <nav className="nav">
+        <div className="sidetop">
           <button className="newbtn" onClick={() => newThreadIn(null)}>
             <Icon name="plus" /> New thread <kbd>{shown(keys.newThread)}</kbd>
           </button>
-          <button className="row" aria-current={view.kind === "toolbox"} onClick={() => setScreen({ kind: "toolbox" })}>
-            <Icon name="box" /> Tools
-          </button>
-          <button className="row" aria-current={view.kind === "settings" && view.section === "agents"} onClick={() => setScreen({ kind: "settings", section: "agents" })}>
-            <Icon name="layers" /> Agents
-          </button>
-          <button className="row" aria-current={view.kind === "schedules"} onClick={() => setScreen({ kind: "schedules" })}>
-            <Icon name="bell" /> Schedules
-          </button>
-          <button className="row" aria-current={view.kind === "settings" && view.section !== "agents"} onClick={() => setScreen({ kind: "settings", section: "general" })}>
-            <Icon name="gear" /> Settings
-          </button>
-          <button className="row" onClick={() => setPalette(true)}>
-            <Icon name="search" /> Search <kbd>{shown(keys.palette)}</kbd>
-          </button>
-        </nav>
+        </div>
         <div
           className={folderDrop ? "tree dropping" : "tree"}
           onDragOver={(event) => {
@@ -920,9 +929,6 @@ export function App() {
         <UpdateButton fail={fail} working={store.threads.filter(busy).length} />
         <Resizer name="side-w" edge="right" min={220} max={() => Math.min(460, window.innerWidth - 640)} label="Resize the sidebar" />
         <div className="foot">
-          <button className="row" aria-current={view.kind === "plan-usage"} onClick={() => setScreen({ kind: "plan-usage" })}>
-            <Icon name="target" /> Plan usage
-          </button>
           <button className="row profile" title="Profile and settings" onClick={() => setScreen({ kind: "settings", section: "profile" })}>
             <span className="avatar">{initials(settings.name)}</span>
             <span className="trunc">{settings.name.trim() || "Your profile"}</span>
@@ -932,24 +938,26 @@ export function App() {
       </aside>
 
       <section className="main">
+        <div className="sheet">
         <header className="top">
-          <button className="icon" aria-pressed={sidebar} aria-label={sidebar ? "Hide sidebar" : "Show sidebar"} title={sidebar ? "Hide sidebar" : "Show sidebar"} onClick={() => setSidebar(!sidebar)}>
-            <Icon name="sidebar" />
-          </button>
           {overlay && (
             <button className="backbtn" onClick={back}>
               <Icon name="back" /> Back <kbd>Esc</kbd>
             </button>
           )}
+          <nav className="crumbs" aria-label="Where you are">
           {project && view.kind === "thread" && (
             <>
-              <span className="sub trunc">{project.name}</span>
+              <button className="crumb" title={project.cwd} onClick={() => { setSheetTab("chat"); newThreadIn(project.id); }}><ProjectIcon id={project.id} /><span className="trunc">{project.name}</span></button>
               <span className="slash">/</span>
             </>
           )}
           <h1 className="trunc">{title}</h1>
+          </nav>
           {window.arcex?.remote && <span className="tag machine" title={`Projects, agents and threads in this window are on ${window.arcex.remote}`}><Icon name="globe" /> {window.arcex.remote}</span>}
           {thread && <Menu label="Thread options" items={threadMenu(thread)} />}
+          <span className="fill" />
+          {project && view.kind === "thread" && <SheetTabs project={project} tab={sheetTab} setTab={setSheetTab} watch={threads.map((t) => `${t.id}:${t.state}`).join()} />}
           <span className="fill" />
           {thread && stateLabel(thread) && <span className="tag live" role="status">{stateLabel(thread)}</span>}
           {thread && (
@@ -986,7 +994,6 @@ export function App() {
             </>
           )}
         </header>
-        <div className="body">
           <div className="stage">
           {connectionNotice}
 
@@ -1074,6 +1081,8 @@ export function App() {
               setScreen({ kind: "thread", threadId: created.id });
             }}
           />
+        ) : project && sheetTab !== "chat" ? (
+          <ProjectPage key={`${project.id}:${sheetTab}`} kind={sheetTab} project={project} threads={threads} connected={store.status === "ready"} review={(prompt) => { setSheetTab("chat"); void startThread(prompt ?? REVIEW_PROMPT).catch(fail); }} fail={fail} />
         ) : (
           <div className={splitThread ? "split" : "single"}>
           <div className="pane">
@@ -1144,10 +1153,10 @@ export function App() {
           </div>
         )}
           </div>
-          {showPanel && project && (
-            <Panel key={project.id} project={project} threads={threads} connected={store.status === "ready"} tab={tab} setTab={setTab} open={openThread} review={(prompt) => void startThread(prompt ?? REVIEW_PROMPT).catch(fail)} openFile={openFile} terminal={settings.terminal} thread={thread} startDraft={(text) => { setSeed(text); setScreen({ kind: "thread", threadId: null }); }} fail={fail} close={() => setPanel(false)} />
-          )}
         </div>
+          {showPanel && project && (
+            <Panel key={project.id} project={project} threads={threads} connected={store.status === "ready"} tab={tab} setTab={setTab} open={openThread} review={(prompt) => void startThread(prompt ?? REVIEW_PROMPT).catch(fail)} openFile={openFile} terminal={settings.terminal} thread={thread} startDraft={(text) => { setSeed(text); setScreen({ kind: "thread", threadId: null }); }} fail={fail} close={() => setPanel(false)} showChanges={() => setSheetTab("changes")} />
+          )}
       </section>
 
       {palette && (

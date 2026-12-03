@@ -7,7 +7,7 @@ This repository holds two things: the Arcex ADE (desktop AI development environm
 - Architecture and phases are in docs/ade-plan.md. Electron shell (apps/desktop), local Node engine (apps/engine), client talks to the engine only through the WebSocket contract. Windows first.
 - Agents connect through the Agent Client Protocol. Each provider runs as its vendor's own CLI with the user's own sign-in. Never read, store or proxy provider credentials.
 - The audience is vibe coders. Terminal, git and CLIs stay hidden by default and are opt-in views.
-- The UI starts from a conventional ADE layout: sidebar with projects and threads, conversation in the centre, details panel on the right. The look is dark and monochrome: near-black surfaces, white ink, one green status colour, and curved silver light art behind start and empty screens only. Dark is the default theme. No blue accents or neon glows.
+- The UI follows the 2026-12-03 redesign (docs/ade-redesign.md): a titlebar with project switcher and nav chips, a slim sidebar of projects and threads, the conversation on one raised sheet with Chat/Changes/Files tabs, and a details rail on the right with the thread's status, usage and execution timeline. Dark is the default theme and light mode is kept equal. Monochrome neutrals with hairline ring shadows, one restrained blue for live state, green for passed, red for removed. Curved silver light art behind start and empty screens only. Everything should sit with the black pinwheel logo; no neon glows.
 - This is a new build. Read T3 Code's source for how things work underneath, but do not fork it or copy its UI.
 - Keep the ADE folders self-contained: no imports from the platform's src/. They will move to a public repository before release.
 

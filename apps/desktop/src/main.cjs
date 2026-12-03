@@ -319,13 +319,13 @@ async function openRemote(raw, status) {
     height: 900,
     minWidth: 1100,
     minHeight: 680,
-    backgroundColor: "#0b0b0c",
+    backgroundColor: "#0c0c0e",
     title: `Arcex · ${connection.label}`,
     show: !process.env.ARCEX_HIDDEN,
     titleBarStyle: "hidden",
     ...(process.platform === "darwin"
-      ? { trafficLightPosition: { x: 20, y: 24 } }
-      : { titleBarOverlay: { color: "#0e0e10", symbolColor: "#f4f4f5", height: 63 } }),
+      ? { trafficLightPosition: { x: 20, y: 19 } }
+      : { titleBarOverlay: { color: "#0c0c0e", symbolColor: "#ededef", height: 52 } }),
     webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
   });
   setSourceTaskbarDetails(win);
@@ -464,7 +464,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     ...place,
     minWidth: 1100,
     minHeight: 680,
-    backgroundColor: "#0b0b0c",
+    backgroundColor: "#0c0c0e",
     title: "Arcex",
     // ARCEX_HIDDEN keeps the window off screen, for checking a build without showing anything.
     show: !process.env.ARCEX_HIDDEN,
@@ -472,8 +472,8 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     titleBarStyle: "hidden",
     // Windows and Linux draw their buttons over the top right; macOS keeps its own, top left, in line with the header.
     ...(process.platform === "darwin"
-      ? { trafficLightPosition: { x: 20, y: 24 } }
-      : { titleBarOverlay: { color: "#0e0e10", symbolColor: "#f4f4f5", height: 63 } }),
+      ? { trafficLightPosition: { x: 20, y: 19 } }
+      : { titleBarOverlay: { color: "#0c0c0e", symbolColor: "#ededef", height: 52 } }),
     // plugins: Chromium's PDF viewer, for PDF previews in the file viewer (P8).
     webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
   });
@@ -624,8 +624,8 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     const zoom = Math.min(1.75, Math.max(0.7, Number(factor) || 1));
     target.webContents.setZoomFactor(zoom);
     // macOS has no drawn overlay (setTitleBarOverlay throws there); its own buttons move to stay centred instead.
-    if (process.platform === "darwin") target.setWindowButtonPosition({ x: 20, y: Math.round((63 * zoom - 14) / 2) });
-    else target.setTitleBarOverlay({ height: Math.round(63 * zoom) });
+    if (process.platform === "darwin") target.setWindowButtonPosition({ x: 20, y: Math.round((52 * zoom - 14) / 2) });
+    else target.setTitleBarOverlay({ height: Math.round(52 * zoom) });
   });
   win.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
@@ -637,7 +637,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   ipcMain.on("set-theme", (event, theme) => {
     const target = remoteOf(event)?.win ?? win;
     const dark = theme === "dark";
-    if (process.platform !== "darwin" && !target.isDestroyed()) target.setTitleBarOverlay({ color: dark ? "#0e0e10" : "#fafafa", symbolColor: dark ? "#f4f4f5" : "#111113" });
+    if (process.platform !== "darwin" && !target.isDestroyed()) target.setTitleBarOverlay({ color: dark ? "#0c0c0e" : "#ecedf0", symbolColor: dark ? "#ededef" : "#1b1c20" });
     if (!target.isDestroyed()) target.setBackgroundColor(dark ? "#0b0b0c" : "#f1f1f2");
   });
   // Web links open in the user's own browser, never inside the app window. Only http and https are passed on.
@@ -698,7 +698,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
           height: 780,
           minWidth: 360,
           minHeight: 420,
-          backgroundColor: "#0b0b0c",
+          backgroundColor: "#0c0c0e",
           title: "Arcex",
           autoHideMenuBar: true,
           show: !process.env.ARCEX_HIDDEN,

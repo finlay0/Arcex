@@ -1,4 +1,5 @@
 import { chooseFolder } from "./FolderPicker.tsx";
+import { RunCard, SELECT_STEP } from "./Rail.tsx";
 import { ConnectorApp } from "./ConnectorApp.tsx";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { Agent, Attachment, Change, FileEntry, Item, Project, ProviderStatus, PublishState, PullRequestEntry, Requests, Thread } from "@arcex/contracts";
@@ -183,34 +184,63 @@ function summarize(steps: Step[]): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** A spinning ring for the step that is running now. */
+export const Ring = () => (
+  <svg className="ring" viewBox="0 0 16 16" aria-hidden="true"><circle className="bg" cx="8" cy="8" r="6.1" /><circle className="fg" cx="8" cy="8" r="6.1" /></svg>
+);
+
+/** How long something took, from times in ms: "0.4s", "12s", "3m 5s". Null when the times aren't known. */
+export function spanOf(from?: number, to?: number): string | null {
+  if (from === undefined || to === undefined) return null;
+  const seconds = Math.max(0, (to - from) / 1000);
+  if (seconds < 10) return `${seconds.toFixed(seconds < 1 ? 1 : 0)}s`;
+  return seconds < 60 ? `${Math.round(seconds)}s` : `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
+}
+
+/** The check, cross or spinning ring at the start of a step row. */
+function StepNode({ state }: { state: "done" | "failed" | "running" }) {
+  return <span className={`node ${state}`}>{state === "running" ? <Ring /> : <Icon name={state === "done" ? "check" : "x"} />}</span>;
+}
+
 /** A run of tool calls between two things the agent said, folded into one quiet line that opens to show each step. */
 function WorkGroup({ steps, live, children }: { steps: Step[]; live: boolean; children: Map<string, Step[]> }) {
   const failed = steps.filter((step) => step.status === "failed").length;
   const running = live && steps.some((step) => step.status === "running");
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  const starts = steps.map((step) => step.at).filter((at): at is number => at !== undefined);
+  const ends = steps.map((step) => step.end ?? (running ? now : step.at)).filter((at): at is number => at !== undefined);
+  const span = starts.length ? spanOf(Math.min(...starts), Math.max(...ends)) : null;
   // Only edits that went through count. A refused edit's lines never reached the file.
   const landed = steps.filter((step) => step.status !== "failed");
   const added = landed.reduce((sum, step) => sum + (step.added ?? 0), 0);
   const removed = landed.reduce((sum, step) => sum + (step.removed ?? 0), 0);
   return (
-    <details className={running ? "work running" : "work"}>
-      <summary>
-        {running && <Loader work />}
-        <span>{summarize(steps)}</span>
+    <details className={running ? "work steps running" : "work steps"} data-step={steps[0]?.id}>
+      <summary onClick={() => window.dispatchEvent(new CustomEvent(SELECT_STEP, { detail: steps[0]?.id }))}>
+        <StepNode state={running ? "running" : failed === steps.length ? "failed" : "done"} />
+        <span className="what">{summarize(steps)}</span>
         {(added > 0 || removed > 0) && <span className="counts"><b>+{added}</b> <i>−{removed}</i></span>}
         {failed > 0 && <span className="bad">· {failed} failed</span>}
-        <Icon name="chev" />
+        <span className="tag sm">{plural(steps.length, "step")}<Icon name="chev" /></span>
+        {span && <span className="dur">{span}</span>}
       </summary>
       <ul>
         {steps.map((step) => {
           const pending = step.status === "running" && live;
           const unconfirmed = (step.status === "running" && !live) || step.status === "interrupted";
           return (
-            <li key={step.id} className={step.status === "failed" || unconfirmed ? "bad" : undefined}>
-              {pending ? <Loader work /> : <Icon name={step.status === "done" ? "check" : "x"} />}
+            <li key={step.id} className={step.status === "failed" || unconfirmed ? "bad" : pending ? "now" : undefined}>
+              <StepNode state={pending ? "running" : step.status === "done" ? "done" : "failed"} />
               <span className="what">
                 {step.label}{unconfirmed ? " · Unconfirmed" : ""}
                 {step.added !== undefined && step.status !== "failed" && <span className="counts"> <b>+{step.added}</b> <i>−{step.removed ?? 0}</i></span>}
               </span>
+              <span className="dur">{spanOf(step.at, step.end ?? (pending ? now : undefined)) ?? ""}</span>
               {step.detail && step.detail !== step.label && step.tool !== "agent" && <code title={step.detail}>{step.detail.slice(0, 160)}</code>}
               {children.has(step.id) && <SubagentSteps steps={children.get(step.id)!} live={pending} />}
               {(step.patch || step.output) && (
@@ -328,6 +358,7 @@ function TurnView({ thread, turn, live, last, preview, actions, edit }: { thread
   const runningChild = turn.parts.findLast((part): part is Step => part.kind === "step" && part.status === "running" && !!part.parent);
   const runningLabel = runningChild ? `Subagent: ${runningChild.label}` : running?.label;
   const end = turn.parts.find((part) => part.kind === "end");
+  const firstSay = blocks.find((block) => block.kind === "say")?.id;
   const thinking = live && blocks.at(-1)?.kind === "think";
   return (
     <>
@@ -339,7 +370,7 @@ function TurnView({ thread, turn, live, last, preview, actions, edit }: { thread
       {turn.user !== null && turn.user !== "" && <YouMessage thread={thread} turn={turn} edit={edit} />}
       {blocks.map((block, index) => {
         if (block.kind === "work") return <WorkGroup key={block.id} steps={block.steps} children={children} live={live && index === blocks.length - 1} />;
-        if (block.kind === "say") return <Reply key={block.id} text={block.text} />;
+        if (block.kind === "say") return <Reply key={block.id} text={block.text} lead={block.id === firstSay} />;
         if (block.kind === "app") return <ConnectorApp key={block.id} thread={thread} step={block.step} addToDraft={(text) => window.dispatchEvent(new CustomEvent(ADD_TO_DRAFT, { detail: { text, threadId: thread.id } }))} />;
         // A question waiting on the user sits above the message box. Here it shows once it's settled.
         if (block.kind === "ask") return live && thread.state === "needs_you" && !block.answer ? null : <AskCard key={block.id} thread={thread} item={block} actions={actions} active={false} />;
@@ -635,10 +666,11 @@ function QuestionCard({ thread, item, fail }: { thread: Thread; item: QuestionIt
 }
 
 /** An agent reply, with a copy button that appears on hover. */
-function Reply({ text }: { text: string }) {
+function Reply({ text, lead = false }: { text: string; lead?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="reply">
+    <div className={lead ? "reply lead" : "reply"}>
+      {lead && <span className="agentmark" aria-hidden="true"><img src="./mark.png" alt="" /></span>}
       <Md text={text} />
       <button
         className="icon copy"
@@ -946,7 +978,7 @@ export function Conversation(props: {
         value={draft}
         aria-label={thread ? `Reply to ${nameOf(thread.provider)}` : "First message"}
         maxLength={20000}
-        placeholder={thread ? `Reply to ${nameOf(thread.provider)}` : "Describe what you want done"}
+        placeholder={thread ? (busy(thread) && thread.steering ? "Steer this thread…" : `Reply to ${nameOf(thread.provider)}`) : "Describe what you want done"}
         onChange={(event) => {
           mention.onSelect(event);
           setDraft(event.target.value);
@@ -1217,6 +1249,79 @@ function OpenIn(props: { project: Project; path?: string; fail(error: unknown): 
   );
 }
 
+/** What the sheet shows for the open project. */
+export type SheetTab = "chat" | "changes" | "files";
+
+/** Reloads when files may have changed: a thread settled, the user undid something, or came back to the window. */
+function useSettled(watch: string, connected = true) {
+  const [nudged, setNudged] = useState(0);
+  useEffect(() => {
+    const nudge = () => setNudged((count) => count + 1);
+    window.addEventListener(FILES_CHANGED, nudge);
+    window.addEventListener("focus", nudge);
+    return () => {
+      window.removeEventListener(FILES_CHANGED, nudge);
+      window.removeEventListener("focus", nudge);
+    };
+  }, []);
+  return `${connected}:${nudged}:${watch}`;
+}
+
+/** The sheet's segmented control: the conversation, the project's unsaved changes, and its files. */
+export function SheetTabs({ project, tab, setTab, watch }: { project: Project; tab: SheetTab; setTab(tab: SheetTab): void; watch: string }) {
+  const settled = useSettled(watch);
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    let current = true;
+    call("project.changes", { projectId: project.id }).then((list) => { if (current) setCount(list.length); }).catch(() => { if (current) setCount(null); });
+    return () => { current = false; };
+  }, [project.id, settled]);
+  const tabs: { id: SheetTab; label: string; count?: number | null }[] = [
+    { id: "chat", label: "Chat" },
+    { id: "changes", label: "Changes", count },
+    { id: "files", label: "Files" },
+  ];
+  return (
+    <div className="segmented" role="tablist" aria-label="Show" onKeyDown={(event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const at = tabs.findIndex((entry) => entry.id === tab);
+      const next = tabs[(at + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
+      setTab(next.id);
+      requestAnimationFrame(() => (event.currentTarget.querySelector("[aria-selected='true']") as HTMLElement | null)?.focus());
+    }}>
+      {tabs.map((entry) => (
+        <button key={entry.id} role="tab" aria-selected={tab === entry.id} tabIndex={tab === entry.id ? 0 : -1} onClick={() => setTab(entry.id)}>
+          {entry.label}
+          {!!entry.count && <span className="segcount">{entry.count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The project's changes or files, full size on the sheet. */
+export function ProjectPage({ kind, project, threads, connected, review, fail }: { kind: SheetTab; project: Project; threads: Thread[]; connected: boolean; review(prompt?: string): void; fail(error: unknown): void }) {
+  const settled = useSettled(threads.map((t) => `${t.id}:${t.state}`).join(), connected);
+  const [viewing, setViewing] = useState<string | null>(null);
+  if (kind === "files" && viewing) {
+    return <div className="sheetpage file"><FileView project={project} path={viewing} refresh={settled} back={() => setViewing(null)} fail={fail} /></div>;
+  }
+  return (
+    <div className="sheetpage">
+      <div className="sheetcol">
+        {kind === "changes" ? (
+          <>
+            <Changes project={project} refresh={settled} fail={fail} review={review} />
+            <Versions project={project} refresh={settled} fail={fail} />
+          </>
+        ) : (
+          <Files project={project} refresh={settled} view={setViewing} />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export type PanelTab = "details" | "browser" | "terminal";
 
 /** P12: the order of the side panel's tabs, as the user dragged them. */
@@ -1259,6 +1364,8 @@ export function Panel(props: {
   close(): void;
   /** Shown in its own window (P12): it fills the window and can't be popped out again. */
   popped?: boolean;
+  /** Shows the project's unsaved changes on the sheet. */
+  showChanges?(): void;
 }) {
   const { project, threads, fail } = props;
   const [order, setOrder] = useState<PanelTab[]>(tabOrder);
@@ -1407,6 +1514,7 @@ export function Panel(props: {
         {viewing && <FileView project={project} path={viewing} line={viewLine} refresh={settled} back={() => { setViewing(null); setViewLine(null); }} fail={fail} />}
         {!viewing && watching && <RunOutput runId={watching} back={() => setWatching(null)} fail={fail} />}
         <div className="pbody" hidden={!!viewing || !!watching}>
+          {props.thread && <RunCard thread={props.thread} threads={threads} project={project} open={props.open} showChanges={() => props.showChanges?.()} showPreview={() => props.setTab("browser")} />}
           <div className="phero" title={project.cwd}>
             <Icon name="folder" />
             <b className="trunc">{project.name}</b>
@@ -1421,9 +1529,6 @@ export function Panel(props: {
             <p>{project.goal || "Add a project goal in Settings."}</p>
           </div>
           <Scripts project={project} refresh={settled} fail={fail} show={setWatching} preview={() => props.setTab("browser")} />
-          <Files project={project} refresh={settled} view={(file) => { setViewLine(null); setViewing(file); }} />
-          <Changes project={project} refresh={settled} fail={fail} review={props.review} />
-          <Versions project={project} refresh={settled} fail={fail} />
           <Publish project={project} refresh={settled} fail={fail} startDraft={props.startDraft} />
           <AgentTasks threads={threads} open={props.open} fail={fail} />
           {props.thread?.copy && <CopySection thread={props.thread} refresh={settled} fail={fail} />}
