@@ -200,9 +200,9 @@ export type Item =
       id: string;
       kind: "result";
       files: string[];
-      /** What this turn changed, from snapshots of the folder taken before and after it. Absent for Git-less folders. */
+      /** Folder changes observed during this turn. Snapshots cannot determine who edited a file. */
       changes?: Change[];
-      snapshots?: { before: string; after: string };
+      snapshots?: { before: string; after: string; copyPath?: string | null };
       /** Files whose changes from this turn the user has undone (and not redone). `true` from older builds means all. */
       undone?: string[] | boolean;
     }
@@ -578,23 +578,15 @@ export type Requests = {
   "project.diff": { params: { projectId: string; path: string }; result: { text: string } };
   /** One file's diff within one turn, from that turn's result. */
   "thread.turnDiff": { params: { threadId: string; itemId: string; path: string }; result: { text: string } };
-  /**
-   * Puts the files one turn changed back the way they were before it. Files changed again since are listed in
-   * `changedSince` and nothing is undone, unless `force` is set.
-   */
   "thread.undoTurn": {
-    /** `path` limits it to one of the turn's files. `redo` puts undone changes back. */
-    params: { threadId: string; itemId: string; force?: boolean; path?: string; redo?: boolean };
+    /** Restores one explicitly reviewed file. Redo puts an undone snapshot back. */
+    params: { threadId: string; itemId: string; path: string; confirmSnapshot: true; redo?: boolean };
     result: { undone: string[]; changedSince: string[] };
   };
-  /**
-   * Takes the thread back to just before one of the user's messages: the files the later turns changed are put back,
-   * that message and everything after it are removed, and the agent starts fresh with a recap of what came before.
-   * Files changed again since are listed in `changedSince` and nothing happens, unless `force` is set.
-   */
+  /** Preview eligible files, then rewind the conversation and restore only the paths the user selected. */
   "thread.rewind": {
-    params: { threadId: string; itemId: string; force?: boolean };
-    result: { changedSince: string[]; restored: string[]; text?: string; attachments?: Attachment[] };
+    params: { threadId: string; itemId: string } & ({ preview: true; path?: string } | { paths: string[]; revision: string });
+    result: { changedSince: string[]; restored: string[]; candidates?: string[]; diff?: string; revision?: string; text?: string; attachments?: Attachment[] };
   };
   /** Stores one attached file before it is sent. `data` is base64, at most 10 MB decoded. */
   "attachment.add": { params: { name: string; mime: string; data: string }; result: Attachment };
@@ -609,7 +601,7 @@ export type Requests = {
   "thread.copyChanges": { params: { threadId: string }; result: Change[] };
   "thread.copyDiff": { params: { threadId: string; path: string }; result: { text: string } };
   /** Brings a separate copy's changes into the project folder as unsaved changes, then removes the copy. */
-  "thread.bringIn": { params: { threadId: string }; result: { files: string[]; overlaps: string[] } };
+  "thread.bringIn": { params: { threadId: string }; result: { files: string[]; overlaps: string[]; blocked: { path: string; reason: string }[] } };
   /** Removes a separate copy without bringing its changes in. */
   "thread.discardCopy": { params: { threadId: string }; result: { ok: true } };
   "thread.update": { params: { threadId: string; title?: string; archived?: boolean; pinned?: boolean; folders?: string[]; model?: { value: string; name: string } | null; choices?: Record<string, string> }; result: Thread };

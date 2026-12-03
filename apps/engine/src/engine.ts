@@ -511,6 +511,25 @@ export function createEngine(
 
   /** The folder a thread's agent works in: its separate copy, or the project folder. */
   const where = (thread: ThreadRow, project: Project) => thread.worktree?.path ?? project.cwd;
+  const folderKey = (cwd: string) => process.platform === "win32" ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
+  const fileOperations = new Map<string, Promise<void>>();
+
+  async function withFileOperation<T>(folders: string[], perform: () => Promise<T>, allowBusy = false): Promise<T> {
+    const keys = new Set(folders.map(folderKey));
+    if ([...keys].some((key) => fileOperations.has(key))) throw new Error("Another file operation is in progress.");
+    if (!allowBusy && [...threads.values()].some((thread) => busyState(thread) && keys.has(folderKey(where(thread, projectOf(thread.projectId)))))) {
+      throw new Error("Wait for the agents working in these folders to finish.");
+    }
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    for (const key of keys) fileOperations.set(key, promise);
+    try {
+      return await perform();
+    } finally {
+      for (const key of keys) fileOperations.delete(key);
+      resolve();
+    }
+  }
 
   function filesOf(cwd: string, update: { locations?: acp.ToolCallLocation[] | null; content?: acp.ToolCallContent[] | null }) {
     const found = [
@@ -989,6 +1008,12 @@ export function createEngine(
 
   async function run(thread: ThreadRow, prompt: string, attached: Attachment[] = []) {
     const project = projectOf(thread.projectId);
+    let pending = fileOperations.get(folderKey(where(thread, project)));
+    while (pending) {
+      await pending;
+      if (!threads.has(thread.id)) return;
+      pending = fileOperations.get(folderKey(where(thread, project)));
+    }
     const live = liveOf(thread.id);
     const turn = new AbortController();
     live.turn = turn;
@@ -1072,13 +1097,13 @@ export function createEngine(
       if (["edit", "delete", "move"].includes(step.kind) && step.item.status === "done") step.item.files.filter(insideProject).forEach((file) => changed.add(file));
     }
     live.steps.clear();
-    // The snapshots show everything the turn changed, including what its commands did. Without Git, list the edits
-    // the agent reported.
+    // Snapshots show folder changes during the turn, including changes made by other writers.
+    // Without Git, show the edits the agent reported.
     const after = before ? await git.snapshot(where(thread, project), snapshotFile) : null;
     if (!threads.has(thread.id)) return;
     const turnChanges = before && after ? await git.turnChanges(where(thread, project), before, after).catch(() => null) : null;
     if (turnChanges && before && after) {
-      if (turnChanges.length) put(thread, { id: randomUUID(), kind: "result", files: turnChanges.map((change) => change.path), changes: turnChanges, snapshots: { before, after } });
+      if (turnChanges.length) put(thread, { id: randomUUID(), kind: "result", files: turnChanges.map((change) => change.path), changes: turnChanges, snapshots: { before, after, copyPath: thread.worktree?.path ?? null } });
     } else if (changed.size) put(thread, { id: randomUUID(), kind: "result", files: [...changed] });
     const ended = (live.turnFailure ?? outcome) as ThreadState;
     const endings: Partial<Record<ThreadState, "stopped" | "failed" | "interrupted">> = { stopped: "stopped", failed: "failed", interrupted: "interrupted" };
@@ -1802,6 +1827,7 @@ export function createEngine(
 
     "project.remove"(params) {
       const project = projectOf(params.projectId);
+      if (fileOperations.has(folderKey(project.cwd)) || [...threads.values()].some((thread) => thread.projectId === project.id && fileOperations.has(folderKey(where(thread, project))))) throw new Error("Wait for the file operation to finish.");
       for (const thread of [...threads.values()].filter((t) => t.projectId === project.id)) {
         if (thread.worktree) void removeCopy(project.cwd, thread.worktree).catch(() => {});
         dropThread(thread);
@@ -1909,22 +1935,24 @@ export function createEngine(
       const project = projectOf(params.projectId);
       if (typeof params.path !== "string" || !params.path || params.path.length > 1000) throw new Error("pick a file");
       if (typeof params.text !== "string" || params.text.length > 1024 * 1024) throw new Error("that's too much text for one file here");
-      const root = await realpath(project.cwd);
-      const file = await realpath(path.resolve(project.cwd, params.path)).catch(() => null);
-      if (!file || (file !== root && !file.startsWith(root + path.sep))) throw new Error("that file is outside the project or gone");
-      if (typeof params.expect === "string") {
-        const now = await readFile(file).catch(() => null);
-        if (!now || createHash("sha1").update(now).digest("hex") !== params.expect) return { changed: true as const };
-      }
-      // Written beside the file and moved over it, so a failure never leaves half a file.
-      const temp = `${file}.arcex-${randomUUID().slice(0, 8)}`;
-      const bytes = Buffer.from(params.text, "utf8");
-      await writeFile(temp, bytes);
-      await rename(temp, file).catch(async (error) => {
-        await rm(temp, { force: true }).catch(() => {});
-        throw error;
-      });
-      return { hash: createHash("sha1").update(bytes).digest("hex") };
+      return withFileOperation([project.cwd], async () => {
+        const root = await realpath(project.cwd);
+        const file = await realpath(path.resolve(project.cwd, params.path)).catch(() => null);
+        if (!file || (file !== root && !file.startsWith(root + path.sep))) throw new Error("that file is outside the project or gone");
+        if (typeof params.expect === "string") {
+          const now = await readFile(file).catch(() => null);
+          if (!now || createHash("sha1").update(now).digest("hex") !== params.expect) return { changed: true as const };
+        }
+        // Written beside the file and moved over it, so a failure never leaves half a file.
+        const temp = `${file}.arcex-${randomUUID().slice(0, 8)}`;
+        const bytes = Buffer.from(params.text, "utf8");
+        await writeFile(temp, bytes);
+        await rename(temp, file).catch(async (error) => {
+          await rm(temp, { force: true }).catch(() => {});
+          throw error;
+        });
+        return { hash: createHash("sha1").update(bytes).digest("hex") };
+      }, true);
     },
     async "project.grep"(params) {
       const project = projectOf(params.projectId);
@@ -1997,36 +2025,35 @@ export function createEngine(
     "project.versions": (params) => git.versions(projectOf(params.projectId).cwd),
     async "project.restoreVersion"(params) {
       const project = projectOf(params.projectId);
-      if ([...threads.values()].some((thread) => thread.projectId === project.id && busyState(thread))) throw new Error("wait for the agents in this project to finish first");
-      return git.restoreVersion(project.cwd, text(params.id, "version", 80), path.join(snapshotsDir, `${project.id}.restore.index`));
+      return withFileOperation([project.cwd], () => git.restoreVersion(project.cwd, text(params.id, "version", 80), path.join(snapshotsDir, `${project.id}.restore.index`)));
     },
     async "thread.undoTurn"(params) {
       const thread = threadOf(params.threadId);
-      if (busyState(thread)) throw new Error("wait for this thread to finish before undoing a turn");
+      if (busyState(thread)) throw new Error("wait for this thread to finish before restoring a file");
       const item = db.items(thread.id).find((entry) => entry.id === params.itemId);
-      if (item?.kind !== "result" || !item.snapshots) throw new Error("that turn has no snapshot to undo from");
-      const redo = params.redo === true;
-      const wasUndone = new Set(item.undone === true ? item.files : Array.isArray(item.undone) ? item.undone : []);
-      if (params.path !== undefined && (typeof params.path !== "string" || !item.files.includes(params.path))) throw new Error("that file didn't change in this turn");
-      // Undo the files not yet undone; redo the ones that are.
-      const wanted = (params.path ? [params.path] : item.files).filter((file) => wasUndone.has(file) === redo);
-      if (!wanted.length) throw new Error(redo ? "nothing here to redo" : "that's already undone");
-      const project = projectOf(thread.projectId);
-      const scratch = path.join(snapshotsDir, `${thread.id}.undo.index`);
-      const result = await git.undoTurn(where(thread, project), item.snapshots.before, item.snapshots.after, wanted, scratch, params.force === true, redo);
-      if (!result.undone.length) return result;
-      if (!threads.has(thread.id)) throw new Error("thread not found");
-      for (const file of result.undone) redo ? wasUndone.delete(file) : wasUndone.add(file);
-      put(thread, { ...item, undone: [...wasUndone] });
-      const which = result.undone.length === 1 ? result.undone[0] : `${result.undone.length} files`;
-      put(thread, { id: randomUUID(), kind: "note", text: redo ? `Redid this turn's changes to ${which}.` : `Undid this turn's changes to ${which}.` });
-      // The agent doesn't see the folder change, so the next message tells it.
-      const list = result.undone.join(", ").slice(0, 2000);
-      liveOf(thread.id).undoNote = [
-        liveOf(thread.id).undoNote,
-        redo ? `(Note from Arcex: the user put back your changes to ${list}.)` : `(Note from Arcex: the user undid your changes to ${list}. Those files are back the way they were before that turn.)`,
-      ].filter(Boolean).join(" ").slice(0, 4000);
-      return result;
+      if (item?.kind !== "result" || !item.snapshots) throw new Error("that turn has no snapshot to restore from");
+      const { before, after, copyPath } = item.snapshots;
+      if (copyPath !== undefined && copyPath !== (thread.worktree?.path ?? null)) throw new Error("this snapshot was taken in a different folder");
+      const file = params.path;
+      if (params.confirmSnapshot !== true || typeof file !== "string" || !item.files.includes(file)) {
+        throw new Error("Review and choose one file to restore. Changes recorded during a turn can include edits by other writers.");
+      }
+      const cwd = where(thread, projectOf(thread.projectId));
+      return withFileOperation([cwd], async () => {
+        const redo = params.redo === true;
+        const wasUndone = new Set(item.undone === true ? item.files : Array.isArray(item.undone) ? item.undone : []);
+        if (wasUndone.has(file) !== redo) throw new Error(redo ? "nothing to redo for this file" : "this file is already undone");
+        const scratch = path.join(snapshotsDir, `${thread.id}.undo.index`);
+        const result = await git.undoTurn(cwd, before, after, file, scratch, redo);
+        if (!result.undone.length) return result;
+        if (redo) wasUndone.delete(file);
+        else wasUndone.add(file);
+        put(thread, { ...item, undone: [...wasUndone] });
+        put(thread, { id: randomUUID(), kind: "note", text: redo ? `Restored ${file} to its version after this turn.` : `Restored ${file} to its version before this turn.` });
+        const live = liveOf(thread.id);
+        live.undoNote = [live.undoNote, `(Note from Arcex: the user restored ${file} to its version ${redo ? "after" : "before"} the earlier turn.)`].filter(Boolean).join(" ").slice(0, 4000);
+        return result;
+      });
     },
     async "thread.rewind"(params) {
       const thread = threadOf(params.threadId);
@@ -2037,11 +2064,10 @@ export function createEngine(
       if (message?.kind !== "user") throw new Error("pick one of your messages to rewind to");
       const kept = items.slice(0, at);
       const later = items.slice(at);
-      // Each file goes back to how it was before the earliest rewound turn touched it, and must still look the way
-      // the latest turn left it (or as an undo left it).
-      const plan = new Map<string, { path: string; from: string; expect: string }>();
+      const plan = new Map<string, git.SnapshotRestore>();
+      const copy = thread.worktree?.path ?? null;
       for (const entry of later) {
-        if (entry.kind !== "result" || !entry.snapshots) continue;
+        if (entry.kind !== "result" || !entry.snapshots || (entry.snapshots.copyPath !== undefined && entry.snapshots.copyPath !== copy)) continue;
         const undone = new Set(entry.undone === true ? entry.files : Array.isArray(entry.undone) ? entry.undone : []);
         for (const file of entry.files) {
           const expect = undone.has(file) ? entry.snapshots.before : entry.snapshots.after;
@@ -2049,38 +2075,53 @@ export function createEngine(
           plan.set(file, { path: file, from: known?.from ?? entry.snapshots.before, expect });
         }
       }
-      const project = projectOf(thread.projectId);
-      const result = plan.size
-        ? await git.rewindFiles(where(thread, project), [...plan.values()], path.join(snapshotsDir, `${thread.id}.undo.index`), params.force === true)
-        : { restored: [], changedSince: [] };
-      if (result.changedSince.length && !result.restored.length) return result;
-      if (!threads.has(thread.id) || busyState(thread)) throw new Error("this thread changed while rewinding");
-      db.dropItemsFrom(thread.id, message.id);
-      const live = liveOf(thread.id);
-      closeSession(live);
-      live.undoNote = undefined;
-      // ACP can't trim an agent's memory, so the next message starts a fresh session that gets a short recap instead.
-      const recap = kept
-        .map((entry) => entry.kind === "user" ? `User: ${entry.text}` : entry.kind === "say" ? `You: ${entry.text}` : "")
-        .filter(Boolean)
-        .join("\n\n");
-      thread.carry = recap
-        ? `(Note from Arcex: the user rewound this conversation, so you are starting fresh. Here is the conversation so far, most recent last. The project files are back the way they were at this point.)\n\n${recap.length > 12000 ? `…${recap.slice(-12000)}` : recap}`
-        : null;
-      thread.sessionId = null;
-      thread.context = undefined;
-      thread.queued = [];
-      db.saveThread(thread);
-      setState(thread, "idle");
-      emit({ event: "timelineReset", threadId: thread.id });
-      return { ...result, text: message.text, ...(message.attachments?.length ? { attachments: message.attachments } : {}) };
+      const cwd = where(thread, projectOf(thread.projectId));
+      const revision = createHash("sha256").update(JSON.stringify([copy, later, [...plan]])).digest("hex");
+      if ("preview" in params && params.preview === true) {
+        if (params.path === undefined) return { restored: [], changedSince: [], candidates: [...plan.keys()], revision };
+        const file = plan.get(params.path);
+        if (!file) throw new Error("Choose a file from this rewind's preview.");
+        return { restored: [], changedSince: [], revision, diff: await git.snapshotDiff(cwd, file.expect, file.from, file.path) };
+      }
+      if (!("paths" in params) || !Array.isArray(params.paths) || params.paths.some((file) => typeof file !== "string" || !plan.has(file))) {
+        throw new Error("Choose files from this rewind's preview.");
+      }
+      if (params.revision !== revision) throw new Error("The thread changed. Open the rewind preview again.");
+      const selected = [...new Set(params.paths)].map((file) => plan.get(file)!);
+      return withFileOperation([cwd], async () => {
+        const result = selected.length
+          ? await git.rewindFiles(cwd, selected, path.join(snapshotsDir, `${thread.id}.undo.index`))
+          : { restored: [], changedSince: [] };
+        if (result.changedSince.length) return result;
+        db.dropItemsFrom(thread.id, message.id);
+        const live = liveOf(thread.id);
+        closeSession(live);
+        live.undoNote = undefined;
+        // ACP can't trim an agent's memory, so the next message starts a fresh session that gets a short recap instead.
+        const recap = kept
+          .map((entry) => entry.kind === "user" ? `User: ${entry.text}` : entry.kind === "say" ? `You: ${entry.text}` : "")
+          .filter(Boolean)
+          .join("\n\n");
+        thread.carry = recap
+          ? `(Note from Arcex: the user rewound this conversation, so you are starting fresh. Here is the conversation so far, most recent last. ${result.restored.length ? "The user restored selected files to their earlier versions." : "The project files were kept as they are."})\n\n${recap.length > 12000 ? `…${recap.slice(-12000)}` : recap}`
+          : null;
+        thread.sessionId = null;
+        thread.context = undefined;
+        thread.queued = [];
+        db.saveThread(thread);
+        setState(thread, "idle");
+        emit({ event: "timelineReset", threadId: thread.id });
+        return { ...result, text: message.text, ...(message.attachments?.length ? { attachments: message.attachments } : {}) };
+      });
     },
     async "thread.turnDiff"(params) {
       const thread = threadOf(params.threadId);
       if (typeof params.path !== "string" || !params.path || params.path.length > 1000) throw new Error("invalid file path");
       const item = db.items(thread.id).find((entry) => entry.id === params.itemId);
       if (item?.kind !== "result" || !item.snapshots) throw new Error("that turn has no snapshot");
-      return { text: await git.turnDiff(where(thread, projectOf(thread.projectId)), item.snapshots.before, item.snapshots.after, params.path) };
+      if (!item.files.includes(params.path)) throw new Error("that file didn't change in this turn");
+      if (item.snapshots.copyPath !== undefined && item.snapshots.copyPath !== (thread.worktree?.path ?? null)) throw new Error("this snapshot was taken in a different folder");
+      return { text: await git.snapshotDiff(where(thread, projectOf(thread.projectId)), item.snapshots.before, item.snapshots.after, params.path) };
     },
     "project.diff": async (params) => {
       if (typeof params.path !== "string" || !params.path || params.path.length > 1000) throw new Error("invalid file path");
@@ -2178,6 +2219,7 @@ export function createEngine(
 
     "thread.remove"(params) {
       const thread = threadOf(params.threadId);
+      if (fileOperations.has(folderKey(where(thread, projectOf(thread.projectId))))) throw new Error("Wait for the file operation to finish.");
       if (thread.worktree) void removeCopy(projectOf(thread.projectId).cwd, thread.worktree).catch(() => {});
       dropThread(thread);
       db.removeThread(thread.id);
@@ -2359,21 +2401,26 @@ ${question}`;
     },
     async "thread.bringIn"(params) {
       const thread = threadOf(params.threadId);
-      if (!thread.worktree) throw new Error("this thread has no separate copy");
-      if (busyState(thread)) throw new Error("wait for this thread to finish before bringing its changes in");
+      const copy = thread.worktree;
+      if (!copy) throw new Error("this thread has no separate copy");
       const project = projectOf(thread.projectId);
-      const result = await bringIn(project.cwd, thread.worktree);
-      await leaveCopy(thread, project, result.files.length
-        ? `Brought ${result.files.length === 1 ? "1 changed file" : `${result.files.length} changed files`} into the project folder as unsaved changes.${result.overlaps.length ? ` ${result.overlaps.join(", ")} also changed in the project folder meanwhile, so both versions are marked in ${result.overlaps.length === 1 ? "it" : "them"}.` : ""} This thread now works in the project folder.`
-        : "The separate copy had no changes to bring in. This thread now works in the project folder.", "brought into the project folder");
-      return result;
+      return withFileOperation([project.cwd, copy.path], async () => {
+        const result = await bringIn(project.cwd, copy);
+        if (result.blocked.length) return result;
+        await leaveCopy(thread, project, result.files.length
+          ? `Brought ${result.files.length === 1 ? "1 changed file" : `${result.files.length} changed files`} into the project folder as unsaved changes.${result.overlaps.length ? ` Both versions are marked in ${result.overlaps.length === 1 ? result.overlaps[0] : `${result.overlaps.length} files`}.` : ""} This thread now works in the project folder.`
+          : "The separate copy had no changes to bring in. This thread now works in the project folder.", "brought into the project folder");
+        return result;
+      });
     },
     async "thread.discardCopy"(params) {
       const thread = threadOf(params.threadId);
       if (!thread.worktree) return { ok: true as const };
-      if (busyState(thread)) throw new Error("wait for this thread to finish first");
-      await leaveCopy(thread, projectOf(thread.projectId), "Discarded the separate copy and its changes. This thread now works in the project folder.", "discarded");
-      return { ok: true as const };
+      const project = projectOf(thread.projectId);
+      return withFileOperation([thread.worktree.path], async () => {
+        await leaveCopy(thread, project, "Discarded the separate copy and its changes. This thread now works in the project folder.", "discarded");
+        return { ok: true as const };
+      });
     },
 
     "thread.asideStop"(params) {
@@ -2383,6 +2430,7 @@ ${question}`;
 
     async "thread.prompt"(params) {
       const thread = threadOf(params.threadId);
+      if (fileOperations.has(folderKey(where(thread, projectOf(thread.projectId))))) throw new Error("Wait for the file operation to finish.");
       const live = lives.get(thread.id);
       const session = live?.session;
       // Steering adds the message to the turn under way, the way typing into a running Claude Code or Codex session does.

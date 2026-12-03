@@ -409,18 +409,42 @@ function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(t
   const text = turn.user ?? "";
   const allThreads = useStore().threads;
   const [copied, setCopied] = useState(false);
-  // Rewind asks first, then once more if files changed after the agent's turns.
-  const [rewind, setRewind] = useState<{ step: "confirm" } | { step: "working" } | { step: "changedSince"; files: string[] } | { step: "error"; text: string } | null>(null);
-  const go = (force: boolean) => {
+  type RewindReview = { step: "review"; files: string[]; selected: string[]; changed: string[]; revision: string };
+  const [rewind, setRewind] = useState<RewindReview | { step: "working" } | { step: "error"; text: string } | null>(null);
+  const [reviewFile, setReviewFile] = useState<string | null>(null);
+  const [reviewDiff, setReviewDiff] = useState<{ text: string; error?: boolean } | null>(null);
+  const reviewRevision = rewind?.step === "review" ? rewind.revision : undefined;
+  useEffect(() => {
+    setReviewDiff(null);
+    if (!reviewFile || !reviewRevision) return;
+    let current = true;
+    call("thread.rewind", { threadId: thread.id, itemId: turn.id, preview: true, path: reviewFile })
+      .then((result) => { if (current) setReviewDiff(result.revision === reviewRevision ? { text: result.diff ?? "" } : { text: "", error: true }); })
+      .catch(() => { if (current) setReviewDiff({ text: "", error: true }); });
+    return () => { current = false; };
+  }, [thread.id, turn.id, reviewFile, reviewRevision]);
+  const preview = () => {
+    setReviewFile(null);
     setRewind({ step: "working" });
-    call("thread.rewind", { threadId: thread.id, itemId: turn.id, force })
+    call("thread.rewind", { threadId: thread.id, itemId: turn.id, preview: true })
+      .then((result) => setRewind({ step: "review", files: result.candidates ?? [], selected: [], changed: [], revision: result.revision! }))
+      .catch((error: Error) => setRewind({ step: "error", text: error.message }));
+  };
+  const go = (review: RewindReview, paths: string[]) => {
+    setRewind({ step: "working" });
+    call("thread.rewind", { threadId: thread.id, itemId: turn.id, paths, revision: review.revision })
       .then((result) => {
-        if (result.text === undefined) return setRewind({ step: "changedSince", files: result.changedSince });
+        if (result.text === undefined) {
+          return setRewind({ ...review, selected: review.selected.filter((file) => !result.changedSince.includes(file)), changed: [...new Set([...review.changed, ...result.changedSince])] });
+        }
         setRewind(null);
         if (result.restored.length) window.dispatchEvent(new Event(FILES_CHANGED));
         edit({ ...turn, user: result.text, files: result.attachments ?? [] });
       })
-      .catch((error: Error) => setRewind({ step: "error", text: error.message }));
+      .catch((error: Error) => {
+        if (paths.length) window.dispatchEvent(new Event(FILES_CHANGED));
+        setRewind({ step: "error", text: error.message });
+      });
   };
   return (
     <>
@@ -441,7 +465,7 @@ function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(t
             <Icon name="branch" />
           </button>
           {!busy(thread) && (
-            <button className="icon" aria-label="Rewind to before this message" title="Rewind to here" onClick={() => setRewind({ step: "confirm" })}>
+            <button className="icon" aria-label="Rewind to before this message" title="Rewind to here" onClick={preview}>
               <Icon name="reload" />
             </button>
           )}
@@ -449,17 +473,49 @@ function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(t
       </div>
       {rewind && rewind.step !== "working" && (
         <div className="undoask rewindask">
-          <p>
-            {rewind.step === "confirm"
-              ? "Go back to before this message? Files the agent changed from here on are put back, this message and everything after it are removed, and your message returns to the box. The agent starts fresh with a recap of the conversation before it."
-              : rewind.step === "changedSince"
-              ? `${rewind.files.length === 1 ? rewind.files[0] : plural(rewind.files.length, "file")} changed after the agent's last turn. Rewinding overwrites ${rewind.files.length === 1 ? "it" : "them"}, and those changes are lost.`
-              : rewind.text.startsWith("Couldn") ? rewind.text : `Couldn't rewind: ${rewind.text}`}
-          </p>
-          <div className="btns">
-            {rewind.step !== "error" && <button className="btn primary" ref={(button) => button?.scrollIntoView({ block: "center" })} onClick={() => go(rewind.step === "changedSince")}>{rewind.step === "confirm" ? "Rewind" : "Rewind anyway"}</button>}
-            <button className="btn" onClick={() => setRewind(null)}>{rewind.step === "error" ? "Close" : "Cancel"}</button>
-          </div>
+          {rewind.step === "review" ? (
+            <>
+              <p>Remove this message and everything after it? The message returns to the box.</p>
+              {rewind.files.length > 0 && (
+                <>
+                  <p>Snapshots can include edits made by you or other writers. Review each file you want to restore.</p>
+                  <div className="files rewindfiles">
+                    {rewind.files.map((file) => (
+                      <div key={file}>
+                        <button className="file" aria-expanded={reviewFile === file} onClick={() => { setReviewDiff(null); setReviewFile(reviewFile === file ? null : file); }}>
+                          <Icon name="file" /><span className="trunc">{file}</span>
+                          {rewind.selected.includes(file) && <Icon name="check" />}
+                        </button>
+                        {reviewFile === file && (
+                          <>
+                            {reviewDiff?.error ? <p className="oops">Open the rewind preview again to review this file.</p> : <SnapshotDiff diff={reviewDiff} path={file} retry={preview} />}
+                            {reviewDiff && !reviewDiff.error && !canReviewSnapshot(reviewDiff.text) && <p className="muted">A complete text diff is unavailable for this file.</p>}
+                            {reviewDiff && !reviewDiff.error && canReviewSnapshot(reviewDiff.text) && !rewind.changed.includes(file) && (
+                              <label>
+                                <input type="checkbox" checked={rewind.selected.includes(file)} onChange={(event) => setRewind({ ...rewind, selected: event.target.checked ? [...rewind.selected, file] : rewind.selected.filter((selected) => selected !== file) })} />
+                                Restore this file
+                              </label>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+              {rewind.changed.length > 0 && <p className="oops">Kept later edits to {rewind.changed.join(", ")}.</p>}
+              <div className="btns">
+                <button className="btn primary" disabled={busy(thread)} onClick={() => go(rewind, [])}>Rewind conversation</button>
+                {rewind.selected.length > 0 && <button className="btn" disabled={busy(thread)} onClick={() => go(rewind, rewind.selected)}>Rewind and restore {plural(rewind.selected.length, "file")}</button>}
+                <button className="btn" onClick={() => setRewind(null)}>Cancel</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p>{rewind.text.startsWith("Couldn") ? rewind.text : "Couldn't rewind. " + rewind.text}</p>
+              <button className="btn" onClick={() => setRewind(null)}>Close</button>
+            </>
+          )}
         </div>
       )}
       {rewind?.step === "working" && <p className="note rewinding">Rewinding…</p>}
@@ -2250,6 +2306,17 @@ function QuoteSelection({ root, threadId }: { root: RefObject<HTMLElement | null
  * A diff as numbered rows, or why there's nothing to show. Clicking a line (or Enter on it) opens a comment box; the
  * comment goes into the message box as "`file:line` comment", so several can go to the agent in one message.
  */
+function canReviewSnapshot(text: string) {
+  return !text.endsWith("\n[Diff truncated]") && !/^Binary files /m.test(text) && (text.includes("\n@@ ") || /^((new|deleted) file|old|new) mode 100(644|755)$/m.test(text));
+}
+
+function SnapshotDiff({ diff, retry, path }: Parameters<typeof DiffLines>[0]) {
+  if (diff && !diff.error && canReviewSnapshot(diff.text) && !diff.text.includes("\n@@ ")) {
+    return <pre className="diff">{diff.text}</pre>;
+  }
+  return <DiffLines diff={diff} path={path} retry={retry} />;
+}
+
 function DiffLines({ diff, retry, path }: { diff: { text: string; error?: boolean } | null; retry(): void; path: string }) {
   const rows = diff && !diff.error ? diffRows(diff.text) : [];
   const [commenting, setCommenting] = useState<number | null>(null);
@@ -2357,17 +2424,16 @@ function TurnChanges({ thread, item, last, preview, fail }: { thread: Thread; it
   const removed = changes.reduce((sum, change) => sum + change.removed, 0);
   const undoneFiles = new Set(item.undone === true ? item.files : Array.isArray(item.undone) ? item.undone : []);
   const allUndone = changes.length > 0 && changes.every((change) => undoneFiles.has(change.path));
-  // Undo asks first. Redo doesn't, since it reverses the user's own undo. Either way, files changed again since are named
-  // and need a second yes before they're overwritten.
-  type Target = { redo: boolean; path?: string };
-  const [ask, setAsk] = useState<(Target & { step: "confirm" }) | (Target & { step: "working" }) | (Target & { step: "changedSince"; files: string[] }) | null>(null);
+  type Target = { redo: boolean; path: string };
+  const [ask, setAsk] = useState<(Target & { step: "confirm" | "working" }) | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
-  const run = (target: Target, force: boolean) => {
+  const run = (target: Target) => {
     setAsk({ ...target, step: "working" });
     setUndoError(null);
-    call("thread.undoTurn", { threadId: thread.id, itemId: item.id, force, redo: target.redo, ...(target.path ? { path: target.path } : {}) })
+    call("thread.undoTurn", { threadId: thread.id, itemId: item.id, confirmSnapshot: true, redo: target.redo, path: target.path })
       .then((result) => {
-        setAsk(result.undone.length ? null : { ...target, step: "changedSince", files: result.changedSince });
+        setAsk(null);
+        if (result.changedSince.length) setUndoError(target.path + " changed since this snapshot. Its current version was kept.");
         if (result.undone.length) window.dispatchEvent(new Event(FILES_CHANGED));
       })
       .catch((error: Error) => {
@@ -2375,40 +2441,20 @@ function TurnChanges({ thread, item, last, preview, fail }: { thread: Thread; it
         setUndoError(error.message);
       });
   };
-  const start = (target: Target) => (target.redo ? run(target, false) : setAsk({ ...target, step: "confirm" }));
-  const idle = !busy(thread) && (!ask || ask.step === "changedSince");
-  const subject = (path?: string) => (path ? path : changes.length === 1 ? changes[0]!.path : plural(changes.length, "file"));
-  const one = (path?: string) => !!path || changes.length === 1;
+  const idle = !busy(thread) && !ask;
   return (
     <div className="turnchanges">
       <div className="tcrow">
         <button className={allUndone ? "outcome undone" : "outcome"} aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Icon name={allUndone ? "reload" : "check"} /> {allUndone ? "Undid" : "Changed"} {plural(changes.length, "file")}
+          <Icon name={allUndone ? "reload" : "check"} /> {allUndone ? "Restored" : "Changes in"} {plural(changes.length, "file")}
           <span className="stat">+{added} <i>−{removed}</i></span>
           <Icon name="chev" />
         </button>
-        {idle && !allUndone && <button className="link" onClick={() => start({ redo: false })}>Undo</button>}
-        {idle && undoneFiles.size > 0 && <button className="link" onClick={() => start({ redo: true })}>Redo</button>}
         {idle && last && !allUndone && !thread.copy && <SaveVersion className="link" projectId={thread.projectId} message={thread.title} fail={fail} />}
         {last && preview && !busy(thread) && <button className="link" onClick={() => window.dispatchEvent(new Event(OPEN_PREVIEW))}>Open preview</button>}
       </div>
-      {ask && ask.step !== "working" && (
-        <div className="undoask">
-          <p>
-            {ask.step === "confirm"
-              ? `Put ${subject(ask.path)} back the way ${one(ask.path) ? "it was" : "they were"} before this turn?`
-              : `${ask.files.length === 1 ? ask.files[0] : plural(ask.files.length, "file")} changed again after this turn. ${ask.redo ? "Redoing" : "Undoing"} overwrites ${ask.files.length === 1 ? "it" : "them"}, and those later changes are lost.`}
-          </p>
-          <div className="btns">
-            <button className="btn primary" onClick={() => run(ask, ask.step === "changedSince")}>
-              {ask.step === "confirm" ? "Undo changes" : ask.redo ? "Redo anyway" : "Undo anyway"}
-            </button>
-            <button className="btn" onClick={() => setAsk(null)}>Cancel</button>
-          </div>
-        </div>
-      )}
-      {ask?.step === "working" && <p className="note">{ask.redo ? "Redoing…" : "Undoing…"}</p>}
-      {undoError && <p className="oops">Couldn't {undoError.includes("redo") ? "redo" : "undo"}: {undoError}</p>}
+      {ask?.step === "working" && <p className="note">Restoring file...</p>}
+      {undoError && <p className="oops">{undoError}</p>}
       {open && (
         <div className="files">
           {changes.map((change) => {
@@ -2416,18 +2462,28 @@ function TurnChanges({ thread, item, last, preview, fail }: { thread: Thread; it
             return (
               <div key={change.path}>
                 <div className="tcfile">
-                  <button className={undone ? "file undone" : "file"} aria-expanded={file === change.path} title={change.path} onClick={() => setFile(file === change.path ? null : change.path)}>
+                  <button className={undone ? "file undone" : "file"} aria-expanded={file === change.path} title={change.path} onClick={() => { if (ask?.step === "working") return; setAsk(null); setDiff(null); setFile(file === change.path ? null : change.path); }}>
                     <Icon name="file" />
                     <span className="trunc">{change.path}</span>
                     {undone ? <span className="stat muted">undone</span> : <ChangeStat change={change} />}
                   </button>
-                  {idle && changes.length > 1 && (
-                    <button className="link" aria-label={`${undone ? "Redo" : "Undo"} ${change.path}`} onClick={() => start({ redo: undone, path: change.path })}>
-                      {undone ? "Redo" : "Undo"}
-                    </button>
-                  )}
                 </div>
-                {file === change.path && <DiffLines diff={diff} path={change.path} retry={() => setAttempt(attempt + 1)} />}
+                {file === change.path && (
+                  <>
+                    <SnapshotDiff diff={diff} path={change.path} retry={() => setAttempt(attempt + 1)} />
+                    {diff && !diff.error && !canReviewSnapshot(diff.text) && <p className="muted">A complete text diff is unavailable for this file.</p>}
+                    {idle && diff && !diff.error && canReviewSnapshot(diff.text) && <button className="link" onClick={() => { setUndoError(null); setAsk({ step: "confirm", redo: undone, path: change.path }); }}>Restore {undone ? "after" : "before"} turn</button>}
+                    {ask?.step === "confirm" && ask.path === change.path && (
+                      <div className="undoask">
+                        <p>Restore {change.path} to the version {ask.redo ? "after" : "before"} this turn? The snapshot can include edits made by you or other writers.</p>
+                        <div className="btns">
+                          <button className="btn primary" disabled={busy(thread)} onClick={() => run(ask)}>Restore file</button>
+                          <button className="btn" onClick={() => setAsk(null)}>Cancel</button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             );
           })}
@@ -2546,12 +2602,14 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
   const [attempt, setAttempt] = useState(0);
   const [doing, setDoing] = useState<"bring" | "discard" | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [transfer, setTransfer] = useState<Requests["thread.bringIn"]["result"] | null>(null);
+  const [changesError, setChangesError] = useState<string | null>(null);
   const busyNow = thread.state === "working" || thread.state === "starting" || thread.state === "needs_you" || thread.state === "stopping";
   useEffect(() => {
     let current = true;
     call("thread.copyChanges", { threadId: thread.id })
-      .then((result) => { if (current) setChanges(result); })
-      .catch(() => { if (current) setChanges([]); });
+      .then((result) => { if (current) { setChangesError(null); setChanges(result); } })
+      .catch((error: Error) => { if (current) setChangesError(error.message); });
     return () => { current = false; };
   }, [thread.id, thread.state, refresh, attempt]);
   useEffect(() => {
@@ -2566,8 +2624,11 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
   const act = (kind: "bring" | "discard") => {
     setDoing(kind);
     setConfirm(false);
-    (kind === "bring" ? call("thread.bringIn", { threadId: thread.id }) : call("thread.discardCopy", { threadId: thread.id }))
-      .then(() => window.dispatchEvent(new Event(FILES_CHANGED)))
+    setTransfer(null);
+    const action = kind === "bring"
+      ? call("thread.bringIn", { threadId: thread.id }).then((result) => { if (result.blocked.length) setTransfer(result); })
+      : call("thread.discardCopy", { threadId: thread.id });
+    action.then(() => window.dispatchEvent(new Event(FILES_CHANGED)))
       .catch(fail)
       .finally(() => setDoing(null));
   };
@@ -2580,7 +2641,7 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
         {changes && changes.length > 0 && <span className="stat">+{added} <i>−{removed}</i></span>}
       </header>
       <p className="folderhint" title={thread.copy?.path}>This thread works in its own copy of the project, so other threads can't collide with it.</p>
-      {!changes ? <p className="muted">Looking…</p> : changes.length === 0 ? <p className="folderhint">No changes in the copy yet.</p> : (
+      {changesError ? <p className="oops">{changesError}</p> : !changes ? <p className="muted">Looking…</p> : changes.length === 0 ? <p className="folderhint">No changes in the copy yet.</p> : (
         <div className="files">
           {changes.map((change) => (
             <div key={change.path}>
@@ -2592,6 +2653,12 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
               {open === change.path && <DiffLines diff={diff} path={change.path} retry={() => setAttempt(attempt + 1)} />}
             </div>
           ))}
+        </div>
+      )}
+      {transfer && (
+        <div className="undoask" role="status">
+          <p>The separate copy was kept. {transfer.files.length ? plural(transfer.files.length, "file") + " already applied." : "The project files were kept as they are."}</p>
+          <ul>{transfer.blocked.map(({ path, reason }) => <li key={path}>{path && <strong>{path} </strong>}{reason}</li>)}</ul>
         </div>
       )}
       {confirm ? (

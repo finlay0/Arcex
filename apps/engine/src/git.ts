@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { copyFileSync, existsSync } from "node:fs";
-import { lstat, open, rm } from "node:fs/promises";
+import { lstat, open, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Change } from "@arcex/contracts";
@@ -182,94 +182,104 @@ export async function turnChanges(cwd: string, before: string, after: string): P
   return result.slice(0, 500);
 }
 
-/** One file's diff between two snapshots. The file must be one `turnChanges` reports. */
-export async function turnDiff(cwd: string, before: string, after: string, file: string): Promise<string> {
-  if (!(await turnChanges(cwd, before, after)).some((change) => change.path === file)) throw new Error("that file didn't change in this turn");
-  return (await git(cwd, ["diff", "--no-renames", "--relative", before, after, "--", file])).slice(0, MAX_DIFF);
-}
-
-/** The object a path has in a snapshot, or null when the path isn't in it. */
-async function blobIn(cwd: string, tree: string, file: string): Promise<string | null> {
-  const listed = await git(cwd, ["ls-tree", "-z", tree, "--", `./${file}`]).catch(() => "");
-  return /^\d+ blob ([0-9a-f]{40,64})\t/.exec(listed)?.[1] ?? null;
-}
-
-/** The object the file in the folder would have now, or null when it's gone. */
-async function blobNow(cwd: string, file: string): Promise<string | null> {
-  const stats = await lstat(path.join(cwd, file)).catch(() => null);
-  if (!stats) return null;
-  if (!stats.isFile()) return "not-a-file";
-  return (await git(cwd, ["hash-object", "--", file])).trim();
-}
-
-/**
- * Puts the files a turn changed back the way they were before it. Only those files are touched. Files changed again
- * since the turn are listed and left alone unless `force` is set, so later work isn't lost by accident. Uses a scratch
- * index, so the user's staging area is untouched.
- */
-export async function undoTurn(cwd: string, before: string, after: string, files: string[], scratchIndex: string, force: boolean, redo = false): Promise<{ undone: string[]; changedSince: string[] }> {
+/** One approved path's diff between two snapshots. */
+export async function snapshotDiff(cwd: string, before: string, after: string, file: string): Promise<string> {
   if (!TREE.test(before) || !TREE.test(after)) throw new Error("invalid snapshot");
-  const turn = new Set((await turnChanges(cwd, before, after)).map((change) => change.path));
-  const targets = files.filter((file) => turn.has(file));
-  // Undo goes from the turn's result back to before it. Redo goes the other way.
-  const [from, to] = redo ? [before, after] : [after, before];
-  const changedSince: string[] = [];
-  for (const file of targets) {
-    if ((await blobNow(cwd, file)) !== (await blobIn(cwd, from, file))) changedSince.push(file);
+  const diff = await git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative", before, after, "--", file]);
+  return diff.length > MAX_DIFF ? diff.slice(0, MAX_DIFF) + "\n[Diff truncated]" : diff;
+}
+
+/** A regular file in a snapshot. Refuse to treat errors, links, and submodules as missing files. */
+async function blobIn(cwd: string, tree: string, file: string): Promise<string | null> {
+  const listed = await git(cwd, ["ls-tree", "-z", tree, "--", `./${file}`]);
+  if (!listed) return null;
+  if (listed.includes("\uFFFD")) throw new Error("Git couldn\x27t read the complete file path.");
+  const match = /^(100644|100755) blob ([0-9a-f]{40,64})\t/.exec(listed);
+  if (!match) throw new Error(`Can't restore ${file} because its snapshot isn't a regular file.`);
+  return process.platform === "win32" ? match[2]! : `${match[1]} ${match[2]}`;
+}
+
+async function fileStat(file: string) {
+  return lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+}
+
+/** Compare the current regular file byte for byte, without following links in its path. */
+async function matchesSnapshot(cwd: string, file: string, tree: string, expected: string | null): Promise<boolean> {
+  const root = path.resolve(cwd);
+  const absolute = path.resolve(root, file);
+  const relative = path.relative(root, absolute);
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)
+      || relative.split(path.sep).some((part) => part.toLowerCase() === ".git")) throw new Error("Unsafe snapshot path.");
+  for (let dir = path.dirname(absolute); dir !== root; dir = path.dirname(dir)) {
+    const info = await fileStat(dir);
+    if (info && !info.isDirectory()) throw new Error(`Can't restore ${file} because a parent path is a link or a file.`);
   }
-  if (changedSince.length && !force) return { undone: [], changedSince };
+  const stats = await fileStat(absolute);
+  if (!stats) return expected === null;
+  if (!stats.isFile()) throw new Error("Can't restore " + file + " because it isn't a regular file.");
+  if (expected === null || (process.platform !== "win32" && expected.startsWith("100755") !== ((stats.mode & 0o100) !== 0))) return false;
+  // A clean filter can hide local byte changes from Git's usual hash comparison.
+  const prefix = (await git(cwd, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, "");
+  const expectedBytes = await new Promise<Buffer>((resolve, reject) => {
+    execFile("git", ["cat-file", "--filters", tree + ":" + prefix + file], {
+      cwd, encoding: "buffer", maxBuffer: SNAPSHOT_LIMIT, windowsHide: true, timeout: 30_000,
+    }, (error, stdout) => error ? reject(new Error("Git couldn't read the expected version of " + file + ".")) : resolve(stdout));
+  });
+  return stats.size === expectedBytes.length && expectedBytes.equals(await readFile(absolute));
+}
+
+export type SnapshotRestore = { path: string; from: string; expect: string };
+
+/** Restores explicitly selected files, leaving later edits alone. The real staging area is untouched. */
+export async function rewindFiles(cwd: string, files: SnapshotRestore[], scratchIndex: string): Promise<{ restored: string[]; changedSince: string[] }> {
+  if (files.some((file) => !TREE.test(file.from) || !TREE.test(file.expect))) throw new Error("invalid snapshot");
+  const changedSince: string[] = [];
+  const prepared: { file: SnapshotRestore; expected: string | null; restore: string | null }[] = [];
+  for (const file of files) {
+    const [expected, restore] = await Promise.all([
+      blobIn(cwd, file.expect, file.path), blobIn(cwd, file.from, file.path),
+    ]);
+    if (!await matchesSnapshot(cwd, file.path, file.expect, expected)) changedSince.push(file.path);
+    prepared.push({ file, expected, restore });
+  }
+  if (changedSince.length) return { restored: [], changedSince };
+
+  const restored: string[] = [];
   const env = { GIT_INDEX_FILE: scratchIndex };
-  await gitWith(cwd, ["read-tree", to], env);
-  const undone: string[] = [];
+  let loaded: string | undefined;
   try {
-    for (const file of targets) {
-      if (await blobIn(cwd, to, file)) {
-        await gitWith(cwd, ["checkout-index", "-f", "--", file], env);
-      } else {
-        // The file didn't exist at that point (the turn created or deleted it), so it's removed.
-        const absolute = path.join(cwd, file);
-        if ((await lstat(absolute).catch(() => null))?.isFile()) await rm(absolute);
+    for (const { file, expected, restore } of prepared) {
+      if (expected === restore) continue;
+      if (restore && file.from !== loaded) {
+        await gitWith(cwd, ["read-tree", file.from], env);
+        loaded = file.from;
       }
-      undone.push(file);
+      if (!await matchesSnapshot(cwd, file.path, file.expect, expected)) {
+        if (restored.length) throw new Error(`Restored ${restored.length} files before ${file.path} changed. The conversation was kept.`);
+        return { restored, changedSince: [file.path] };
+      }
+      try {
+        if (restore) await gitWith(cwd, ["checkout-index", "-f", "--", file.path], env);
+        else await rm(path.join(cwd, file.path));
+        restored.push(file.path);
+      } catch (error) {
+        if (restored.length) throw new Error("Restored " + restored.length + " files before failing on " + file.path + ". The conversation was kept.", { cause: error });
+        throw error;
+      }
     }
   } finally {
     await rm(scratchIndex, { force: true });
   }
-  return { undone, changedSince };
+  return { restored, changedSince };
 }
 
-/**
- * Puts files back the way they were at an earlier point, for rewinding a conversation over several turns. Each file
- * names the snapshot to restore it from and the snapshot it should match now; a file that doesn't match was changed
- * since, and nothing happens unless `force` is set.
- */
-export async function rewindFiles(cwd: string, files: { path: string; from: string; expect: string }[], scratchIndex: string, force: boolean): Promise<{ restored: string[]; changedSince: string[] }> {
-  if (files.some((file) => !TREE.test(file.from) || !TREE.test(file.expect))) throw new Error("invalid snapshot");
-  const changedSince: string[] = [];
-  for (const file of files) {
-    if ((await blobNow(cwd, file.path)) !== (await blobIn(cwd, file.expect, file.path))) changedSince.push(file.path);
-  }
-  if (changedSince.length && !force) return { restored: [], changedSince };
-  const restored: string[] = [];
-  const byTree = new Map<string, string[]>();
-  for (const file of files) byTree.set(file.from, [...(byTree.get(file.from) ?? []), file.path]);
-  for (const [tree, paths] of byTree) {
-    const env = { GIT_INDEX_FILE: scratchIndex };
-    await gitWith(cwd, ["read-tree", tree], env);
-    try {
-      for (const file of paths) {
-        if (await blobIn(cwd, tree, file)) await gitWith(cwd, ["checkout-index", "-f", "--", file], env);
-        else {
-          const absolute = path.join(cwd, file);
-          if ((await lstat(absolute).catch(() => null))?.isFile()) await rm(absolute);
-        }
-        restored.push(file);
-      }
-    } finally {
-      await rm(scratchIndex, { force: true });
-    }
-  }
-  return { restored, changedSince };
+export async function undoTurn(cwd: string, before: string, after: string, file: string, scratchIndex: string, redo = false): Promise<{ undone: string[]; changedSince: string[] }> {
+  const [from, expect] = redo ? [after, before] : [before, after];
+  const result = await rewindFiles(cwd, [{ path: file, from, expect }], scratchIndex);
+  return { undone: result.restored, changedSince: result.changedSince };
 }
 
 /**
