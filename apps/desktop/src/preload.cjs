@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 // D12: a window on another computer. Abilities that act on this computer's files or screen are left out there.
 const remote = ipcRenderer.sendSync("window-remote");
-const local = typeof remote !== "string";
+const local = !remote;
 const here = (abilities) => (local ? abilities : {});
 
 // The only desktop ability the client gets directly. Everything else goes through the engine.
@@ -20,7 +20,8 @@ contextBridge.exposeInMainWorld("arcex", {
     },
   }),
   // The name of the other computer this window is on, or absent on this one.
-  ...(local ? {} : { remote, forwardPort: (port) => ipcRenderer.invoke("remote-forward", Number(port) || 0) }),
+  ...(remote ? { remote: remote.label } : {}),
+  ...(remote?.kind === "ssh" ? { forwardPort: (port) => ipcRenderer.invoke("remote-forward", port) } : {}),
   ensureEngine: () => ipcRenderer.invoke("ensure-engine"),
   // Development builds run from source: check for newer code, and rebuild and restart onto it.
   ...here({

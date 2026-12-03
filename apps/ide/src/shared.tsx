@@ -19,7 +19,7 @@ declare global {
       /** D12: set in a window on another computer, to that computer's name. */
       remote?: string;
       /** D12: makes a port on that computer (a running app) reachable here too, for the Browser tab. */
-      forwardPort?(port: number): Promise<boolean>;
+      forwardPort?(port: number): Promise<number | null>;
       remoteTargets?(): Promise<RemoteTarget[]>;
       openRemote?(target: { kind: "ssh" | "wsl"; name: string }): Promise<{ label: string; url: string }>;
       onRemoteStatus?(callback: (line: string) => void): void };

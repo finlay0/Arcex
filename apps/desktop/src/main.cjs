@@ -353,15 +353,19 @@ async function openRemote(raw, status) {
   win.on("closed", () => {
     remoteWindows.delete(id);
     entry.connection.close();
-    for (const forwarded of entry.forwards.values()) forwarded?.close();
+    closeForwards(entry);
   });
   await win.loadURL(connection.url);
   return { label: connection.label, url: connection.url };
 }
+function closeForwards(entry) {
+  for (const pending of entry.forwards.values()) void pending.then((forwarded) => forwarded?.close());
+  entry.forwards.clear();
+}
 function closeRemotes() {
   for (const entry of remoteWindows.values()) {
     entry.connection.close();
-    for (const forwarded of entry.forwards.values()) forwarded?.close();
+    closeForwards(entry);
   }
 }
 const openOutside = (url) => {
@@ -558,7 +562,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   // D12: other computers. Only the main window starts them; each remote window may forward its own previews.
   ipcMain.on("window-remote", (event) => {
     const entry = remoteWindows.get(event.sender.id);
-    event.returnValue = entry ? entry.connection.label : null;
+    event.returnValue = entry ? { label: entry.connection.label, kind: entry.target.kind } : null;
   });
   ipcMain.handle("remote-targets", (event) => (fromWorkspace(event) ? remote.listTargets() : []));
   ipcMain.handle("remote-open", (event, target) => {
@@ -570,12 +574,21 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   });
   ipcMain.handle("remote-forward", async (event, port) => {
     const entry = remoteOf(event);
-    const wanted = Math.floor(Number(port));
-    if (!entry || entry.target.kind !== "ssh" || entry.forwards.has(wanted)) return false;
-    const forwarded = await remote.forward(entry.target, wanted).catch(() => null);
-    entry.forwards.set(wanted, forwarded);
-    forwarded?.child.on("close", () => entry.forwards.get(wanted) === forwarded && entry.forwards.delete(wanted));
-    return !!forwarded;
+    if (!entry || entry.target.kind !== "ssh" || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    let pending = entry.forwards.get(port);
+    if (!pending) {
+      const forget = () => entry.forwards.get(port) === pending && entry.forwards.delete(port);
+      pending = remote.forward(entry.target, port).then((forwarded) => {
+        forwarded.child.once("close", forget);
+        return forwarded;
+      }, () => {
+        forget();
+        return null;
+      });
+      entry.forwards.set(port, pending);
+    }
+    const forwarded = await pending;
+    return entry.forwards.get(port) === pending ? forwarded?.port ?? null : null;
   });
   ipcMain.handle("pick-folder", async (_event, title) => {
     const result = await dialog.showOpenDialog(win, { title: typeof title === "string" && title ? title.slice(0, 100) : "Choose your project folder", properties: ["openDirectory"] });

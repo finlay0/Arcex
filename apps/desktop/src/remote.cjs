@@ -328,17 +328,45 @@ async function connect(rawTarget, { resources, port: preferred, status = () => {
   throw lastError;
 }
 
-/** Forwards one more port from the other computer (a running app's address) to the same port here, for previews. */
-function forward(rawTarget, port) {
+/** Forwards a running app's port to a loopback port here, using the same number when available. */
+async function forward(rawTarget, port) {
   const target = targetOf(rawTarget);
-  if (target.kind !== "ssh") return Promise.resolve(null);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) return Promise.reject(new Error("Only ports from 1024 up can be forwarded."));
-  return portFree(port).then((free) => {
-    if (!free) return null;
-    const { file, args } = commandOn(target, [], ["-N", "-o", "ExitOnForwardFailure=yes", "-L", `${port}:127.0.0.1:${port}`]);
-    const child = spawn(file, args, { windowsHide: true, stdio: "ignore" });
-    return { close: () => child.kill(), child };
-  });
+  if (target.kind !== "ssh") return null;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("That preview has an invalid port.");
+  let preferred = port >= 1024 ? port : undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const local = await freePort(preferred);
+    const { file, args } = commandOn(target, ["sh", "-s"], ["-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${local}:127.0.0.1:${port}`]);
+    try {
+      return await new Promise((resolve, reject) => {
+        const child = spawn(file, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+        const timer = setTimeout(() => {
+          child.kill();
+          reject(new Error("The SSH preview took too long to connect."));
+        }, 20_000);
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (chunk) => {
+          out = (out + chunk).slice(-4000);
+          if (!out.includes("ARCEX_FORWARD_READY")) return;
+          clearTimeout(timer);
+          resolve({ port: local, child, close: () => child.kill() });
+        });
+        child.stderr.on("data", (chunk) => (err = (err + chunk).slice(-4000)));
+        child.on("error", (error) => reject(new Error(plainError(target, error.message))));
+        child.on("close", () => {
+          clearTimeout(timer);
+          reject(Object.assign(new Error(plainError(target, err)), { portInUse: /Address already in use/i.test(err) }));
+        });
+        // SSH runs this only once its forwarding listener is ready. Keep the connection open until closed here.
+        child.stdin.on("error", () => {});
+        child.stdin.write("echo ARCEX_FORWARD_READY\ncat >/dev/null\n");
+      });
+    } catch (error) {
+      if (!error.portInUse || attempt === 2) throw error;
+      preferred = undefined;
+    }
+  }
 }
 
 // ── What can be connected to.

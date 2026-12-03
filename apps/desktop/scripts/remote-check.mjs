@@ -1,13 +1,17 @@
 // Checks D12 against a real other computer: `node apps/desktop/scripts/remote-check.mjs ssh <host>` or `... wsl <distro>`.
-// Needs the staged build (`pnpm -C apps/desktop package --stage-only`). Run by .github/workflows/remote.yml; it opens no
-// window and sends no agent messages.
+// Needs the staged build (`pnpm -C apps/desktop package --stage-only`). .github/workflows/remote.yml also runs
+// this script as an Electron entry point for the SSH desktop check, with both windows hidden.
 //
 // 1. The first connection copies Arcex there, starts its engine and serves the client through the tunnel.
 // 2. The engine answers as the other computer: its own home folder, its folders, a terminal running there.
 // 3. Closing stops the engine there; the second connection reuses the copy; a refused sign-in reads plainly.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -71,6 +75,118 @@ function enginesLeft() {
   return spawnSync(file, args, { encoding: "utf8" }).stdout.trim();
 }
 
+async function eventually(get, description) {
+  for (let tries = 0; tries < 160; tries++) {
+    const result = await get();
+    if (result) return result;
+    await wait(250);
+  }
+  throw new Error(description);
+}
+
+async function desktopCheck() {
+  assert.equal(kind, "ssh");
+  assert.equal(process.env.ARCEX_HIDDEN, "1");
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "arcex-remote-window-"));
+  process.env.ARCEX_USER_DATA = path.join(scratch, "window");
+  process.env.ARCEX_DATA_DIR = path.join(scratch, "local");
+  const { app, BrowserWindow } = require("electron");
+  require("../src/main.cjs");
+  const deadline = setTimeout(() => {
+    console.error("The hidden desktop check exceeded five minutes");
+    app.exit(1);
+  }, 300_000);
+  const marker = `Remote HTTP preview ${randomUUID()}`;
+  const server = createServer((req, res) => {
+    if (req.url !== "/test?from=remote") return res.writeHead(404).end("missing");
+    res.writeHead(200, { "content-type": "text/html" }).end(`<h1>${marker}</h1>`);
+  });
+  let win;
+  let rpc;
+  let project;
+  let exit = 0;
+  try {
+    await app.whenReady();
+    const main = await eventually(() => BrowserWindow.getAllWindows()[0], "The real main window didn't open");
+    assert.equal(main.isVisible(), false, "the main window is hidden");
+    await eventually(
+      () => main.webContents.executeJavaScript("!!document.querySelector('header.top h1') && typeof window.arcex?.openRemote === 'function'").catch(() => false),
+      "The main window didn't render the client with the remote bridge",
+    );
+    const opened = await main.webContents.executeJavaScript(`window.arcex.openRemote(${JSON.stringify(target)})`);
+    win = BrowserWindow.getAllWindows().find((window) => window !== main);
+    assert.ok(win, "openRemote opened a second desktop window");
+    assert.equal(win.isVisible(), false, "the remote window is hidden");
+    assert.equal(win.webContents.getURL(), opened.url);
+    assert.equal(win.getTitle(), `Arcex · ${name}`);
+    const label = await eventually(
+      () => win.webContents.executeJavaScript("document.querySelector('header.top .machine')?.textContent.trim()"),
+      "The remote window didn't render the computer header",
+    );
+    assert.equal(label, name);
+    console.log(`desktop: the second window rendered the client and computer header for ${label}`);
+
+    // The SSH server is on this runner. Its HTTP fixture occupies the same local port the preview requests.
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const { port } = server.address();
+    rpc = client(opened.url);
+    project = await rpc.call("project.create", { goal: "", cwd: scratch });
+    await rpc.call("project.setPreview", { projectId: project.id, url: `http://127.0.0.1:${port}/test?from=remote` });
+    await eventually(() => win.webContents.executeJavaScript(`
+      (() => {
+        const button = document.querySelector(${JSON.stringify(`[aria-label="New thread in ${project.name}"]`)});
+        if (!button) return false;
+        button.click();
+        return true;
+      })()
+    `), "The remote client's project didn't appear");
+    await eventually(() => win.webContents.executeJavaScript(`
+      (() => {
+        const button = document.querySelector('header.top [aria-label="Browser"]');
+        if (!button) return false;
+        button.click();
+        return true;
+      })()
+    `), "The remote client's Browser tab didn't appear");
+    const iframe = await eventually(
+      () => win.webContents.executeJavaScript("document.querySelector('iframe[name=arcex-preview]')?.src"),
+      "The Browser tab didn't load an SSH preview",
+    );
+    const address = new URL(iframe);
+    assert.notEqual(Number(address.port), port, "the tab uses a forwarded port instead of the occupied one");
+    assert.equal(await win.webContents.executeJavaScript(`window.arcex.forwardPort(${port})`), Number(address.port), "the bridge reuses the active forward");
+    await eventually(async () => {
+      const frame = win.webContents.mainFrame.frames.find((candidate) => candidate.url === iframe);
+      return frame?.executeJavaScript("document.querySelector('h1')?.textContent === " + JSON.stringify(marker)).catch(() => false);
+    }, "The Browser iframe didn't render the HTTP content through SSH");
+    console.log(`desktop: Browser rendered remote HTTP content through SSH on ${address.port} while ${port} was occupied`);
+    await rpc.call("project.remove", { projectId: project.id });
+    project = null;
+    rpc.close();
+    rpc = null;
+    win.close();
+    assert.ok(await gone(iframe), "closing the remote window stops the preview tunnel");
+    assert.ok(await gone(opened.url), "closing the remote window stops the engine tunnel");
+  } catch (error) {
+    exit = 1;
+    console.error(error);
+  } finally {
+    if (project && rpc) void rpc.call("project.remove", { projectId: project.id }).catch(() => {});
+    rpc?.close();
+    if (win && !win.isDestroyed()) win.destroy();
+    server.close();
+    clearTimeout(deadline);
+    app.exit(exit);
+  }
+}
+
+if (process.versions.electron) await desktopCheck();
+else await remoteCheck();
+
+async function remoteCheck() {
 const firstLines = [];
 let started = Date.now();
 const first = await remote.connect(target, { resources, status: (line) => (firstLines.push(line), console.log(`  ${line}`)) }).catch((error) => {
@@ -140,3 +256,4 @@ if (kind === "ssh") {
   assert.match(refused ?? "", /asked for a password or a key/);
 }
 console.log("remote check passed");
+}

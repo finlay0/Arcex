@@ -2781,26 +2781,39 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
     setRecent(list);
   }, [project.id, project.previewUrl]);
   // Whether anything answers there, so a stopped app shows a way to start it instead of a blank page (P11).
-  const [reach, setReach] = useState<"checking" | "yes" | "no">("checking");
+  const [reach, setReach] = useState<"checking" | "yes" | "no" | "forward-failed">("checking");
+  const [forwarded, setForwarded] = useState<{ source: string; nonce: number; url: string } | null>(null);
+  const preview = project.previewUrl ? new URL(project.previewUrl) : null;
+  const needsForward = !!(window.arcex?.forwardPort && preview && (preview.hostname === "localhost" || preview.hostname === "127.0.0.1"));
+  const previewUrl = needsForward
+    ? forwarded?.source === project.previewUrl && forwarded.nonce === nonce ? forwarded.url : null
+    : project.previewUrl;
   const [waking, setWaking] = useState(false);
   const processes = useStore().processes;
   const [devScript, setDevScript] = useState<string | null>(null);
   useEffect(() => {
-    if (!project.previewUrl) return;
+    const source = project.previewUrl;
+    if (!source) return;
     let current = true;
     setReach("checking");
     call("project.probePreview", { projectId: project.id })
       .then(async (result) => {
-        // D12: over SSH, the other computer's running app is brought to the same port here before the page loads.
-        const local = /^https?:\/\/(localhost|127\.0\.0\.1)(?::(\d+))?/i.exec(project.previewUrl ?? "");
-        if (result.reachable && local && window.arcex?.forwardPort) await window.arcex.forwardPort(Number(local[2] ?? 80)).catch(() => false);
+        if (result.reachable && needsForward) {
+          const url = new URL(source);
+          const port = await window.arcex!.forwardPort!(Number(url.port || (url.protocol === "https:" ? 443 : 80)));
+          if (!current) return;
+          if (!port) return setReach("forward-failed");
+          url.hostname = "127.0.0.1";
+          url.port = String(port);
+          setForwarded({ source, nonce, url: url.href });
+        }
         if (current) setReach(result.reachable ? "yes" : "no");
       })
-      .catch(() => current && setReach("yes"));
+      .catch(() => current && setReach(needsForward ? "forward-failed" : "yes"));
     return () => {
       current = false;
     };
-  }, [project.id, project.previewUrl, nonce]);
+  }, [project.id, project.previewUrl, nonce, needsForward]);
   useEffect(() => {
     if (reach !== "no") return;
     let current = true;
@@ -2865,9 +2878,9 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
     else setNonce((n) => n + 1);
   };
   const outside = () => {
-    if (!project.previewUrl) return;
-    if (window.arcex) window.arcex.openExternal(project.previewUrl);
-    else window.open(project.previewUrl, "_blank", "noopener");
+    if (!previewUrl) return;
+    if (window.arcex) window.arcex.openExternal(previewUrl);
+    else window.open(previewUrl, "_blank", "noopener");
   };
 
   return (
@@ -2915,11 +2928,11 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
             ...ZOOMS.map((value) => ({ label: `Page zoom ${Math.round(value * 100)}%`, checked: zoom === value, run: () => setZoom(value) })),
           ]}
         />
-        <button className="icon" aria-label="Open in your own browser" disabled={!project.previewUrl} onClick={outside}>
+        <button className="icon" aria-label="Open in your own browser" disabled={!previewUrl} onClick={outside}>
           <Icon name="out" />
         </button>
       </div>
-      {project.previewUrl && (
+      {previewUrl && (
         <p className="preview-help">If the preview is blank, check that the app is running or <button className="link" onClick={outside}>open it in your browser</button>.</p>
       )}
       {project.previewUrl ? (
@@ -2932,14 +2945,19 @@ function Browser({ project, found, fail }: { project: Project; found: string[]; 
               <button className="btn" onClick={() => setNonce((n) => n + 1)}>Try again</button>
             </div>
           </div>
-        ) : (
+        ) : reach === "forward-failed" ? (
+          <div className="bempty">
+            <b>Couldn't connect the SSH preview</b>
+            <button className="btn" onClick={() => setNonce((n) => n + 1)}>Try again</button>
+          </div>
+        ) : previewUrl ? (
           <>
           {finding && <PreviewFind key={nonce} close={() => setFinding(false)} />}
           <DeviceStage size={device} turned={turned} zoom={zoom}>
-            <iframe key={nonce} name="arcex-preview" src={project.previewUrl} title="Your running app" />
+            <iframe key={nonce} name="arcex-preview" src={previewUrl} title="Your running app" />
           </DeviceStage>
           </>
-        )
+        ) : <div className="bempty">Connecting the SSH preview…</div>
       ) : (
         <div className="bempty">
           <b>See your app while you build it</b>
