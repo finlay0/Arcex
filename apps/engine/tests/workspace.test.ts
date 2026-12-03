@@ -120,6 +120,10 @@ test("workspace preserves control and review information across ACP failures and
 
     await prompt("ignore cancellation");
     await waitForState(thread.id, "working");
+    // A reused session is marked working while Git takes its snapshot. Cancel only
+    // after this fixture receives the request that deliberately ignores cancellation.
+    for (let attempt = 0; attempt < 120 && !readFileSync(log, "utf8").includes("ignore cancellation"); attempt++) await delay(50);
+    assert.match(readFileSync(log, "utf8"), /ignore cancellation/);
     await call("thread.cancel", { threadId: thread.id });
     await assert.rejects(prompt("send too early"), /still working/);
     await waitForState(thread.id, "interrupted");
@@ -136,7 +140,7 @@ test("workspace preserves control and review information across ACP failures and
     assert.equal(existsSync(path.join(existing, ".git")), false);
     await assert.rejects(call("project.changes", { projectId: imported.id }), /no Git repository/);
     writeFileSync(path.join(project.cwd, "résumé [2026].txt"), "uncommitted text\n");
-    assert.deepEqual(await call("project.diff", { projectId: project.id, path: "résumé [2026].txt" }), { text: "+uncommitted text\n+" });
+    assert.deepEqual(await call("project.diff", { projectId: project.id, path: "résumé [2026].txt" }), { text: "+uncommitted text" });
 
     db.saveThread({ ...db.threads().find((entry) => entry.id === stopped.id)!, state: "working" });
     engine.close();
