@@ -94,6 +94,26 @@ try {
   await page.getByText("No active desktop sessions.", { exact: true }).waitFor();
   await open("/desktop/link");
   await heading("Connect Arcex desktop");
+  const accountApi = origin + "/api/v1/accounts";
+  const start = await context.request.post(accountApi + "/desktop/link");
+  assert.equal(start.status(), 201);
+  const link = await start.json();
+  await page.getByLabel("Device code").fill(link.code);
+  await page.getByRole("button", { name: "Approve this device" }).click();
+  await page.getByText("Device approved. Return to the Arcex desktop app.").waitFor();
+  const exchange = await context.request.post(accountApi + "/desktop/exchange", { data: { device: link.device } });
+  assert.equal(exchange.status(), 200);
+  const desktop = await exchange.json();
+  assert.equal(desktop.status, "connected");
+  const desktopStatus = () => context.request.get(accountApi + "/desktop/me", {
+    headers: { authorization: "Bearer " + desktop.token },
+  });
+  assert.equal((await desktopStatus()).status(), 200);
+  await open("/account/devices");
+  await page.getByRole("button", { name: "Sign out device" }).click();
+  await page.getByRole("button", { name: "Confirm sign out" }).click();
+  await page.getByText("No active desktop sessions.").waitFor();
+  assert.equal((await desktopStatus()).status(), 401);
   await open("/market");
   await heading("Market");
   const changesUrl = "**/api/v1/changes?*";
@@ -106,8 +126,25 @@ try {
   await page.unroute(changesUrl);
   await page.getByRole("button", { name: "Try again" }).click();
   await page.getByText("Nothing has changed yet", { exact: true }).waitFor();
+  await open("/owner/customers");
+  await page.getByText("Sign in with the owner's GitHub account.").waitFor();
+  // A separate, local-only account represents the owner after GitHub has verified its identity.
+  const adminSession = await context.request.post(origin + "/auth/dev/session", {
+    headers: { authorization: "Bearer ui-test-only", origin }, data: { handle: "ui-owner" },
+  });
+  assert.equal(adminSession.status(), 200);
+  const { userId } = await adminSession.json();
+  await db.prepare("INSERT INTO identities(provider,provider_id,user_id) VALUES ('github','fixture-owner',?)").bind(userId).run();
+  await open("/owner/customers");
+  await page.getByLabel("Search by name, handle, or email").fill("ui-fixture");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  const customer = page.getByRole("row").filter({ hasText: "ui-fixture" });
+  await customer.getByText("1 web · 0 desktop").waitFor();
+  await customer.getByRole("button", { name: "Revoke sessions" }).click();
+  await customer.getByRole("button", { name: "Confirm sign out" }).click();
+  await customer.getByText("0 web · 0 desktop").waitFor();
   assert.deepEqual(errors, []);
-  console.log("Developer key creation and revocation, devices, desktop linking entry, Market and Updates retry passed.");
+  console.log("Developer keys, device approval and revocation, owner search and session revocation, Market and Updates retry passed.");
 } finally {
   await browser?.close();
   await vite?.close();
