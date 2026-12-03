@@ -17,6 +17,8 @@ export const nextWorkInput = z
   .strict();
 
 const RELEVANCE = "json_extract(r.assessment_json,'$.relevance')";
+// Candidate registration gives the canonical product URL its own public-page source.
+const HOMEPAGE_SOURCE = "s.kind='public_page' AND s.lane='http' AND s.url=p.url";
 // Draft evidence behind anything a public product page shows: funnels, paywalls,
 // ads/creators, pricing and distribution scans.
 const UNREVIEWED_DEEP_EVIDENCE = `EXISTS(SELECT 1 FROM evidence e WHERE e.product_id=p.id AND e.status='draft' AND (
@@ -63,13 +65,13 @@ export async function nextWork(
   const rows = await db
     .prepare(
       `SELECT p.id,p.name,p.url,p.domain,p.category,p.description,p.status,r.assessment_json,r.deep_checked_at,
-        (SELECT max(s.last_checked_at) FROM sources s WHERE s.product_id=p.id AND s.lane='http' AND s.failure_streak=0) homepage_checked_at
+        (SELECT max(s.last_checked_at) FROM sources s WHERE s.product_id=p.id AND ${HOMEPAGE_SOURCE} AND s.failure_streak=0) homepage_checked_at
        FROM products p JOIN research_profiles r ON r.product_id=p.id
        WHERE p.id IN (${ids.map(() => "?").join(",")}) ORDER BY r.updated_at,p.id`,
     )
     .bind(...ids)
     .all<
-      Record<string, unknown> & { id: string; assessment_json: string | null }
+      Record<string, unknown> & { id: string; assessment_json: string | null; homepage_checked_at: string | null }
     >();
   return {
     task: input.task,
@@ -121,7 +123,9 @@ export async function finishWork(
   if (input.task === "deep")
     await db
       .prepare(
-        "UPDATE sources SET next_run_at=?1 WHERE product_id=?2 AND lane='http' AND enabled=1 AND next_run_at>?1 AND (last_checked_at IS NULL OR last_checked_at<?3)",
+        `UPDATE sources AS s SET next_run_at=?1 WHERE product_id=?2 AND EXISTS
+          (SELECT 1 FROM products p WHERE p.id=s.product_id AND ${HOMEPAGE_SOURCE})
+          AND enabled=1 AND next_run_at>?1 AND (last_checked_at IS NULL OR last_checked_at<?3 OR failure_streak>0)`,
       )
       .bind(time, input.productId, later(-HOMEPAGE_MAX_AGE_DAYS * 86400))
       .run();
@@ -279,7 +283,8 @@ export async function recordReviewDecision(
     );
   const homepage = await db
     .prepare(
-      "SELECT 1 FROM sources WHERE product_id=? AND lane='http' AND failure_streak=0 AND last_checked_at>=? LIMIT 1",
+      `SELECT 1 FROM sources s JOIN products p ON p.id=s.product_id
+       WHERE p.id=? AND ${HOMEPAGE_SOURCE} AND s.failure_streak=0 AND s.last_checked_at>=? LIMIT 1`,
     )
     .bind(input.productId, later(-HOMEPAGE_MAX_AGE_DAYS * 86400))
     .first();

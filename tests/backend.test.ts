@@ -2270,8 +2270,12 @@ test("Arcex backend: permissions, publication, community, jobs and billing", asy
           task: "deep",
           summary: "Pricing page and homepage covered; no ads found.",
         });
+        // A healthy secondary page is not evidence that the canonical homepage is up.
+        await env.DB.prepare(
+          "INSERT INTO sources(id,product_id,name,url,kind,next_run_at,created_at,last_checked_at) VALUES (?,?,?,?,'public_page',?5,?5,?5)",
+        ).bind("queue-pricing", id, "Pricing", "https://queue-app.dev/pricing", new Date().toISOString()).run();
         const first = await nextWork(env.DB, { task: "review", limit: 10 });
-        assert.ok(first.items.some((p) => p.id === id));
+        assert.equal(first.items.find((p) => p.id === id)?.homepage_checked_at, null);
         const second = await nextWork(env.DB, { task: "review", limit: 10 });
         assert.ok(!second.items.some((p) => p.id === id));
         const decision = {
@@ -2295,7 +2299,7 @@ test("Arcex backend: permissions, publication, community, jobs and billing", asy
           /Homepage has no successful check/,
         );
         await env.DB.prepare(
-          "UPDATE sources SET last_checked_at=? WHERE product_id=? AND lane='http'",
+          "UPDATE sources SET last_checked_at=? WHERE product_id=? AND url=(SELECT url FROM products WHERE id=?2)",
         )
           .bind(new Date().toISOString(), id)
           .run();
