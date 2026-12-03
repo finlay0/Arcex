@@ -11,6 +11,24 @@ const remote = require("./remote.cjs");
 // Installed, the engine and the client sit in the app's resources folder and Arcex.exe runs the engine in Node mode.
 // From source, the engine runs through the system's Node with tsx, and Update pulls and rebuilds this checkout.
 const packaged = app.isPackaged;
+const desktopDir = path.resolve(__dirname, "..");
+// Installed copies use the icon embedded in Arcex.exe. A source launch needs its own icon and
+// taskbar identity because it runs from the shared Electron executable.
+const sourceWindows = process.platform === "win32" && !packaged;
+const windowsAppId = sourceWindows ? "dev.arcex.app.dev" : "dev.arcex.app";
+const sourceWindowsIcon = sourceWindows ? { icon: path.join(desktopDir, "resources", "icon.ico") } : {};
+if (process.platform === "win32") app.setAppUserModelId(windowsAppId);
+
+function setSourceTaskbarDetails(win) {
+  if (!sourceWindows) return;
+  win.setAppDetails({
+    appId: windowsAppId,
+    appIconPath: sourceWindowsIcon.icon,
+    relaunchCommand: `"${process.execPath}" "${desktopDir}"`,
+    relaunchDisplayName: "Arcex",
+  });
+}
+
 // Installed, the engine keeps its data in %APPDATA%\Arcex; the window's own browser data goes in a folder of its own
 // there, so the two never mix. ARCEX_USER_DATA moves it, which tests use to stay apart from a real copy.
 if (process.env.ARCEX_USER_DATA) app.setPath("userData", process.env.ARCEX_USER_DATA);
@@ -296,6 +314,7 @@ async function openRemote(raw, status) {
   }
   const connection = await connectRemote(target, status);
   const win = new BrowserWindow({
+    ...sourceWindowsIcon,
     width: 1440,
     height: 900,
     minWidth: 1100,
@@ -309,6 +328,7 @@ async function openRemote(raw, status) {
       : { titleBarOverlay: { color: "#0e0e10", symbolColor: "#f4f4f5", height: 63 } }),
     webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
   });
+  setSourceTaskbarDetails(win);
   win.setMenuBarVisibility(false);
   const entry = { key, target, connection, win, working: 0, forwards: new Map(), closeConfirmed: false };
   remoteWindows.set(win.webContents.id, entry);
@@ -440,6 +460,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     ? { x: Math.round(saved.x), y: Math.round(saved.y), width: Math.round(saved.width), height: Math.round(saved.height) }
     : { width: 1440, height: 900 };
   const win = new BrowserWindow({
+    ...sourceWindowsIcon,
     ...place,
     minWidth: 1100,
     minHeight: 680,
@@ -456,6 +477,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     // plugins: Chromium's PDF viewer, for PDF previews in the file viewer (P8).
     webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
   });
+  setSourceTaskbarDetails(win);
   win.setMenuBarVisibility(false);
   if (saved?.maximized && place.x !== undefined) win.maximize();
   mainWindow = win;
@@ -671,6 +693,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
+          ...sourceWindowsIcon,
           width: 560,
           height: 780,
           minWidth: 360,
@@ -687,6 +710,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     return { action: "deny" };
   });
   win.webContents.on("did-create-window", (child) => {
+    setSourceTaskbarDetails(child);
     panelWindows.add(child);
     child.setMenuBarVisibility(false);
     child.webContents.setWindowOpenHandler(({ url }) => {
