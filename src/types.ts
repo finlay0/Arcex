@@ -2,7 +2,13 @@ import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 
 export type Bindings = {
   [
-    K in keyof Omit<Env, "ADMIN_TOKEN" | "COLLECTOR_TOKEN" | "DEV_AUTH_TOKEN">
+    K in keyof Omit<
+      Env,
+      | "ADMIN_TOKEN"
+      | "COLLECTOR_TOKEN"
+      | "DEV_AUTH_TOKEN"
+      | "EMAIL_AUTH_ENABLED"
+    >
   ]: Env[K] extends string ? string : Env[K];
 } & {
   ADMIN_TOKEN?: string;
@@ -16,6 +22,7 @@ export type Bindings = {
   GITHUB_AUTH_ORIGIN?: string;
   RESEND_API_KEY?: string;
   RESEND_SENDER_VERIFIED?: string;
+  EMAIL_AUTH_ENABLED?: string;
   EMAIL_ALERTS_ENABLED?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;

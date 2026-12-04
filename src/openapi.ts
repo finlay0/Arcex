@@ -424,6 +424,26 @@ export const openapi = {
       get: operation("Start Google, GitHub or X OAuth"),
     },
     "/auth/{provider}/callback": { get: operation("OAuth callback") },
+    "/auth/email/request": {
+      post: {
+        summary: "Request a one-time sign-in code for the current browser",
+        responses: {
+          "202": { description: "Code accepted for sending" },
+          "429": { description: "Sending or request limit reached" },
+          "503": { description: "Email sign-in unavailable" },
+        },
+      },
+    },
+    "/auth/email/verify": {
+      post: {
+        summary: "Verify a code in the requesting browser and create a session",
+        responses: {
+          "200": { description: "Signed in" },
+          "401": { description: "Invalid or expired code" },
+          "409": { description: "Verified address is already used by another provider" },
+        },
+      },
+    },
     "/auth/logout": { post: operation("Revoke current session", "user") },
     "/api/v1/radar": {
       get: operation(

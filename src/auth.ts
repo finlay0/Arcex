@@ -4,6 +4,8 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { z } from "zod";
 import type { AppEnv, Bindings } from "./types";
 import { googleIdentity, googleNonce, safeReturnTo } from "./google-identity";
+import { BROWSER_SESSION_SECONDS, setBrowserSession } from "./browser-session";
+import { emailAuth, emailSignInEnabled } from "./email-auth";
 import { now, later } from "./types";
 import {
   fail,
@@ -135,7 +137,7 @@ async function createSession(db: D1Database, userId: string) {
   const token = randomToken();
   await db
     .prepare("INSERT INTO sessions VALUES (?,?,?)")
-    .bind(await sha256(token), userId, later(86400 * 14))
+    .bind(await sha256(token), userId, later(BROWSER_SESSION_SECONDS))
     .run();
   return token;
 }
@@ -182,6 +184,7 @@ function providerConfig(
   };
 }
 export const auth = new Hono<AppEnv>();
+auth.route("/email", emailAuth);
 auth.get("/providers", (c) =>
   c.json({
     providers: [
@@ -193,6 +196,7 @@ auth.get("/providers", (c) =>
         id: "github",
         configured: !!(c.env.GITHUB_CLIENT_ID && c.env.GITHUB_CLIENT_SECRET),
       },
+      { id: "email", configured: emailSignInEnabled(c.env) },
       { id: "x", configured: !!(c.env.X_CLIENT_ID && c.env.X_CLIENT_SECRET) },
     ],
   }),
@@ -272,14 +276,15 @@ auth.get("/:provider/callback", async (c) => {
     .parse(c.req.param("provider"));
   const config = providerConfig(c.env, provider, new URL(c.req.url).origin),
     state = c.req.query("state"),
-    code = c.req.query("code");
+    code = c.req.query("code"),
+    providerError = c.req.query("error");
   const cookie = getCookie(c, "arcex_oauth");
   if (
     !state ||
     !cookie ||
-    !code ||
+    (!code && !providerError) ||
     state.length > 200 ||
-    code.length > 2000 ||
+    (code && code.length > 2000) ||
     !(await secretsEqual(state, cookie))
   )
     fail(400, "Invalid OAuth state");
@@ -290,6 +295,20 @@ auth.get("/:provider/callback", async (c) => {
     .first<{ verifier: string; return_to: string }>();
   deleteCookie(c, "arcex_oauth", { path: "/auth" });
   if (!record) fail(400, "OAuth state expired or already used");
+  const destination = new URL(
+    safeReturnTo(record.return_to, c.env.APP_ORIGIN),
+    c.env.APP_ORIGIN,
+  );
+  const accountPage = [
+    "/desktop/link",
+    "/account/devices",
+    "/owner/customers",
+  ].includes(destination.pathname);
+  if (!code) {
+    if (!accountPage) fail(400, "Sign-in was cancelled");
+    destination.hash = "signInError=cancelled";
+    return c.redirect(destination.toString());
+  }
   const body = new URLSearchParams({
     client_id: config.clientId,
     code,
@@ -411,29 +430,26 @@ auth.get("/:provider/callback", async (c) => {
     .bind(provider, providerId)
     .first<{ user_id: string }>();
   const userId = existing?.user_id ?? `${provider}:${providerId}`;
-  await c.env.DB.batch([
+  const [saved] = await c.env.DB.batch([
     c.env.DB.prepare(
-      "INSERT INTO users(id,handle,name,email,avatar_url) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET handle=excluded.handle,name=excluded.name,email=COALESCE(excluded.email,users.email),avatar_url=excluded.avatar_url",
-    ).bind(userId, handle, name, email, avatar),
+      `INSERT INTO users(id,handle,name,email,avatar_url)
+       SELECT ?,?,?,?,? WHERE ? OR ? IS NULL OR NOT EXISTS(SELECT 1 FROM email_identities WHERE email=lower(?))
+       ON CONFLICT(id) DO UPDATE SET handle=excluded.handle,name=excluded.name,email=COALESCE(excluded.email,users.email),avatar_url=excluded.avatar_url`,
+    ).bind(userId, handle, name, email, avatar, existing ? 1 : 0, email, email),
     c.env.DB.prepare(
-      "INSERT INTO identities VALUES (?,?,?) ON CONFLICT(provider,provider_id) DO NOTHING",
+      "INSERT INTO identities SELECT ?,?,? WHERE changes()>0 ON CONFLICT(provider,provider_id) DO NOTHING",
     ).bind(provider, providerId, userId),
   ]);
+  if (!saved?.meta.changes) {
+    if (!accountPage)
+      fail(409, "That address is registered on Arcex. Continue with email.");
+    destination.hash = "signInError=use-email";
+    return c.redirect(destination.toString());
+  }
   // Provider tokens are deliberately discarded; only an opaque session is retained.
   const token = await createSession(c.env.DB, userId);
-  setCookie(c, "arcex_session", token, {
-    httpOnly: true,
-    secure: c.env.API_ORIGIN.startsWith("https:"),
-    sameSite: "Lax",
-    path: "/",
-    maxAge: 86400 * 14,
-  });
-  return c.redirect(
-    new URL(
-      safeReturnTo(record.return_to, c.env.APP_ORIGIN),
-      c.env.APP_ORIGIN,
-    ).toString(),
-  );
+  setBrowserSession(c, token);
+  return c.redirect(destination.toString());
 });
 auth.post("/dev/session", async (c) => {
   if (

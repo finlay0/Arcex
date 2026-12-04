@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type ReactNode } from "react";
-import { api, ApiError, errorMessage, fetchProviders, SIGN_IN_LABEL, signInUrl, useQuery } from "./api";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { api, ApiError, errorMessage, fetchConfiguredProviders, SIGN_IN_LABEL, signInUrl, useQuery } from "./api";
 
 type Profile = { user: { name: string; handle: string }; insider: boolean };
 type Device = { id: string; created_at: string; expires_at: string };
@@ -23,15 +23,117 @@ function Frame({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function SignIn({ owner = false }: { owner?: boolean }) {
-  const providers = useQuery(fetchProviders, []);
-  const available = providers.data?.filter((name) => !owner || name === "github");
+function EmailSignIn({ onComplete }: { onComplete(): void }) {
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const codeInput = useRef<HTMLInputElement>(null);
+  const cleanCode = code.replace(/[\s-]/g, "");
+  useEffect(() => {
+    if (sent) codeInput.current?.focus();
+  }, [sent]);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      if (sent) {
+        await api("/auth/email/verify", { method: "POST", body: { code: cleanCode, name } });
+        onComplete();
+      } else {
+        await api("/auth/email/request", { method: "POST", body: { email } });
+        setSent(true);
+      }
+    } catch (problem) {
+      setError(errorMessage(problem));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      {available?.map((name) => <a key={name} className="btn btn-primary" href={signInUrl(name)}>Continue with {SIGN_IN_LABEL[name]}</a>)}
+    <form className="flex max-w-sm flex-col gap-3" onSubmit={(event) => void submit(event)}>
+      {sent ? <>
+        <p role="status">Enter the 8-digit code sent to <b>{email.trim()}</b>. It expires in 10 minutes.</p>
+        <label className="grid gap-2">Email code
+          <input ref={codeInput} className={input + " font-mono"} value={code} autoComplete="one-time-code" inputMode="numeric"
+            maxLength={12} onChange={(event) => setCode(event.target.value)} required />
+        </label>
+        <label className="grid gap-2">Display name (optional for new accounts)
+          <input className={input} value={name} autoComplete="name" maxLength={80}
+            onChange={(event) => setName(event.target.value)} />
+        </label>
+      </> : (
+        <label className="grid gap-2">Email address
+          <input className={input} value={email} type="email" autoComplete="email" maxLength={254}
+            onChange={(event) => setEmail(event.target.value)} required />
+        </label>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="btn btn-primary" disabled={busy || (sent && !/^\d{8}$/.test(cleanCode))}>
+          {sent ? (busy ? "Verifying…" : "Continue") : (busy ? "Sending…" : "Send code")}
+        </button>
+        {sent && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
+          setCode("");
+          setError("");
+          setSent(false);
+        }}>Request another code</button>}
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+
+function SignIn({ owner = false, onComplete }: { owner?: boolean; onComplete?(): void }) {
+  const providers = useQuery(fetchConfiguredProviders, []);
+  const destination = new URL(location.href);
+  const fragment = new URLSearchParams(destination.hash.slice(1));
+  const requested = destination.pathname === "/desktop/link"
+    ? fragment.get("provider") ?? destination.searchParams.get("provider")
+    : null;
+  const signInError = fragment.get("signInError") ?? destination.searchParams.get("signInError");
+  for (const key of ["provider", "signInError"]) {
+    destination.searchParams.delete(key);
+    if (fragment.has(key)) {
+      fragment.delete(key);
+      destination.hash = fragment.toString();
+    }
+  }
+  const returnTo = destination.pathname + destination.search + destination.hash;
+  const available = providers.data?.filter((name): name is "google" | "github" =>
+    name === "github" || (!owner && name === "google"));
+  const emailAvailable = !owner && providers.data?.includes("email");
+  const [showEmail, setShowEmail] = useState(requested === "email" || signInError === "use-email");
+  const started = useRef(false);
+  const redirect = !signInError && (requested === "google" || requested === "github")
+    && available?.includes(requested) ? signInUrl(requested, returnTo) : null;
+  useEffect(() => {
+    if (redirect && !started.current) {
+      started.current = true;
+      location.replace(redirect);
+    }
+  }, [redirect]);
+  return (
+    <div className="flex flex-col items-start gap-3">
       {providers.loading && <p role="status" className="text-t2">Checking sign-in options…</p>}
       {!!providers.error && <p role="alert" className="text-t2">{errorMessage(providers.error)} <button className="btn btn-ghost" onClick={providers.reload}>Retry</button></p>}
-      {!providers.loading && !providers.error && !available?.length && <p role="status" className="text-t2">Sign-in is unavailable right now.</p>}
+      {redirect && <p role="status" className="text-t2">Opening {requested === "google" ? "Google" : "GitHub"}…</p>}
+      {signInError === "cancelled" && <p role="status">Sign-in was cancelled. Choose a method to try again.</p>}
+      {signInError === "use-email" && <p role="alert">{owner
+        ? "That GitHub account is unavailable for owner sign-in."
+        : "That address is registered on Arcex. Continue with email."}</p>}
+      {providers.data && requested && ["google", "github", "email"].includes(requested) && !providers.data.includes(requested) &&
+        <p role="status">That sign-in method is unavailable right now.</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        {available?.map((name) => <a key={name} className="btn btn-primary" href={signInUrl(name, returnTo)}>Continue with {SIGN_IN_LABEL[name]}</a>)}
+        {emailAvailable && <button type="button" className="btn btn-primary" aria-expanded={showEmail}
+          onClick={() => setShowEmail(!showEmail)}>Continue with email</button>}
+      </div>
+      {emailAvailable && showEmail && onComplete && <EmailSignIn onComplete={onComplete} />}
+      {!providers.loading && !providers.error && !available?.length && !emailAvailable &&
+        <p role="status" className="text-t2">Sign-in is unavailable right now.</p>}
     </div>
   );
 }
@@ -61,7 +163,7 @@ export function DesktopLinkPage() {
   return (
     <Frame title="Connect Arcex desktop">
       {profile.loading && <p role="status">Checking your account…</p>}
-      {profile.error instanceof ApiError && profile.error.status === 401 ? <SignIn /> :
+      {profile.error instanceof ApiError && profile.error.status === 401 ? <SignIn onComplete={profile.reload} /> :
         !!profile.error && <p role="alert">{errorMessage(profile.error)} <button className="btn btn-ghost" onClick={profile.reload}>Retry</button></p>}
       {done ? <p role="status">Device approved. Return to the Arcex desktop app.</p> : profile.data && (
         <form className="flex max-w-lg flex-col gap-4" onSubmit={(event) => void approve(event)}>
@@ -100,7 +202,7 @@ export function DevicesPage() {
   return (
     <Frame title="Connected desktop devices">
       {devices.loading && <p role="status">Loading devices…</p>}
-      {devices.error instanceof ApiError && devices.error.status === 401 ? <SignIn /> :
+      {devices.error instanceof ApiError && devices.error.status === 401 ? <SignIn onComplete={devices.reload} /> :
         !!devices.error && <p role="alert">{errorMessage(devices.error)} <button className="btn btn-ghost" onClick={devices.reload}>Retry</button></p>}
       {error && <p role="alert">{error}</p>}
       {!devices.loading && devices.data?.items.length === 0 && <p>No active desktop sessions.</p>}

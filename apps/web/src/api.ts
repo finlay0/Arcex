@@ -183,11 +183,15 @@ export type BlueprintExport = { title: string; spec: Record<string, unknown>; pa
 
 export type SignInProvider = "google" | "github";
 export const SIGN_IN_LABEL: Record<SignInProvider, string> = { google: "Google", github: "GitHub" };
-export async function fetchProviders(signal?: AbortSignal): Promise<SignInProvider[]> {
-  const result = await api<{ providers: { id: string; configured: boolean }[] }>("/auth/providers", { signal });
-  return result.providers.flatMap(({ id, configured }) => configured && (id === "google" || id === "github") ? [id] : []);
+export async function fetchConfiguredProviders(signal?: AbortSignal) {
+  const { providers } = await api<{ providers: { id: string; configured: boolean }[] }>("/auth/providers", { signal });
+  return providers.filter(({ configured }) => configured).map(({ id }) => id);
 }
-export const signInUrl = (provider: SignInProvider) => apiUrl(`/auth/${provider}/start?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
+export async function fetchProviders(signal?: AbortSignal): Promise<SignInProvider[]> {
+  return (await fetchConfiguredProviders(signal)).filter((id): id is SignInProvider => id === "google" || id === "github");
+}
+export const signInUrl = (provider: SignInProvider, returnTo = location.pathname + location.search + location.hash) =>
+  apiUrl(`/auth/${provider}/start?returnTo=${encodeURIComponent(returnTo)}`);
 
 export type TrafficMover = { slug: string; name: string; category: Category; rankNow: number | null; rankThen: number | null; comparedOn: string; change: number; tierNow: string };
 export type MarketMovers = { meaning: string; historyStartsOn: string | null; since: string | null; until: string | null; items: TrafficMover[] };
