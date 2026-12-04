@@ -10,6 +10,7 @@ import { contentOf, questionsOf, summaryOf } from "./questions.ts";
 import { createDirectory } from "./directory.ts";
 import { listEditors, openIn } from "./editors.ts";
 import { createProcesses } from "./processes.ts";
+import { createThreadSearch } from "./threadSearch.ts";
 import { createTerminals } from "./terminals.ts";
 import { listHooks, listSkills, toggleHook, toggleSkill } from "./skills.ts";
 import { branchInfo, checkoutPullRequest, createPullRequest, createRepository, githubSetup, listPullRequests, publishState, push, readPullRequest, pullRequestDiff, listIssues, readIssue } from "./github.ts";
@@ -306,6 +307,7 @@ export function createEngine(
 ) {
   const canRun = extras.canRun ?? (() => true);
   let settings = db.settings();
+  const search = createThreadSearch(about.dataDir);
   const speech = createSpeech(about.dataDir, (state) => emit({ event: "speech", speech: state }));
   const terminals = createTerminals({
     data: (id, data) => emit({ event: "terminal", id, data }),
@@ -1867,8 +1869,32 @@ export function createEngine(
       return { ok: true as const };
     },
 
-    "project.scripts"(params) {
-      return processes.scripts(projectOf(params.projectId).cwd);
+    async "project.scripts"(params) {
+      const project = projectOf(params.projectId);
+      return { ...await processes.scripts(project.cwd), commands: db.projectCommands(project.id) };
+    },
+
+    "project.saveCommand"(params) {
+      const project = projectOf(params.projectId);
+      const name = text(params.name, "name", 80).trim();
+      const command = text(params.command, "command", 4_000).trim();
+      if (!name || !command || /[\0\r\n]/.test(name + command)) throw new Error("Enter a name and a shell command on one line.");
+      const saved = { id: params.commandId === undefined ? randomUUID() : text(params.commandId, "command id", 80), name, command };
+      if (params.commandId === undefined) {
+        if (db.projectCommands(project.id).length >= 60) throw new Error("Remove a saved command before adding another.");
+        db.insertProjectCommand(project.id, saved);
+      } else db.updateProjectCommand(project.id, saved);
+      return saved;
+    },
+
+    "project.removeCommand"(params) {
+      const project = projectOf(params.projectId);
+      const commandId = text(params.commandId, "command id", 80);
+      if (processes.list(project.id).some((run) => run.commandId === commandId && run.state === "running")) {
+        throw new Error("Stop this command before removing it.");
+      }
+      db.removeProjectCommand(project.id, commandId);
+      return { ok: true as const };
     },
 
     "agents.limits": () => {
@@ -1935,6 +1961,14 @@ export function createEngine(
     "process.run"(params) {
       const project = projectOf(params.projectId);
       return processes.run(project.id, project.cwd, text(params.script, "script", 80));
+    },
+
+    "process.runCommand"(params) {
+      const project = projectOf(params.projectId);
+      const commandId = text(params.commandId, "command id", 80);
+      const command = db.projectCommands(project.id).find((entry) => entry.id === commandId);
+      if (!command) throw new Error("That command has gone.");
+      return processes.runCommand(project.id, project.cwd, command);
     },
 
     "process.stop"(params) {
@@ -2387,20 +2421,23 @@ export function createEngine(
       return { ok: true };
     },
 
-    "thread.search"(params) {
+    async "thread.search"(params) {
       const query = text(params.query, "search", 200).trim();
       if (query.length < 2) return [];
-      const found = new Map<string, string>();
-      for (const row of db.searchItems(query, 400)) {
-        if (found.has(row.threadId) || !threads.has(row.threadId)) continue;
-        // A short window around the first match, on one line.
-        const at = row.text.toLowerCase().indexOf(query.toLowerCase());
-        const start = Math.max(0, at - 40);
-        const snippet = `${start > 0 ? "…" : ""}${row.text.slice(start, at + query.length + 60).replace(/\s+/g, " ").trim()}${at + query.length + 60 < row.text.length ? "…" : ""}`;
-        found.set(row.threadId, snippet);
-        if (found.size >= 30) break;
-      }
-      return [...found].map(([threadId, snippet]) => ({ threadId, snippet }));
+      return (await search.global(query)).filter((row) => threads.has(row.threadId));
+    },
+
+    "thread.find"(params) {
+      const thread = threadOf(params.threadId);
+      const query = text(params.query, "search", 200).trim();
+      const live = lives.get(thread.id);
+      const transient = [live?.setup, live?.think?.item, live?.say].filter((item): item is NonNullable<typeof item> => !!item);
+      return query ? search.find(thread.id, query, transient) : { matches: [], limited: false };
+    },
+
+    "thread.findPage"(params) {
+      const thread = threadOf(params.threadId);
+      return db.pageAtItem(thread.id, text(params.itemId, "message", 160));
     },
 
     "thread.timeline"(params) {
@@ -2750,6 +2787,7 @@ ${question}`;
       clearInterval(scheduleClock);
       closeApps();
       speech.close();
+      search.close();
       processes.close();
       terminals.closeAll();
       for (const live of lives.values()) {

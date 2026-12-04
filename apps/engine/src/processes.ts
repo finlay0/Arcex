@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { ProcessInfo, ProjectScript } from "@arcex/contracts";
+import type { ProcessInfo, ProjectCommand, ProjectScript } from "@arcex/contracts";
 
 const OUTPUT_LIMIT = 200 * 1024;
 const MAX_RUNNING = 8;
@@ -46,7 +46,7 @@ export function createProcesses(options: { emit(info: ProcessInfo): void; onUrl(
     } catch {
       return { runner, scripts: [] };
     }
-    const found = (parsed as { scripts?: Record<string, unknown> }).scripts ?? {};
+    const found = (parsed as { scripts?: Record<string, unknown> } | null)?.scripts ?? {};
     const list = Object.entries(found)
       .filter((entry): entry is [string, string] => typeof entry[1] === "string" && SAFE_NAME.test(entry[0]))
       // Lifecycle hooks run by themselves around other scripts.
@@ -61,16 +61,21 @@ export function createProcesses(options: { emit(info: ProcessInfo): void; onUrl(
     if (!SAFE_NAME.test(script)) throw new Error("that script name can't be run");
     const { runner, scripts: listed } = await scripts(cwd);
     if (!listed.some((entry) => entry.name === script)) throw new Error(`this project has no "${script}" script`);
-    const already = [...all.values()].find((entry) => entry.info.projectId === projectId && entry.info.name === script && entry.info.state === "running");
+    return start(projectId, cwd, script, `${runner} run ${script}`);
+  }
+
+  function start(projectId: string, cwd: string, name: string, command: string, commandId?: string): ProcessInfo {
+    const already = [...all.values()].find(({ info }) => info.projectId === projectId && info.state === "running"
+      && (commandId ? info.commandId === commandId : !info.commandId && info.name === name));
     if (already) return { ...already.info };
     if ([...all.values()].filter((entry) => entry.info.state === "running").length >= MAX_RUNNING) throw new Error("stop one of the running scripts first");
 
-    const info: ProcessInfo = { id: randomUUID(), projectId, name: script, command: `${runner} run ${script}`, state: "running", exitCode: null, startedAt: Date.now(), endedAt: null, url: null };
+    const info: ProcessInfo = { id: randomUUID(), projectId, name, command, commandId, state: "running", exitCode: null, startedAt: Date.now(), endedAt: null, url: null };
     // `BROWSER=none` stops dev servers opening a browser window by themselves; the preview shows it instead.
     // The installed app runs the engine with ELECTRON_RUN_AS_NODE; the user's own app (perhaps an Electron one) must not.
     const { ELECTRON_RUN_AS_NODE: _asNode, ...own } = process.env;
     const env = { ...own, BROWSER: "none", FORCE_COLOR: "0", NO_COLOR: "1" };
-    const child = spawn(runner, ["run", script], { cwd, env, shell: true, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, { cwd, env, shell: true, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const entry: Running = { info, child, output: "", stopping: false };
     all.set(info.id, entry);
     // Only the latest runs are kept once they end.
@@ -123,6 +128,7 @@ export function createProcesses(options: { emit(info: ProcessInfo): void; onUrl(
   return {
     scripts,
     run,
+    runCommand: (projectId: string, cwd: string, command: ProjectCommand) => start(projectId, cwd, command.name, command.command, command.id),
     stop,
     list: (projectId?: string) => [...all.values()].map((entry) => ({ ...entry.info })).filter((info) => !projectId || info.projectId === projectId),
     output(id: string): string {

@@ -123,6 +123,7 @@ const bundle = (entry, outfile) => esbuild.buildSync({
 bundle(path.join(repo, "apps", "engine", "src", "main.ts"), path.join(engineDir, "dist", "main.js"));
 bundle(path.join(repo, "apps", "engine", "src", "backupWorker.mjs"), path.join(engineDir, "dist", "backupWorker.mjs"));
 bundle(path.join(repo, "apps", "engine", "src", "connector.mjs"), path.join(engineDir, "dist", "connector.mjs"));
+bundle(path.join(repo, "apps", "engine", "src", "threadSearchWorker.mjs"), path.join(engineDir, "dist", "threadSearchWorker.mjs"));
 for (const pkg of ["@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/codex-acp"]) {
   const dir = path.join(engineDir, "node_modules", pkg);
   const manifest = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));

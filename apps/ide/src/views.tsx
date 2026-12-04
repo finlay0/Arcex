@@ -2,7 +2,7 @@ import { chooseFolder } from "./FolderPicker.tsx";
 import { RunCard, SELECT_STEP } from "./Rail.tsx";
 import { ConnectorApp } from "./ConnectorApp.tsx";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import type { Agent, Attachment, Change, FileEntry, Item, Project, ProviderStatus, PublishState, PullRequestEntry, Requests, Thread } from "@arcex/contracts";
+import type { Agent, Attachment, Change, FileEntry, Item, Project, ProviderStatus, PublishState, PullRequestEntry, Requests, Thread, TimelinePage } from "@arcex/contracts";
 import { AccountRings } from "./PlanUsage.tsx";
 import { AgentChoices, ModelPicker, useAgentCommands, type Choice } from "./ModelPicker.tsx";
 import { Art } from "./Art.tsx";
@@ -235,7 +235,7 @@ function WorkGroup({ steps, live, children }: { steps: Step[]; live: boolean; ch
           const pending = step.status === "running" && live;
           const unconfirmed = (step.status === "running" && !live) || step.status === "interrupted";
           return (
-            <li key={step.id} className={step.status === "failed" || unconfirmed ? "bad" : pending ? "now" : undefined}>
+            <li key={step.id} data-find-item={step.id} className={step.status === "failed" || unconfirmed ? "bad" : pending ? "now" : undefined}>
               <StepNode state={pending ? "running" : step.status === "done" ? "done" : "failed"} />
               <span className="what">
                 {step.label}{unconfirmed ? " · Unconfirmed" : ""}
@@ -275,7 +275,7 @@ function SubagentSteps({ steps, live }: { steps: Step[]; live: boolean }) {
       </summary>
       <ul>
         {steps.map((step) => (
-          <li key={step.id} className={step.status === "failed" ? "bad" : undefined}>
+          <li key={step.id} data-find-item={step.id} className={step.status === "failed" ? "bad" : undefined}>
             {step.status === "running" && live ? <Loader work /> : <Icon name={step.status === "done" ? "check" : step.status === "running" ? "dots" : "x"} />}
             <span className="what">{step.label}</span>
           </li>
@@ -300,14 +300,14 @@ function PlanList({ plan, docked }: { plan: Plan; docked: boolean }) {
   );
   if (docked) {
     return (
-      <div className="plan docked" aria-label="The agent's plan">
+      <div className="plan docked" data-find-item={plan.id} aria-label="The agent's plan">
         <span className="label">Plan · {done} of {plan.entries.length}</span>
         {list}
       </div>
     );
   }
   return (
-    <details className="work plan">
+    <details className="work plan" data-find-item={plan.id}>
       <summary><span>Plan · {done} of {plan.entries.length} done</span><Icon name="chev" /></summary>
       {list}
     </details>
@@ -321,7 +321,7 @@ const duration = (seconds: number) => (seconds < 60 ? `${seconds}s` : `${Math.fl
 /** The agent's reasoning, folded. "Thinking" while it streams, "Thought for 12s" after. */
 function ThinkRow({ item }: { item: Extract<Item, { kind: "think" }> }) {
   return (
-    <details className="work think">
+    <details className="work think" data-find-item={item.id}>
       <summary>
         <span>{item.seconds === null ? "Thinking" : `Thought for ${duration(item.seconds)}`}</span>
         <Icon name="chev" />
@@ -371,26 +371,26 @@ function TurnView({ thread, turn, live, last, preview, actions, edit }: { thread
       {turn.user !== null && turn.user !== "" && <YouMessage thread={thread} turn={turn} edit={edit} />}
       {blocks.map((block, index) => {
         if (block.kind === "work") return <WorkGroup key={block.id} steps={block.steps} children={children} live={live && index === blocks.length - 1} />;
-        if (block.kind === "say") return <Reply key={block.id} text={block.text} lead={block.id === firstSay} />;
+        if (block.kind === "say") return <Reply key={block.id} itemId={block.id} text={block.text} lead={block.id === firstSay} />;
         if (block.kind === "app") return <ConnectorApp key={block.id} thread={thread} step={block.step} addToDraft={(text) => window.dispatchEvent(new CustomEvent(ADD_TO_DRAFT, { detail: { text, threadId: thread.id } }))} />;
         // A question waiting on the user sits above the message box. Here it shows once it's settled.
         if (block.kind === "ask") return live && thread.state === "needs_you" && !block.answer ? null : <AskCard key={block.id} thread={thread} item={block} actions={actions} active={false} />;
-        if (block.kind === "error") return <p key={block.id} className="oops">{block.text}</p>;
-        if (block.kind === "question") return live && thread.state === "needs_you" && !block.answer ? null : <p key={block.id} className="answered">{block.title} · {block.answer ?? "Request closed"}</p>;
-        if (block.kind === "note") return <p key={block.id} className="note">{block.text}</p>;
+        if (block.kind === "error") return <p key={block.id} className="oops" data-find-item={block.id}>{block.text}</p>;
+        if (block.kind === "question") return live && thread.state === "needs_you" && !block.answer ? null : <p key={block.id} className="answered" data-find-item={block.id}>{block.title} · {block.answer ?? "Request closed"}</p>;
+        if (block.kind === "note") return <p key={block.id} className="note" data-find-item={block.id}>{block.text}</p>;
         if (block.kind === "suggest") return <SuggestCard key={block.id} thread={thread} item={block} fail={actions.fail} />;
         if (block.kind === "wrap") return <WrapUp key={block.id} thread={thread} item={block} last={last} />;
         if (block.kind === "think") return <ThinkRow key={block.id} item={block} />;
         if (block.kind === "end") return null;
         if (block.kind === "result" && block.changes && block.snapshots) return <TurnChanges key={block.id} thread={thread} item={block} last={last} preview={preview} fail={actions.fail} />;
         return (
-          <p key={block.id} className="outcome">
+          <p key={block.id} className="outcome" data-find-item={block.id}>
             <Icon name="check" /> Changed {plural(block.files.length, "file")} <span>{block.files.map((file) => file.split(/[\\/]/).pop()).join(", ")}</span>
           </p>
         );
       })}
       {!live && turn.plan && <PlanList plan={turn.plan} docked={false} />}
-      {!live && end?.kind === "end" && end.seconds >= 1 && <p className="ended">{ENDINGS[end.outcome]} {duration(end.seconds)}</p>}
+      {!live && end?.kind === "end" && end.seconds >= 1 && <p className="ended" data-find-item={end.id}>{ENDINGS[end.outcome]} {duration(end.seconds)}</p>}
       {live && thread.state !== "needs_you" && (
         <div className="live">
           <Loader work={!!running} />
@@ -421,7 +421,7 @@ function AskButtons({ thread, item, actions }: { thread: Thread; item: Ask; acti
 }
 
 function AskCard({ thread, item, actions, active }: { thread: Thread; item: Ask; actions: Actions; active: boolean }) {
-  if (item.answer || !active) return <p className="answered">{item.title} · {item.answer ?? "Request closed"}</p>;
+  if (item.answer || !active) return <p className="answered" data-find-item={item.id}>{item.title} · {item.answer ?? "Request closed"}</p>;
   return (
     <div className="ask">
       <span className="label">Needs your OK</span>
@@ -480,7 +480,7 @@ function YouMessage({ thread, turn, edit }: { thread: Thread; turn: Turn; edit(t
   };
   return (
     <>
-      <div className="you">
+      <div className="you" data-find-item={turn.id}>
         <Md text={text.includes("@thread/") ? showThreadMentions(text, allThreads) : text} />
         <div className="youacts">
           <button className="icon" aria-label={copied ? "Copied" : "Copy message"} title="Copy" onClick={() => {
@@ -667,10 +667,10 @@ function QuestionCard({ thread, item, fail }: { thread: Thread; item: QuestionIt
 }
 
 /** An agent reply, with a copy button that appears on hover. */
-function Reply({ text, lead = false }: { text: string; lead?: boolean }) {
+function Reply({ text, itemId, lead = false }: { text: string; itemId: string; lead?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className={lead ? "reply lead" : "reply"}>
+    <div className={lead ? "reply lead" : "reply"} data-find-item={itemId}>
       {lead && <span className="agentmark" aria-hidden="true"><img src="./mark.png" alt="" /></span>}
       <Md text={text} />
       <button
@@ -823,8 +823,20 @@ export function Conversation(props: {
   const scroller = useRef<HTMLDivElement>(null);
   const flow = useRef<HTMLDivElement>(null);
   const [finding, setFinding] = useState(false);
-  const [findQuery, setFindQuery] = useState("");
-  const searching = finding && Boolean(findQuery.trim());
+  const [findPage, setFindPage] = useState<TimelinePage | null>(null);
+  const restoreScroll = useRef<number | null>(null);
+  const shown = useMemo(() => !findPage ? items : findPage.leadingUser ? [findPage.leadingUser, ...findPage.items] : findPage.items, [items, findPage]);
+  const shownTurns = useMemo(() => findPage ? turns(shown) : list, [findPage, shown, list]);
+  const closeFind = () => {
+    setFinding(false);
+    setFindPage(null);
+  };
+  useLayoutEffect(() => {
+    if (!finding && restoreScroll.current !== null) {
+      if (scroller.current) scroller.current.scrollTop = restoreScroll.current;
+      restoreScroll.current = null;
+    }
+  }, [finding]);
   const before = timeline?.before;
   const hasEarlier = before != null;
   const canLoadEarlier = Boolean(thread && props.connected && hasEarlier && !timeline?.loading);
@@ -832,7 +844,7 @@ export function Conversation(props: {
   const showEarlier = () => {
     if (!thread || !canLoadEarlier) return;
     const el = scroller.current;
-    if (el && !searching) keepPlace.current = { height: el.scrollHeight, top: el.scrollTop };
+    if (el) keepPlace.current = { height: el.scrollHeight, top: el.scrollTop };
     void loadTimeline(thread.id, true);
   };
   useLayoutEffect(() => {
@@ -844,17 +856,12 @@ export function Conversation(props: {
   }, [before, timeline?.loading, timeline?.loaded, timeline?.problem]);
   const earlier = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    // Find checks the rendered conversation, including its visible tool and result text. Fetch older pages only
-    // after the user types a query and stop between pages when Find closes.
-    if (searching && canLoadEarlier && thread && !timeline?.problem) void loadTimeline(thread.id, true);
-  }, [searching, canLoadEarlier, thread?.id, before, timeline?.problem]);
-  useEffect(() => {
     const button = earlier.current;
-    if (!button || !scroller.current || searching || !away || !canLoadEarlier || timeline?.problem) return;
+    if (!button || !scroller.current || finding || !away || !canLoadEarlier || timeline?.problem) return;
     const watch = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && showEarlier(), { root: scroller.current, rootMargin: "450px 0px 0px 0px" });
     watch.observe(button);
     return () => watch.disconnect();
-  }, [searching, away, canLoadEarlier, before, thread?.id, timeline?.problem]);
+  }, [finding, away, canLoadEarlier, before, thread?.id, timeline?.problem]);
   useEffect(() => {
     if (!thread) return;
     const onKey = (event: KeyboardEvent) => {
@@ -864,6 +871,7 @@ export function Conversation(props: {
         const other = [...document.querySelectorAll(".pane")].find((entry) => entry !== pane && entry.contains(document.activeElement));
         if (other || (pane?.classList.contains("second") && !pane.contains(document.activeElement))) return;
         event.preventDefault();
+        if (restoreScroll.current === null) restoreScroll.current = scroller.current?.scrollTop ?? 0;
         setFinding(true);
       }
     };
@@ -912,8 +920,8 @@ export function Conversation(props: {
   // Follow new output unless the user has scrolled up to read something.
   useEffect(() => {
     const el = scroller.current;
-    if (el && !away) el.scrollTo({ top: el.scrollHeight });
-  }, [items, away, thread?.state]);
+    if (el && !away && !finding) el.scrollTo({ top: el.scrollHeight });
+  }, [items, away, finding, thread?.state]);
 
   const agentId = thread ? thread.provider : props.choice.agentId;
   const health = props.status?.find((entry) => entry.id === agentId);
@@ -1121,12 +1129,11 @@ export function Conversation(props: {
   const plan = lastTurn?.plan ?? timeline?.active?.find((item): item is Plan => item.kind === "plan");
   return (
     <div className="convo">
-      {finding && <FindBar root={flow} watch={items} queryChanged={setFindQuery}
-        loading={hasEarlier && props.connected && !timeline?.problem}
-        incomplete={hasEarlier && (!props.connected || !!timeline?.problem)}
-        close={() => { setFinding(false); setFindQuery(""); }} />}
+      {finding && <FindBar root={flow} threadId={thread.id} connected={props.connected}
+        recent={items} shown={shown} dockedPlan={!findPage && working && thread.state !== "needs_you" ? plan?.id : undefined}
+        showPage={setFindPage} close={closeFind} />}
       <QuoteSelection root={flow} threadId={thread.id} />
-      <Minimap scroller={scroller} watch={items} />
+      {!findPage && <Minimap scroller={scroller} watch={items} />}
       <div
         className="scroll"
         ref={scroller}
@@ -1142,15 +1149,18 @@ export function Conversation(props: {
           {!timeline?.loaded && timeline?.problem && (
             <button className="link earlier" disabled={!props.connected} onClick={() => void loadTimeline(thread.id)}>Retry loading messages</button>
           )}
-          {hasEarlier && (
+          {!findPage && hasEarlier && (
             <button ref={earlier} className="link earlier" disabled={!canLoadEarlier} onClick={showEarlier}>
               {timeline?.loading ? "Loading earlier messages…" : timeline?.problem ? "Retry loading earlier messages" : "Show earlier messages"}
             </button>
           )}
-          {list.map((turn, index) => <TurnView key={turn.id} thread={thread} turn={turn} live={working && index === list.length - 1} last={index === list.length - 1} preview={!!project?.previewUrl} actions={actions} edit={editTurn} />)}
-          {thread.state === "interrupted" && <p className="oops">This turn was interrupted. Check the project for partial changes before you retry.</p>}
-          {thread.state === "stopped" && <p className="muted">Turn stopped. Any changes already made may still be in the project.</p>}
-          {["failed", "interrupted", "stopped"].includes(thread.state) && lastTurn && (lastTurn.user || lastTurn.files.length > 0) && (
+          {shownTurns.map((turn, index) => {
+            const last = !findPage && index === shownTurns.length - 1;
+            return <TurnView key={turn.id} thread={thread} turn={turn} live={working && last} last={last} preview={!!project?.previewUrl} actions={actions} edit={editTurn} />;
+          })}
+          {!findPage && thread.state === "interrupted" && <p className="oops">This turn was interrupted. Check the project for partial changes before you retry.</p>}
+          {!findPage && thread.state === "stopped" && <p className="muted">Turn stopped. Any changes already made may still be in the project.</p>}
+          {!findPage && ["failed", "interrupted", "stopped"].includes(thread.state) && lastTurn && (lastTurn.user || lastTurn.files.length > 0) && (
             <div className="retry">
               <button className="btn" disabled={sending || !props.connected || !!notReady} onClick={retry}><Icon name="reload" /> Try again</button>
               <button className="btn" onClick={() => editTurn(lastTurn)}><Icon name="edit" /> Edit message</button>
@@ -1159,7 +1169,7 @@ export function Conversation(props: {
         </div>
       </div>
       <div className="dockbar">
-        {away && (
+        {away && !finding && (
           <button
             className="latest"
             onClick={() => {
@@ -1530,7 +1540,7 @@ export function Panel(props: {
             <span className="label">Building</span>
             <p>{project.goal || "Add a project goal in Settings."}</p>
           </div>
-          <Scripts project={project} refresh={settled} fail={fail} show={setWatching} preview={() => props.setTab("browser")} />
+          <Scripts key={project.id} project={project} refresh={settled} fail={fail} show={setWatching} preview={() => props.setTab("browser")} />
           <Publish project={project} refresh={settled} fail={fail} startDraft={props.startDraft} />
           <AgentTasks threads={threads} open={props.open} fail={fail} />
           {props.thread?.copy && <CopySection thread={props.thread} refresh={settled} fail={fail} />}
@@ -2067,7 +2077,7 @@ function AgentTasks({ threads, open, fail }: { threads: Thread[]; open(thread: T
 function WrapUp({ thread, item, last }: { thread: Thread; item: Extract<Item, { kind: "wrap" }>; last: boolean }) {
   const pick = last && thread.state === "idle" && item.next.length > 0;
   return (
-    <div className="wrapup">
+    <div className="wrapup" data-find-item={item.id}>
       {item.recap && <p className="wraprecap">{item.recap}</p>}
       {pick && (
         <div className="nextsteps" role="group" aria-label="Suggested next messages">
@@ -2102,7 +2112,7 @@ function SuggestCard({ thread, item, fail }: { thread: Thread; item: Extract<Ite
   const started = useStore().threads.find((t) => t.id === item.started) ?? null;
   const [busyNow, setBusy] = useState(false);
   const [more, setMore] = useState(false);
-  if (item.dismissed) return <p className="note">Dismissed a suggested side thread: {item.title}</p>;
+  if (item.dismissed) return <p className="note" data-find-item={item.id}>Dismissed a suggested side thread: {item.title}</p>;
   const start = () => {
     setBusy(true);
     call("thread.side", { threadId: thread.id, itemId: item.id })
@@ -2114,7 +2124,7 @@ function SuggestCard({ thread, item, fail }: { thread: Thread; item: Extract<Ite
     <div className="suggest">
       <div className="suggesthead">
         <Icon name="branch" />
-        <b className="trunc">{item.title}</b>
+        <b className="trunc" data-find-item={item.id}>{item.title}</b>
         {started && <span className="sidestate">{started.state === "idle" ? "Finished" : stateLabel(started) || "Working"}</span>}
       </div>
       <p className={more ? "suggestprompt open" : "suggestprompt"}>{item.prompt}</p>
@@ -2552,7 +2562,7 @@ function TurnChanges({ thread, item, last, preview, fail }: { thread: Thread; it
   return (
     <div className="turnchanges">
       <div className="tcrow">
-        <button className={allUndone ? "outcome undone" : "outcome"} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button className={allUndone ? "outcome undone" : "outcome"} data-find-item={item.id} aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name={allUndone ? "reload" : "check"} /> {allUndone ? "Restored" : "Changes in"} {plural(changes.length, "file")}
           <span className="stat">+{added} <i>−{removed}</i></span>
           <Icon name="chev" />

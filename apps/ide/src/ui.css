@@ -691,6 +691,11 @@ button.ctxmeter:hover, button.ctxmeter[aria-expanded="true"] { background: var(-
 .scripts .script > .link { flex: none; font-size: 13px; }
 .scripts .script > .loader { flex: none; width: 16px; height: 16px; }
 .scripts .more { margin-top: 4px; font-size: 13px; }
+.scripts .run-tools { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.run-command-form { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line-2); border-radius: 10px; }
+.run-command-form label { display: grid; gap: 4px; font-size: 13px; }
+.run-command-form input { min-width: 0; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--well); color: var(--ink); }
+.run-command-form .run-tools { justify-content: flex-end; flex-wrap: wrap; }
 .runout { flex: 1; min-height: 0; margin: 0; padding: 12px 14px; overflow: auto; font: 12px/1.55 var(--mono, ui-monospace, monospace); color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; margin-left: auto; }
 
@@ -720,6 +725,7 @@ body.resizing iframe { pointer-events: none; }
 .findbar .icon { width: 28px; height: 28px; }
 .browser .findbar { position: static; flex: none; margin: 0 12px 10px; box-shadow: none; }
 .browser .findbar input { flex: 1; width: auto; }
+.find-current-item { outline: 1px solid var(--ink-3); outline-offset: 3px; border-radius: 4px; }
 ::highlight(arcex-find) { background-color: rgba(255, 255, 255, .18); color: inherit; }
 ::highlight(arcex-find-current) { background-color: rgba(255, 255, 255, .5); color: #000; }
 :root[data-theme="light"] ::highlight(arcex-find) { background-color: rgba(0, 0, 0, .12); }

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import type { Copy } from "./worktrees.ts";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Item, Project, QueuedMessage, Settings, Thread, Schedule, TimelinePage } from "@arcex/contracts";
+import type { Item, Project, ProjectCommand, QueuedMessage, Settings, Thread, Schedule, TimelinePage } from "@arcex/contracts";
 
 /** `carry`: a recap for the agent's next fresh session (after a rewind or leaving a separate copy), kept until sent. */
 /** `named`: the user renamed the thread, so its agent no longer titles it. */
@@ -43,6 +43,12 @@ export function openDb(dataDir: string) {
       PRIMARY KEY (thread_id, id)
     );
     CREATE INDEX IF NOT EXISTS items_by_thread ON items (thread_id, seq);
+    CREATE INDEX IF NOT EXISTS threads_by_recency ON threads (updated_at DESC, id ASC);
+    CREATE TABLE IF NOT EXISTS project_commands (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, id TEXT NOT NULL,
+      name TEXT NOT NULL, command TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, id)
+    );
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS usage (
@@ -146,6 +152,21 @@ export function openDb(dataDir: string) {
       db.prepare("INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json").run(JSON.stringify(settings));
     },
     projects: () => db.prepare("SELECT * FROM projects ORDER BY created_at DESC").all().map(project),
+    projectCommands(projectId: string): ProjectCommand[] {
+      return db.prepare("SELECT id, name, command FROM project_commands WHERE project_id = ? ORDER BY created_at, id").all(projectId)
+        .map((row) => ({ id: String(row.id), name: String(row.name), command: String(row.command) }));
+    },
+    insertProjectCommand(projectId: string, command: ProjectCommand) {
+      db.prepare("INSERT INTO project_commands VALUES (?, ?, ?, ?, ?)").run(projectId, command.id, command.name, command.command, Date.now());
+    },
+    updateProjectCommand(projectId: string, command: ProjectCommand) {
+      const result = db.prepare("UPDATE project_commands SET name = ?, command = ? WHERE project_id = ? AND id = ?")
+        .run(command.name, command.command, projectId, command.id);
+      if (!result.changes) throw new Error("That command has gone.");
+    },
+    removeProjectCommand(projectId: string, commandId: string) {
+      db.prepare("DELETE FROM project_commands WHERE project_id = ? AND id = ?").run(projectId, commandId);
+    },
     insertProject(p: Project) {
       db.prepare("INSERT INTO projects (id, name, goal, cwd, preview_url, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
         p.id, p.name, p.goal, p.cwd, p.previewUrl, p.createdAt,
@@ -216,18 +237,11 @@ export function openDb(dataDir: string) {
          FROM (SELECT seq, json FROM items WHERE thread_id = ? ORDER BY seq DESC LIMIT 32) ORDER BY seq DESC`,
       ).all(threadId).flatMap(({ text }) => typeof text === "string" ? [text] : []);
     },
-    /** Messages (the user's and the agent's) whose text contains `needle`, newest threads first. */
-    searchItems(needle: string, limit: number) {
-      // "!" escapes LIKE's own wildcards, so a search for "50%" means those characters.
-      const pattern = `%${needle.replace(/[!%_]/g, (char) => `!${char}`)}%`;
-      return db
-        .prepare(
-          `SELECT items.thread_id AS threadId, json_extract(items.json, '$.text') AS text FROM items JOIN threads ON threads.id = items.thread_id
-           WHERE json_extract(items.json, '$.kind') IN ('user', 'say') AND json_extract(items.json, '$.text') LIKE ? ESCAPE '!'
-           ORDER BY threads.updated_at DESC, items.seq LIMIT ?`,
-        )
-        .all(pattern, limit)
-        .map((row) => ({ threadId: row.threadId as string, text: String(row.text ?? "") }));
+    /** End a bounded page at the selected item, including its preceding context. */
+    pageAtItem(threadId: string, itemId: string): TimelinePage {
+      const row = db.prepare("SELECT seq FROM items WHERE thread_id = ? AND id = ?").get(threadId, itemId);
+      if (typeof row?.seq !== "number") throw new Error("That message has gone.");
+      return this.itemPage(threadId, row.seq + 1);
     },
     /** Removes one item and everything after it in the thread. */
     dropItemsFrom(threadId: string, itemId: string) {

@@ -31,6 +31,7 @@ export type QueuedMessage = { text: string; attachments: Attachment[] };
 
 /** A script from the project's package.json, which Arcex can run on request. */
 export type ProjectScript = { name: string; command: string };
+export type ProjectCommand = ProjectScript & { id: string };
 
 /**
  * An agent's plan limit, as the agent last reported it during a turn. `used` is 0 to 1 when known; `resetsAt` is a
@@ -104,6 +105,8 @@ export type HookEntry = { id: string; event: string; matcher: string; run: strin
 export type ProcessInfo = {
   id: string;
   projectId: string;
+  /** Stable identity for a saved command, independent of its display name. */
+  commandId?: string;
   name: string;
   command: string;
   state: "running" | "exited" | "failed" | "stopped";
@@ -553,7 +556,9 @@ export type Requests = {
   /** Opens the project, or one file in it, in an editor or the file manager. */
   "project.openIn": { params: { projectId: string; editor: string; path?: string }; result: { ok: true } };
   /** The project's own scripts and the package manager that runs them. */
-  "project.scripts": { params: { projectId: string }; result: { runner: string; scripts: ProjectScript[] } };
+  "project.scripts": { params: { projectId: string }; result: { runner: string; scripts: ProjectScript[]; commands: ProjectCommand[] } };
+  "project.saveCommand": { params: { projectId: string; commandId?: string; name: string; command: string }; result: ProjectCommand };
+  "project.removeCommand": { params: { projectId: string; commandId: string }; result: { ok: true } };
   "project.publishState": { params: { projectId: string }; result: PublishState };
   /** The current branch and the branch it grew from, with how many saved versions it has beyond that. */
   "project.branch": { params: { projectId: string }; result: { branch: string | null; base: string | null; ahead: number } };
@@ -584,6 +589,7 @@ export type Requests = {
   "project.toggleHook": { params: { projectId: string; id: string; enabled: boolean }; result: { hooks: HookEntry[] } };
   /** Runs one script with no terminal window. Running it again while it runs returns the same run. */
   "process.run": { params: { projectId: string; script: string }; result: ProcessInfo };
+  "process.runCommand": { params: { projectId: string; commandId: string }; result: ProcessInfo };
   "process.stop": { params: { processId: string }; result: { ok: true } };
   "process.list": { params: Record<string, never>; result: ProcessInfo[] };
   /** Plan limits agents reported since Arcex started, by agent id. */
@@ -645,6 +651,8 @@ export type Requests = {
   "thread.remove": { params: { threadId: string }; result: { ok: true } };
   /** Threads whose messages contain `query`, with a snippet around the first match. */
   "thread.search": { params: { query: string }; result: { threadId: string; snippet: string }[] };
+  "thread.find": { params: { threadId: string; query: string }; result: { matches: { itemId: string; count: number }[]; limited: boolean } };
+  "thread.findPage": { params: { threadId: string; itemId: string }; result: TimelinePage };
   "thread.timeline": { params: { threadId: string; before?: number }; result: TimelinePage };
   /** Whole-timeline snapshot for export and existing clients. */
   "thread.items": { params: { threadId: string; snapshot?: true }; result: Item[] };
