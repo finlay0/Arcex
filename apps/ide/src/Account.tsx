@@ -44,7 +44,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
 export function Account({ required = false }: { required?: boolean }) {
   const { account, accountProblem } = useStore();
   const [link, setLink] = useState<DesktopLink | null>(null);
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(required);
   const [error, setError] = useState("");
 
   const showError = (problem: unknown) => setError(problem instanceof Error ? problem.message : String(problem));
@@ -60,7 +60,7 @@ export function Account({ required = false }: { required?: boolean }) {
       setBusy(false);
     }
   };
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { if (required) void refresh(); }, [required]);
   useEffect(() => {
     if (!link) return;
     let cancelled = false;

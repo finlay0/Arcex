@@ -172,7 +172,7 @@ const accountHandlers = {
   "account.finish": () => account.finish(),
   "account.disconnect": () => account.disconnect(),
 };
-const sessionClock = setInterval(() => void account.status().catch(() => {}), 5000);
+const sessionClock = setInterval(() => void account.refreshLease(), 5000);
 sessionClock.unref();
 
 let engine: ReturnType<typeof createEngine> | undefined;
@@ -347,7 +347,6 @@ const wss = new WebSocketServer({
 wss.on("connection", (socket) => {
   sockets.add(socket);
   const legacy = new Set<string>();
-  let sessionChecked = false;
   legacyTimelines.set(socket, legacy);
   socket.on("close", () => sockets.delete(socket));
   socket.on("message", (raw) => {
@@ -368,13 +367,7 @@ wss.on("connection", (socket) => {
     const method = message.method;
     let authorizedVersion = accessVersion;
     const result = bootstrap
-      ? Promise.resolve().then<unknown>(() => {
-        if (method === "account.status" && !sessionChecked) {
-          sessionChecked = true;
-          return account.recheck();
-        }
-        return bootstrap((message.params ?? {}) as Parameters<typeof account.start>[0]);
-      })
+      ? Promise.resolve().then<unknown>(() => bootstrap((message.params ?? {}) as Parameters<typeof account.start>[0]))
       : workspace().then((authorized) => {
         authorizedVersion = accessVersion;
         return authorized.handle(method, message.params);

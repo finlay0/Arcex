@@ -50,6 +50,7 @@ export function createAccountClient(
   let approved: DesktopAccount | null = null;
   let ownerId: string | undefined;
   let verifiedUntil = 0;
+  let retryLeaseAt = 0;
   let lastReport = JSON.stringify([null, undefined]);
   let queue: Promise<unknown> = Promise.resolve();
   const serialize = <T>(operation: () => Promise<T>) => {
@@ -101,6 +102,7 @@ export function createAccountClient(
   }
   function notify(account: DesktopAccount | null, problem?: string) {
     approved = account;
+    if (account) retryLeaseAt = 0;
     verifiedUntil = account ? Math.min(Date.parse(account.expiresAt), Date.now() + VERIFY_FOR) : 0;
     access.lease?.(verifiedUntil);
     const report = JSON.stringify([account, problem]);
@@ -150,8 +152,8 @@ export function createAccountClient(
     }
   }
 
-  async function status(recheck = false): Promise<{ account: DesktopAccount | null; link?: DesktopLink }> {
-    const result = await profile(recheck);
+  async function status(): Promise<{ account: DesktopAccount | null; link?: DesktopLink }> {
+    const result = await profile(true);
     if (!pending || Date.now() >= Date.parse(pending.expiresAt)) return result;
     const { device: _device, ...link } = pending;
     return { ...result, link };
@@ -164,9 +166,16 @@ export function createAccountClient(
       if (!account) throw new Error(ACCOUNT_REQUIRED);
       return account;
     },
-    status: () => serialize(() => status()),
-    recheck: () => serialize(() => status(true)),
-    start: (params: { provider?: DesktopProvider }) => serialize(async (): Promise<DesktopLink> => {
+    status: () => serialize(status),
+    refreshLease: () => serialize(async () => {
+      if (current() || Date.now() < retryLeaseAt) return;
+      try {
+        await profile();
+      } catch {
+        retryLeaseAt = Date.now() + VERIFY_FOR;
+      }
+    }),
+    start: (params: { provider?: DesktopProvider } = {}) => serialize(async (): Promise<DesktopLink> => {
       const provider = params?.provider === undefined ? undefined : providerFormat.parse(params.provider);
       await loadToken();
       if (token) throw new Error("Your account is already connected. Check your connection and try again.");
