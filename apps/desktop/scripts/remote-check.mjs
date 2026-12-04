@@ -185,7 +185,11 @@ async function desktopCheck() {
     await app.whenReady();
     const main = await eventually(() => BrowserWindow.getAllWindows()[0], "The real main window didn't open");
     assert.equal(main.isVisible(), false, "the main window is hidden");
-    const mainRpc = client(main.webContents.getURL());
+    const mainUrl = await eventually(() => {
+      const url = main.webContents.getURL();
+      return /^http:\/\/127\.0\.0\.1:\d+\//.test(url) && !main.webContents.isLoadingMainFrame() && url;
+    }, "The main window did not finish loading its local engine");
+    const mainRpc = client(mainUrl);
     try {
       await assert.rejects(main.webContents.executeJavaScript(`window.arcex.openRemote(${JSON.stringify(target)})`), /Sign in|Only the Arcex workspace/);
       await signIn(mainRpc);

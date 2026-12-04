@@ -256,6 +256,8 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-12-04 · D12 hidden desktop check waits for the main window to finish loading its engine URL before exercising sign-in and the SSH window.
+
 - 2026-12-04 · Index threads by recency so global search can stop after finding 30 conversations without sorting older matches.
 
 - 2026-12-04 · An unattended Windows update can start the main window hidden. Opening the desktop shortcut shows it, and other windows open normally when requested.
