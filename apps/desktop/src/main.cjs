@@ -4,6 +4,8 @@ const { spawn, spawnSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
 const path = require("node:path");
+const os = require("node:os");
+const { realpathSync } = require("node:fs");
 const { createAgentBrowser } = require("./browser.cjs");
 const { snip } = require("./snip.cjs");
 const remote = require("./remote.cjs");
@@ -115,12 +117,34 @@ let engine;
 let engineUrl;
 let starting;
 let quitting = false;
+let workspaceLease = 0;
+let workspaceLocked = () => {};
+const workspaceAllowed = () => !!engine?.connected && Date.now() < workspaceLease;
+function setWorkspaceLease(until) {
+  const wasAllowed = workspaceLease > 0;
+  workspaceLease = until;
+  if (!until && wasAllowed) {
+    workspaceLocked();
+    for (const panel of panelWindows) if (!panel.isDestroyed()) panel.destroy();
+    for (const entry of remoteWindows.values()) if (!entry.win.isDestroyed()) entry.win.destroy();
+  }
+}
 // Recent unexpected exits, to stop restarting an engine that keeps crashing straight away.
 const crashes = [];
-const accountVaultFile = () => {
-  const local = process.env.ARCEX_ACCOUNTS_API && new URL(process.env.ARCEX_ACCOUNTS_API).protocol === "http:";
-  return path.join(app.getPath("userData"), local ? "account-local.enc" : "account.enc");
-};
+function localAccountFixture() {
+  if (packaged || !process.env.ARCEX_ACCOUNTS_API?.startsWith("http://")) return false;
+  const dataDir = process.argv.includes("--data-dir")
+    ? process.argv[process.argv.indexOf("--data-dir") + 1]
+    : process.env.ARCEX_DATA_DIR;
+  if (!dataDir) return false;
+  try {
+    const fromTemp = path.relative(realpathSync(os.tmpdir()), realpathSync(dataDir));
+    return !!fromTemp && !fromTemp.startsWith("..") && !path.isAbsolute(fromTemp);
+  } catch {
+    return false;
+  }
+}
+const accountVaultFile = () => path.join(app.getPath("userData"), localAccountFixture() ? "account-local.enc" : "account.enc");
 
 /**
  * Whether the Arcex account can be stored encrypted here. Windows and macOS always have a store; Linux needs a desktop
@@ -189,6 +213,10 @@ const agentBrowser = createAgentBrowser(browserWindow, () => engineUrl);
 
 async function handleBrowser(child, message) {
   if (engine !== child || message?.channel !== "browser" || typeof message.id !== "string") return;
+  if (!workspaceAllowed()) {
+    if (child.connected) child.send({ channel: "browser", id: message.id, error: "Sign in to Arcex to use the Browser tab." }, () => {});
+    return;
+  }
   let reply;
   try {
     reply = { result: await agentBrowser.act(String(message.action), message.args ?? {}) };
@@ -200,7 +228,7 @@ async function handleBrowser(child, message) {
 
 /** How the engine starts here, with any extra flags (a scheduled run passes its own). */
 function engineCommand(extra = []) {
-  if (!packaged) return { command: "node", args: ["--import", "tsx", "src/main.ts", ...extra], env: { ...process.env, ARCEX_VERSION: app.getVersion() } };
+  if (!packaged) return { command: "node", args: ["--import", "tsx", "src/main.ts", ...extra], env: { ...process.env, ARCEX_VERSION: app.getVersion(), ARCEX_APP_EXE: process.execPath, ARCEX_DEV_APP_DIR: path.join(__dirname, "..") } };
   return {
     command: process.execPath,
     args: [path.join(engineDir, "dist", "main.js"), ...extra],
@@ -221,14 +249,20 @@ function startEngine(port) {
     });
     engine = child;
     child.on("message", (message) => void handleAccountVault(child, message));
-    child.on("message", (message) => void handleBrowser(child, message));
+    child.on("message", (message) => {
+      if (engine === child && message?.channel === "workspace-lease" && typeof message.until === "number") setWorkspaceLease(message.until);
+      else void handleBrowser(child, message);
+    });
     const timer = setTimeout(() => {
       reject(new Error("The engine took too long to start."));
       child.kill();
     }, 12_000);
     const onFailure = (error) => {
       clearTimeout(timer);
-      if (engine === child) engine = undefined;
+      if (engine === child) {
+        engine = undefined;
+        setWorkspaceLease(0);
+      }
       reject(error);
     };
     child.once("error", onFailure);
@@ -279,11 +313,15 @@ if (sandbox) {
   });
 }
 const scheduleIndex = process.argv.indexOf("--run-schedule");
-const scheduled = !sandbox && packaged && scheduleIndex !== -1;
+const scheduled = !sandbox && scheduleIndex !== -1;
 if (scheduled) {
   app.whenReady().then(() => {
     const launch = engineCommand(process.argv.slice(scheduleIndex));
-    const child = spawn(launch.command, launch.args, { cwd: engineDir, env: launch.env, stdio: "ignore", windowsHide: true });
+    const child = spawn(launch.command, launch.args, {
+      cwd: engineDir, env: launch.env, stdio: ["ignore", "ignore", "inherit", "ipc"], windowsHide: true,
+    });
+    engine = child;
+    child.on("message", (message) => void handleAccountVault(child, message));
     child.once("exit", (code) => app.exit(code ?? 1));
     child.once("error", () => app.exit(1));
   });
@@ -308,7 +346,11 @@ const remoteOf = (event) => {
 };
 async function connectRemote(target, status, preferred) {
   const key = `${target.kind}:${target.name}`;
-  const connection = await remote.connect(target, { resources: remoteResources, port: preferred ?? remotePorts()[key], status });
+  const fixture = !packaged && process.env.ARCEX_REMOTE_ACCOUNT_FIXTURE && {
+    origin: process.env.ARCEX_REMOTE_ACCOUNT_FIXTURE,
+    folder: process.env.ARCEX_REMOTE_DATA_FIXTURE,
+  };
+  const connection = await remote.connect(target, { resources: remoteResources, port: preferred ?? remotePorts()[key], status, fixture });
   const ports = { ...remotePorts(), [key]: connection.port };
   await writeFile(remotePortsFile(), JSON.stringify(ports)).catch(() => {});
   return connection;
@@ -324,6 +366,10 @@ async function openRemote(raw, status) {
     return { label: entry.connection.label, url: entry.connection.url };
   }
   const connection = await connectRemote(target, status);
+  if (!workspaceAllowed()) {
+    connection.close();
+    throw new Error("Sign in to Arcex to open another computer.");
+  }
   const win = new BrowserWindow({
     ...sourceWindowsIcon,
     width: 1440,
@@ -350,7 +396,10 @@ async function openRemote(raw, status) {
     win.setTitle(`Arcex · ${entry.connection.label}`);
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(entry.connection.url)) openOutside(url);
+    if (!url.startsWith(entry.connection.url)) {
+      if (isAccountPage(url)) openOutside(url);
+      else void remoteWorkspaceAllowed(entry).then((allowed) => { if (allowed) openOutside(url); });
+    }
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
@@ -397,6 +446,22 @@ function closeRemotes() {
   for (const entry of remoteWindows.values()) {
     entry.connection.close();
     closeForwards(entry);
+  }
+}
+async function remoteWorkspaceAllowed(entry) {
+  if (!workspaceAllowed() || !entry.connection.alive()) return false;
+  return fetch(new URL("/workspace/access", entry.connection.url), {
+    method: "HEAD", redirect: "error", signal: AbortSignal.timeout(2000),
+  }).then((result) => result.status === 204 && workspaceAllowed(), () => false);
+}
+function isAccountPage(address) {
+  try {
+    const url = new URL(address);
+    const local = localAccountFixture() && url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname);
+    return (url.origin === "https://arcex.dev" || local) &&
+      (url.pathname === "/desktop/link" || url.pathname === "/account/devices");
+  } catch {
+    return false;
   }
 }
 const openOutside = (url) => {
@@ -548,6 +613,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     if (away) {
       // The other computer's engine stopped or the connection dropped: start it again on the same port when it's free.
       if (away.connection.alive()) return;
+      if (!workspaceAllowed()) throw new Error("Sign in to Arcex to reconnect to another computer.");
       const connection = await connectRemote(away.target, () => {}, away.connection.port);
       away.connection = connection;
       if (!away.win.webContents.getURL().startsWith(connection.url)) await away.win.loadURL(connection.url);
@@ -559,9 +625,10 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     crashes.length = 0;
     await ensureEngine();
   });
-  const fromWorkspace = (event) =>
+  const fromLocalWindow = (event) =>
     (event.sender === win.webContents || [...panelWindows].some((panel) => !panel.isDestroyed() && panel.webContents === event.sender)) &&
     event.senderFrame?.parent === null && event.senderFrame.url.startsWith(engineUrl);
+  const fromWorkspace = (event) => workspaceAllowed() && fromLocalWindow(event);
   // Whether this copy updates itself from the release feed, and which versions it takes (D2).
   ipcMain.on("updates-installed", (event) => (event.returnValue = !!installed?.setTrack));
   ipcMain.on("update-track", (event, track) => {
@@ -581,16 +648,18 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     if (!fromWorkspace(event)) throw new Error("Only the Arcex workspace can take a screenshot.");
     const preset = process.env.ARCEX_SNIP_RECT?.split(",").map(Number);
     const rect = preset?.length === 4 && preset.every(Number.isFinite) ? { x: preset[0], y: preset[1], width: preset[2], height: preset[3] } : undefined;
-    return snip(win, rect);
+    return snip(win, rect).then((result) => workspaceAllowed() ? result : null);
   });
   ipcMain.handle("preview-find", async (event, query, step) => {
     if (!fromWorkspace(event)) return null;
-    return agentBrowser.find(query, step);
+    const result = await agentBrowser.find(query, step);
+    return workspaceAllowed() ? result : null;
   });
   ipcMain.handle("pick-element", async (event, cancel) => {
     if (!fromWorkspace(event)) return null;
     if (cancel === true) return void (await agentBrowser.cancelPick());
-    return agentBrowser.pick();
+    const result = await agentBrowser.pick();
+    return workspaceAllowed() ? result : null;
   });
   // D12: other computers. Only the main window starts them; each remote window may forward its own previews.
   ipcMain.on("window-remote", (event) => {
@@ -607,7 +676,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   });
   ipcMain.handle("remote-forward", async (event, port) => {
     const entry = remoteOf(event);
-    if (!entry || entry.target.kind !== "ssh" || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    if (!entry || entry.target.kind !== "ssh" || !Number.isInteger(port) || port < 1 || port > 65535 || !await remoteWorkspaceAllowed(entry)) return null;
     let pending = entry.forwards.get(port);
     if (!pending) {
       const forget = () => entry.forwards.get(port) === pending && entry.forwards.delete(port);
@@ -623,9 +692,14 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     const forwarded = await pending;
     return entry.forwards.get(port) === pending ? forwarded?.port ?? null : null;
   });
-  ipcMain.handle("pick-folder", async (_event, title) => {
+  ipcMain.on("workspace-locked", (event) => {
+    const entry = remoteOf(event);
+    if (entry) closeForwards(entry);
+  });
+  ipcMain.handle("pick-folder", async (event, title) => {
+    if (!fromWorkspace(event)) return null;
     const result = await dialog.showOpenDialog(win, { title: typeof title === "string" && title ? title.slice(0, 100) : "Choose your project folder", properties: ["openDirectory"] });
-    return result.canceled ? null : (result.filePaths[0] ?? null);
+    return result.canceled || !fromWorkspace(event) ? null : (result.filePaths[0] ?? null);
   });
   // X7: the client owns the interface size. The window's own zoom keys are passed to it instead (0 means reset),
   // and the drawn title bar's height follows the size so the window buttons stay in line with it.
@@ -652,10 +726,28 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     if (!target.isDestroyed()) target.setBackgroundColor(dark ? "#0b0b0c" : "#f1f1f2");
   });
   // Web links open in the user's own browser, never inside the app window. Only http and https are passed on.
-  ipcMain.on("open-external", (_event, url) => openOutside(url));
+  ipcMain.on("open-external", (event, url) => {
+    const entry = remoteOf(event);
+    if (!entry && !fromLocalWindow(event)) return;
+    if (isAccountPage(url) || fromWorkspace(event)) openOutside(url);
+    else if (entry) void remoteWorkspaceAllowed(entry).then((allowed) => { if (allowed) openOutside(url); });
+  });
   // D7: while threads work, the computer stays awake (the screen may still turn off), and closing asks first.
   let working = 0;
   let blocker = null;
+  workspaceLocked = () => {
+    working = 0;
+    background = false;
+    windowReady = false;
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+    if (blocker !== null) {
+      powerSaveBlocker.stop(blocker);
+      blocker = null;
+    }
+  };
   ipcMain.on("working", (event, count, keepAwake) => {
     const away = remoteOf(event);
     if (away) return void (away.working = Math.max(0, Math.min(1000, Math.floor(Number(count) || 0))));
@@ -696,11 +788,11 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   win.webContents.on("will-navigate", (event, target) => {
     if (new URL(target).origin === new URL(url).origin) return;
     event.preventDefault();
-    openOutside(target);
+    if (workspaceAllowed() || isAccountPage(target)) openOutside(target);
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     // P12: a side panel tab in its own window shows the same client, so it gets the same protections.
-    if (engineUrl && url.startsWith(`${engineUrl}#panel=`)) {
+    if (workspaceAllowed() && engineUrl && url.startsWith(`${engineUrl}#panel=`)) {
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -717,7 +809,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
         },
       };
     }
-    openOutside(url);
+    if (workspaceAllowed() || isAccountPage(url)) openOutside(url);
     return { action: "deny" };
   });
   win.webContents.on("did-create-window", (child) => {

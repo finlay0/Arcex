@@ -1256,3 +1256,14 @@ button.rrow:hover { background: var(--raised); }
 @media (max-width: 1200px) { .top > .tag:not(.live):not(.machine) { display: none; } .ptop .tabs button { padding: 0 7px; } .segmented button { padding: 0 9px; } }
 @media (max-width: 1000px) { .panel { width: var(--panel-w, 300px); } }
 .ctxmenu { position: fixed; right: auto; z-index: 90; }
+
+.auth-screen { height: 100%; display: grid; grid-template-rows: auto 1fr; }
+.auth-drag { height: 52px; -webkit-app-region: drag; }
+.auth-screen .hero .inner { width: min(420px, 100%); }
+.auth-screen .hero { padding-bottom: 5vh; }
+.auth-card { width: 100%; position: relative; }
+.auth-card p { margin: 0; }
+.auth-card .auth-note { color: var(--ink-3); font-size: 13px; line-height: 1.5; }
+.auth-providers { display: grid; gap: 8px; margin: 6px 0; }
+.auth-providers .btn { justify-content: center; min-height: 40px; width: 100%; }
+.auth-wait { display: grid; justify-items: center; gap: 10px; }

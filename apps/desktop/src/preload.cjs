@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld("arcex", {
     cancelPick: () => ipcRenderer.invoke("pick-element", true),
   }),
   // Opens a web address in the user's own browser.
+  lockWorkspace: () => ipcRenderer.send("workspace-locked"),
   openExternal: (url) => ipcRenderer.send("open-external", String(url)),
   // How many threads are working, so the app can keep the computer awake and ask before quitting (D7).
   setWorking: (count, keepAwake) => ipcRenderer.send("working", Number(count) || 0, keepAwake !== false),

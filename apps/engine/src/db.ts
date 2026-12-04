@@ -10,6 +10,21 @@ export type ThreadRow = Thread & { sessionId: string | null; worktree: Copy | nu
 
 export const DEFAULT_SETTINGS: Settings = { name: "", theme: "dark", defaultProvider: "claude", sendWith: "enter", defaultModel: null, agents: [], showDetails: true, notify: true, research: false, terminal: false, connectors: [], wrapUp: true, keepAwake: true, background: false, goals: true, goalTurns: 10, zoom: 100, textSize: "default", codeFont: "", welcomed: false, resume: true, updateTrack: "stable" };
 
+/** Bind this data folder to its first verified identity before opening the workspace database. */
+export function claimWorkspace(dataDir: string, digest: string) {
+  const owner = new DatabaseSync(path.join(dataDir, "workspace-owner.db"));
+  try {
+    owner.exec(`
+      PRAGMA busy_timeout = 3000;
+      CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK (id = 1), digest TEXT NOT NULL);
+    `);
+    owner.prepare("INSERT OR IGNORE INTO owner VALUES (1, ?)").run(digest);
+    return owner.prepare("SELECT digest FROM owner WHERE id = 1").get()?.digest === digest;
+  } finally {
+    owner.close();
+  }
+}
+
 export function openDb(dataDir: string) {
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(path.join(dataDir, "arcex.db"));

@@ -1,12 +1,12 @@
 // Engine entry point: serves the built client and one WebSocket that speaks @arcex/contracts.
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
-import { openDb } from "./db.ts";
+import { claimWorkspace, openDb } from "./db.ts";
 import { createEngine } from "./engine.ts";
 import { previewFile } from "./previews.ts";
 import { log } from "./diagnostics.ts";
@@ -139,36 +139,83 @@ const engineUrl = () => {
 };
 const browserBridge = process.send ? { act: (action: string, args: Record<string, unknown>) => desktopCall("browser", { action, args }, 45_000) } : undefined;
 
+declare const ARCEX_FIXED_ACCOUNT_ORIGIN: string | undefined;
+const resolvedData = realpathSync(dataDir);
+const fromTemp = path.relative(realpathSync(os.tmpdir()), resolvedData);
+const testData = !!fromTemp && !fromTemp.startsWith("..") && !path.isAbsolute(fromTemp);
+const remoteFixtureData = remote && /^data-check-[0-9a-f-]{36}$/.test(path.basename(resolvedData)) &&
+  resolvedData === path.join(realpathSync(os.homedir()), ".arcex", path.basename(resolvedData));
+const accountOrigin = typeof ARCEX_FIXED_ACCOUNT_ORIGIN === "string" ? ARCEX_FIXED_ACCOUNT_ORIGIN
+  : (testData || remoteFixtureData) ? process.env.ARCEX_ACCOUNTS_API : undefined;
+let accessVersion = 0;
 const account = createAccountClient(process.send ? {
   read: () => vaultRequest("read"),
   write: async (token) => { await vaultRequest("write", token); },
-} : undefined, process.env.ARCEX_ACCOUNTS_API);
-const db = openDb(dataDir);
-const engine = createEngine(db, about, connector, (message) => {
-  const data = JSON.stringify(message);
-  let legacyData: string | undefined;
-  for (const socket of sockets) {
-    socket.send(data);
-    if ((message.event === "timelineReset" || message.event === "itemRemoved") && legacyTimelines.get(socket)?.has(message.threadId)) {
-      // Older clients that opened this timeline still expect a replacement. Current clients only get the delta.
-      legacyData ??= JSON.stringify({ event: "items", threadId: message.threadId, items: db.items(message.threadId) });
-      socket.send(legacyData);
+} : undefined, accountOrigin, {
+  owns: (id) => claimWorkspace(dataDir, createHash("sha256").update(id).digest("hex")),
+  lease: (until) => {
+    if (process.connected) process.send?.({ channel: "workspace-lease", until }, () => {});
+  },
+  changed: (account, problem) => {
+    if (!account) accessVersion++;
+    const data = JSON.stringify({ event: "accountChanged", account, problem });
+    for (const socket of sockets) {
+      if (!account) legacyTimelines.get(socket)?.clear();
+      socket.send(data);
     }
-  }
-}, account, {
-  browser: browserBridge,
-  // On Windows and macOS, schedules get a task (Task Scheduler or launchd) that starts this engine the same way it runs
-  // now. Installed, the app starts the engine itself when given --run-schedule (ARCEX_APP_EXE comes from the shell).
-  ...(process.platform === "win32" || process.platform === "darwin"
-    ? { launch: process.env.ARCEX_APP_EXE
-      ? { node: process.env.ARCEX_APP_EXE, args: [], cwd: path.dirname(process.env.ARCEX_APP_EXE), dataDir }
-      : { node: process.execPath, args: ["--import", "tsx", "src/main.ts"], cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), dataDir } }
-    : {}),
-  connectorEnv: () => [
-    { name: "ARCEX_ENGINE_URL", value: engineUrl() },
-    { name: "ARCEX_BROWSER_KEY", value: browserKey },
-  ],
+  },
 });
+// Bootstrap RPCs must remain available while the workspace is locked.
+const accountHandlers = {
+  "account.status": () => account.status(),
+  "account.start": (params: Parameters<typeof account.start>[0]) => account.start(params),
+  "account.finish": () => account.finish(),
+  "account.disconnect": () => account.disconnect(),
+};
+const sessionClock = setInterval(() => void account.status().catch(() => {}), 5000);
+sessionClock.unref();
+
+let engine: ReturnType<typeof createEngine> | undefined;
+async function workspace() {
+  await account.requireAccount();
+  if (engine) return engine;
+  const db = openDb(dataDir);
+  // Once a day, a checked copy of the database goes to backups/ (two weeks are kept).
+  try {
+    const problem = backUpDatabase(db, dataDir);
+    if (problem) { log(`${problem}. The newest backup is ${latestBackup(dataDir) ?? "not there yet"}.`); console.error(`[engine] ${problem}`); }
+  } catch (error) {
+    console.error(`[engine] database backup failed: ${error instanceof Error ? error.message : String(error)}`);
+    log(`database backup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return engine = createEngine(db, about, connector, (message) => {
+    if (!account.current()) return;
+    const data = JSON.stringify(message);
+    let legacyData: string | undefined;
+    for (const socket of sockets) {
+      socket.send(data);
+      if ((message.event === "timelineReset" || message.event === "itemRemoved") && legacyTimelines.get(socket)?.has(message.threadId)) {
+        // Older clients that opened this timeline still expect a replacement. Current clients only get the delta.
+        legacyData ??= JSON.stringify({ event: "items", threadId: message.threadId, items: db.items(message.threadId) });
+        socket.send(legacyData);
+      }
+    }
+  }, account, {
+    browser: browserBridge,
+    canRun: () => !!account.current(),
+    // On Windows and macOS, schedules get a task (Task Scheduler or launchd) that starts this engine the same way it runs
+    // now. Installed, the app starts the engine itself when given --run-schedule (ARCEX_APP_EXE comes from the shell).
+    ...(process.platform === "win32" || process.platform === "darwin"
+      ? { launch: process.env.ARCEX_APP_EXE
+        ? { node: process.env.ARCEX_APP_EXE, args: process.env.ARCEX_DEV_APP_DIR ? [process.env.ARCEX_DEV_APP_DIR] : [], cwd: path.dirname(process.env.ARCEX_APP_EXE), dataDir }
+        : { node: process.execPath, args: ["--import", "tsx", "src/main.ts"], cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), dataDir } }
+      : {}),
+    connectorEnv: () => [
+      { name: "ARCEX_ENGINE_URL", value: engineUrl() },
+      { name: "ARCEX_BROWSER_KEY", value: browserKey },
+    ],
+  });
+}
 
 /** A connector call: the Browser tab, or a suggested side thread. */
 function agentRoute(request: IncomingMessage, response: import("node:http").ServerResponse, act: (body: Record<string, unknown>) => Promise<unknown>, secret = browserKey) {
@@ -236,15 +283,24 @@ const server = createServer((request, response) => {
     return;
   }
   const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname);
-  if (pathname === "/agent/browser" && request.method === "POST") return agentRoute(request, response, (body) => engine.browse(body.projectId, body.action, body.args));
-  if (pathname === "/schedule/run" && request.method === "POST") return agentRoute(request, response, async (body) => (await engine.runSchedule(String(body.id))).id, handoffKey);
-  if (pathname === "/agent/side" && request.method === "POST") return agentRoute(request, response, async (body) => engine.suggest(body.threadId, body.title, body.prompt));
+  if (pathname === "/workspace/access" && request.method === "HEAD") {
+    response.writeHead(account.current() ? 204 : 401, { "cache-control": "no-store" }).end();
+    return;
+  }
+  if (pathname === "/agent/browser" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).browse(body.projectId, body.action, body.args));
+  if (pathname === "/schedule/run" && request.method === "POST") return agentRoute(request, response, async (body) => (await (await workspace()).runSchedule(String(body.id))).id, handoffKey);
+  if (pathname === "/agent/side" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).suggest(body.threadId, body.title, body.prompt));
+  const protectedAsset = /^\/(agent-icons|preview|project-icons|attachments)\//.test(pathname);
+  if (protectedAsset && request.method === "GET") {
+    if (!account.current()) return void response.writeHead(401, { "cache-control": "no-store" }).end("Sign in to Arcex to open this workspace.");
+    if (!engine) return void response.writeHead(404, { "cache-control": "no-store" }).end("Not found");
+  }
   const agentIcon = /^\/agent-icons\/([\w.-]{1,80})\.svg$/.exec(pathname);
   if (agentIcon && request.method === "GET") {
     // Directory icons are one-colour SVGs, used as masks. Served with a policy that blocks anything active in them.
-    void engine.agentIcon(agentIcon[1]!).then((svg) => {
+    void engine?.agentIcon(agentIcon[1]!).then((svg) => {
       if (!svg) return void response.writeHead(404).end("Not found");
-      response.writeHead(200, { "content-type": "image/svg+xml", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "cache-control": "private, max-age=86400" });
+      response.writeHead(200, { "content-type": "image/svg+xml", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "cache-control": "no-store" });
       response.end(svg);
     });
     return;
@@ -254,10 +310,10 @@ const server = createServer((request, response) => {
   const projectIcon = /^\/project-icons\/([0-9a-f-]{36})$/.exec(pathname);
   if (projectIcon && request.method === "GET") {
     // S12: a project's favicon. SVGs get a policy that keeps them a picture.
-    const icon = engine.projectIcon(projectIcon[1]!);
+    const icon = engine?.projectIcon(projectIcon[1]!);
     if (!icon) return void response.writeHead(404).end("Not found");
     response.writeHead(200, {
-      "content-type": icon.mime, "x-content-type-options": "nosniff", "cache-control": "private, max-age=300",
+      "content-type": icon.mime, "x-content-type-options": "nosniff", "cache-control": "no-store",
       ...(icon.mime === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
     });
     return void response.end(icon.bytes);
@@ -265,9 +321,9 @@ const server = createServer((request, response) => {
   const attached = /^\/attachments\/([0-9a-f-]{36})$/.exec(pathname);
   if (attached && request.method === "GET") {
     // Thumbnails of images the user attached. Only plain image types are ever served.
-    const image = engine.attachmentImage(attached[1]!);
+    const image = engine?.attachmentImage(attached[1]!);
     if (!image) return void response.writeHead(404).end("Not found");
-    response.writeHead(200, { "content-type": image.mime, "x-content-type-options": "nosniff", "cache-control": "private, max-age=86400" });
+    response.writeHead(200, { "content-type": image.mime, "x-content-type-options": "nosniff", "cache-control": "no-store" });
     return void response.end(image.bytes);
   }
   const file = path.join(clientDir, pathname === "/" ? "index.html" : pathname);
@@ -291,6 +347,7 @@ const wss = new WebSocketServer({
 wss.on("connection", (socket) => {
   sockets.add(socket);
   const legacy = new Set<string>();
+  let sessionChecked = false;
   legacyTimelines.set(socket, legacy);
   socket.on("close", () => sockets.delete(socket));
   socket.on("message", (raw) => {
@@ -305,8 +362,29 @@ wss.on("connection", (socket) => {
     const timeline = (message.method === "thread.timeline" || message.method === "thread.items")
       ? message.params as { threadId?: unknown; snapshot?: unknown } | null | undefined : undefined;
     if (typeof timeline?.threadId === "string" && message.method === "thread.timeline") legacy.delete(timeline.threadId);
-    engine.handle(message.method, message.params).then(
+    const bootstrap = Object.hasOwn(accountHandlers, message.method)
+      ? accountHandlers[message.method as keyof typeof accountHandlers]
+      : undefined;
+    const method = message.method;
+    let authorizedVersion = accessVersion;
+    const result = bootstrap
+      ? Promise.resolve().then<unknown>(() => {
+        if (method === "account.status" && !sessionChecked) {
+          sessionChecked = true;
+          return account.recheck();
+        }
+        return bootstrap((message.params ?? {}) as Parameters<typeof account.start>[0]);
+      })
+      : workspace().then((authorized) => {
+        authorizedVersion = accessVersion;
+        return authorized.handle(method, message.params);
+      });
+    result.then(
       (result) => {
+        if (!bootstrap && (!account.current() || authorizedVersion !== accessVersion)) {
+          socket.send(JSON.stringify({ id, error: "Sign in to Arcex to open this workspace." }));
+          return;
+        }
         if (message.method === "thread.items" && typeof timeline?.threadId === "string" && timeline.snapshot !== true) legacy.add(timeline.threadId);
         socket.send(JSON.stringify({ id, result }));
       },
@@ -320,14 +398,6 @@ server.on("error", (error) => {
   console.error(`[engine] can't listen: ${error.message}`);
   process.exit(1);
 });
-// Once a day, a checked copy of the database goes to backups/ (two weeks are kept).
-try {
-  const problem = backUpDatabase(db, dataDir);
-  if (problem) { log(`${problem}. The newest backup is ${latestBackup(dataDir) ?? "not there yet"}.`); console.error(`[engine] ${problem}`); }
-} catch (error) {
-  console.error(`[engine] database backup failed: ${error instanceof Error ? error.message : String(error)}`);
-  log(`database backup failed: ${error instanceof Error ? error.message : String(error)}`);
-}
 server.listen(scheduleRun ? 0 : Number(process.env.ARCEX_ENGINE_PORT ?? 4517), "127.0.0.1", () => {
   const address = server.address();
   if (!address || typeof address !== "object") return;
@@ -340,16 +410,16 @@ server.listen(scheduleRun ? 0 : Number(process.env.ARCEX_ENGINE_PORT ?? 4517), "
 async function runAndExit(id: string) {
   const started = Date.now();
   try {
-    await engine.runSchedule(id);
+    await (await workspace()).runSchedule(id);
   } catch (error) {
-    console.error("[engine] scheduled run failed:", error);
+    console.error("[engine] scheduled run failed:", error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
     shutdown();
     return;
   }
   let quiet = 0;
   const check = setInterval(() => {
-    quiet = engine.busy() ? 0 : quiet + 1;
+    quiet = engine?.busy() ? 0 : quiet + 1;
     const expired = Date.now() - started > 3 * 3_600_000;
     if (quiet >= 2 || expired) {
       if (expired) process.exitCode = 1;
@@ -363,7 +433,8 @@ let closing = false;
 function shutdown() {
   if (closing) return;
   closing = true;
-  engine.close();
+  clearInterval(sessionClock);
+  engine?.close();
   try {
     if ((JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number }).pid === process.pid) rmSync(handoffFile, { force: true });
   } catch {

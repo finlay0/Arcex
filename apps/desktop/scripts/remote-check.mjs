@@ -6,7 +6,7 @@
 // 2. The engine answers as the other computer: its own home folder, its folders, a terminal running there.
 // 3. Closing stops the engine there; the second connection reuses the copy; a refused sign-in reads plainly.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
@@ -25,6 +25,78 @@ assert.ok(name, "a remote computer is required");
 const target = { kind, name };
 const resources = path.join(desktop, "build", "stage");
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The account authority runs on the same loopback as the checked engine. WSL needs its own loopback server.
+function serveFixture() {
+  const { createServer } = require("node:http");
+  const { randomBytes } = require("node:crypto");
+  const devices = new Set();
+  const sessions = new Set();
+  const expiresAt = () => new Date(Date.now() + 3_600_000).toISOString();
+  const server = createServer(async (req, res) => {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const token = req.headers.authorization?.slice("Bearer ".length);
+    const reply = (status, body) => {
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    };
+    const endpoint = req.url?.split("/").at(-1);
+    if (endpoint === "link") {
+      const device = randomBytes(32).toString("hex");
+      devices.add(device);
+      return reply(200, { device, code: "A1B2C3D4E5", expiresAt: expiresAt(), verificationUrl: origin + "/desktop/link", interval: 5 });
+    }
+    if (endpoint === "exchange") {
+      let body = "";
+      for await (const data of req) body += data;
+      if (!devices.delete(JSON.parse(body).device)) return reply(404, {});
+      const issued = randomBytes(32).toString("hex");
+      sessions.add(issued);
+      return reply(200, { status: "connected", token: issued });
+    }
+    if (!sessions.has(token)) return reply(401, {});
+    if (endpoint === "session") {
+      sessions.delete(token);
+      return reply(200, { ok: true });
+    }
+    if (endpoint === "me") return reply(200, {
+      account: { id: "arcex-ci-fixture", name: "Arcex Test", handle: "arcex-test", pro: false, expiresAt: expiresAt(), devicesUrl: origin + "/account/devices" },
+    });
+    reply(404, {});
+  });
+  server.listen(0, "127.0.0.1", () => console.log(`http://127.0.0.1:${server.address().port}`));
+}
+
+const fixtureScript = `(${serveFixture.toString()})()`;
+const fixtureChild = kind === "wsl"
+  ? spawn("wsl.exe", ["-d", name, "--exec", "node", "-"], { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] })
+  : spawn("node", ["-"], { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+fixtureChild.stdin.on("error", () => {});
+const fixtureOrigin = new Promise((resolve, reject) => {
+  let out = "";
+  const timer = setTimeout(() => reject(new Error("Account fixture did not listen")), 15_000);
+  fixtureChild.once("error", (error) => { clearTimeout(timer); reject(error); });
+  fixtureChild.once("exit", () => { clearTimeout(timer); reject(new Error("Account fixture exited early")); });
+  fixtureChild.stdout.on("data", (chunk) => {
+    out += chunk;
+    const address = /http:\/\/127\.0\.0\.1:\d+/.exec(out)?.[0];
+    if (address) {
+      clearTimeout(timer);
+      resolve(address);
+    }
+  });
+});
+fixtureChild.stdin.end(fixtureScript);
+process.on("exit", () => fixtureChild.kill());
+const fixture = { origin: await fixtureOrigin, folder: `data-check-${randomUUID()}` };
+
+async function signIn(rpc) {
+  const initial = await rpc.call("account.status", {});
+  assert.equal(initial.account, null);
+  await assert.rejects(rpc.call("state.get", {}), /Sign in to Arcex/);
+  const link = await rpc.call("account.start", { provider: "email" });
+  assert.equal(new URLSearchParams(new URL(link.verificationUrl).hash.slice(1)).get("provider"), "email");
+  assert.equal((await rpc.call("account.finish", {})).account.id, "arcex-ci-fixture");
+}
 
 function client(url) {
   const origin = new URL(url).origin;
@@ -91,6 +163,9 @@ async function desktopCheck() {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "arcex-remote-window-"));
   process.env.ARCEX_USER_DATA = path.join(scratch, "window");
   process.env.ARCEX_DATA_DIR = path.join(scratch, "local");
+  process.env.ARCEX_ACCOUNTS_API = fixture.origin;
+  process.env.ARCEX_REMOTE_ACCOUNT_FIXTURE = fixture.origin;
+  process.env.ARCEX_REMOTE_DATA_FIXTURE = fixture.folder;
   const { app, BrowserWindow } = require("electron");
   require("../src/main.cjs");
   const deadline = setTimeout(() => {
@@ -110,6 +185,13 @@ async function desktopCheck() {
     await app.whenReady();
     const main = await eventually(() => BrowserWindow.getAllWindows()[0], "The real main window didn't open");
     assert.equal(main.isVisible(), false, "the main window is hidden");
+    const mainRpc = client(main.webContents.getURL());
+    try {
+      await assert.rejects(main.webContents.executeJavaScript(`window.arcex.openRemote(${JSON.stringify(target)})`), /Sign in|Only the Arcex workspace/);
+      await signIn(mainRpc);
+    } finally {
+      mainRpc.close();
+    }
     await eventually(
       () => main.webContents.executeJavaScript("!!document.querySelector('header.top h1') && typeof window.arcex?.openRemote === 'function'").catch(() => false),
       "The main window didn't render the client with the remote bridge",
@@ -120,6 +202,8 @@ async function desktopCheck() {
     assert.equal(win.isVisible(), false, "the remote window is hidden");
     assert.equal(win.webContents.getURL(), opened.url);
     assert.equal(win.getTitle(), `Arcex · ${name}`);
+    rpc = client(opened.url);
+    await signIn(rpc);
     const label = await eventually(
       () => win.webContents.executeJavaScript("document.querySelector('header.top .machine')?.textContent.trim()"),
       "The remote window didn't render the computer header",
@@ -133,7 +217,6 @@ async function desktopCheck() {
       server.listen(0, "127.0.0.1", resolve);
     });
     const { port } = server.address();
-    rpc = client(opened.url);
     project = await rpc.call("project.create", { goal: "", cwd: scratch });
     await rpc.call("project.setPreview", { projectId: project.id, url: `http://127.0.0.1:${port}/test?from=remote` });
     await eventually(() => win.webContents.executeJavaScript(`
@@ -191,12 +274,12 @@ if (process.versions.electron) {
     require("electron").app.exit(1);
   });
 }
-else await remoteCheck();
+else await remoteCheck().finally(() => fixtureChild.kill());
 
 async function remoteCheck() {
 const firstLines = [];
 let started = Date.now();
-const first = await remote.connect(target, { resources, status: (line) => (firstLines.push(line), console.log(`  ${line}`)) }).catch((error) => {
+const first = await remote.connect(target, { resources, fixture, status: (line) => (firstLines.push(line), console.log(`  ${line}`)) }).catch((error) => {
   console.log(`engine output there:\n${error.detail ?? "(none)"}`);
   throw error;
 });
@@ -219,10 +302,11 @@ const page = await (await fetch(first.url)).text();
 assert.match(page, /<script/i, "the client is served through the connection");
 
 const rpc = client(first.url);
+await signIn(rpc);
 const state = await rpc.call("state.get", {});
 console.log("engine there:", state.about);
 assert.ok(state.about.machine?.host, "the engine says which computer it is on");
-assert.match(state.about.dataDir, /\/\.arcex\/data$/, "its data stays on that computer");
+assert.ok(state.about.dataDir.endsWith(`/.arcex/${fixture.folder}`), "its data stays in the isolated folder on that computer");
 const folders = await rpc.call("machine.folders", {});
 assert.equal(folders.path, folders.home, "the chooser starts in that computer's home folder");
 assert.ok(folders.home.startsWith("/"), "a Linux home folder");
@@ -250,7 +334,7 @@ console.log("closed: the engine there stopped");
 
 const secondLines = [];
 started = Date.now();
-const second = await remote.connect(target, { resources, port: first.port, status: (line) => secondLines.push(line) });
+const second = await remote.connect(target, { resources, fixture, port: first.port, status: (line) => secondLines.push(line) });
 console.log(`connected again in ${((Date.now() - started) / 1000).toFixed(1)} s: ${secondLines.join(" / ")}`);
 assert.ok(!secondLines.some((line) => /Copying/.test(line)), "an unchanged build isn't copied again");
 assert.equal(second.port, first.port, "the same port, so the window keeps its address");

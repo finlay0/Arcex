@@ -449,6 +449,7 @@ export type FolderList = { path: string; parent: string | null; home: string; fo
 
 export type DraftTarget = { projectId: string; threadId?: string };
 export type DesktopAccount = { id: string; name: string; handle: string; pro: boolean; expiresAt: string; devicesUrl: string };
+export type DesktopProvider = "google" | "github" | "email";
 export type DesktopLink = { code: string; verificationUrl: string; expiresAt: string; interval: number };
 
 /** Client to engine. Every request gets exactly one response with the same id. */
@@ -465,7 +466,7 @@ export type TimelinePage = {
 
 export type Requests = {
   "account.status": { params: Record<string, never>; result: { account: DesktopAccount | null; link?: DesktopLink } };
-  "account.start": { params: Record<string, never>; result: DesktopLink };
+  "account.start": { params: { provider?: DesktopProvider }; result: DesktopLink };
   "account.finish": { params: Record<string, never>; result: { account: DesktopAccount | null } };
   "account.disconnect": { params: Record<string, never>; result: { ok: true } };
   "state.get": { params: Record<string, never>; result: { agents: Agent[]; projects: Project[]; threads: Thread[]; settings: Settings; about: About; drafts: Record<string, string> } };
@@ -682,6 +683,7 @@ export type ResponseMessage = { id: number; result: unknown } | { id: number; er
 
 /** Engine to client, unprompted. */
 export type EventMessage =
+  | { event: "accountChanged"; account: DesktopAccount | null; problem?: string }
   | { event: "project"; project: Project }
   | { event: "thread"; thread: Thread }
   | { event: "item"; threadId: string; item: Item; seq?: number }

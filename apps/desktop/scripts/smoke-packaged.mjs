@@ -2,7 +2,7 @@
 // Used by the desktop workflow on macOS and Linux runners, where nobody can look, and works on Windows too.
 //
 // 1. The engine starts in the app's own Node and serves the client.
-// 2. The client's connection answers (state.get).
+// 2. The client's connection rejects workspace access before sign-in.
 // 3. The terminal's native package starts a shell.
 // 4. Both agent adapters answer an ACP initialize (no sign-in needed for that).
 // 5. The app opens a hidden window and saves a picture of it (ARCEX_SHOT), written to build/out/smoke.png.
@@ -88,7 +88,7 @@ await check("engine starts and serves the client", async () => {
     });
     const page = await (await fetch(url)).text();
     if (!page.includes('id="root"')) throw new Error("the client page didn't load");
-    const state = await new Promise((resolve, reject) => {
+    const denied = await new Promise((resolve, reject) => {
       // The engine only takes connections from its own page, which a browser marks with its Origin.
       const socket = new WebSocket(`${url.replace(/^http/, "ws").replace(/\/$/, "")}/ws`, { headers: { origin: new URL(url).origin } });
       const timer = setTimeout(() => reject(new Error("no answer on the connection")), 10_000);
@@ -98,12 +98,13 @@ await check("engine starts and serves the client", async () => {
         if (data.id !== 1) return;
         clearTimeout(timer);
         socket.close();
-        if (data.error) reject(new Error(data.error));
-        else resolve(data.result);
+        if (data.error) resolve(data.error);
+        else reject(new Error("the workspace opened without a verified account"));
       };
       socket.onerror = () => reject(new Error("connection failed"));
     });
-    return `${url}, ${state.agents.length} agents listed`;
+    if (!denied.includes("Sign in to Arcex")) throw new Error(denied);
+    return `${url}, workspace locked`;
   } finally {
     child.kill();
   }

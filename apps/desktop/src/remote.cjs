@@ -236,13 +236,15 @@ async function freePort(preferred) {
  * Starts the engine there and waits until it answers. The engine stops by itself when this connection closes (it
  * watches its input), so closing the window leaves nothing running on the other computer.
  */
-function startEngine(target, root, id, facts, port) {
+function startEngine(target, id, facts, port, fixture) {
   return new Promise((resolve, reject) => {
     const dir = `${facts.home}/.arcex/engine/${id}`;
     // WSL shares this computer's localhost, so the engine there takes the window's port itself. Over SSH it takes a
     // port of its own there, forwarded to the window's port here, and is told the window's port so it accepts it.
     const there = target.kind === "wsl" ? port : 42000 + Math.floor(Math.random() * 18000);
-    const words = ["env", `ARCEX_ENGINE_PORT=${there}`, `ARCEX_CLIENT_PORT=${port}`, "ARCEX_REMOTE=1", facts.node, `${dir}/engine/dist/main.js`, "--data-dir", `${facts.home}/.arcex/data`];
+    const words = ["env", `ARCEX_ENGINE_PORT=${there}`, `ARCEX_CLIENT_PORT=${port}`, "ARCEX_REMOTE=1"];
+    if (fixture) words.push(`ARCEX_ACCOUNTS_API=${fixture.origin}`);
+    words.push(facts.node, `${dir}/engine/dist/main.js`, "--data-dir", `${facts.home}/.arcex/${fixture?.folder ?? "data"}`);
     const { file, args } = commandOn(target, words, ["-o", "ExitOnForwardFailure=yes", "-L", `${port}:127.0.0.1:${there}`]);
     const child = spawn(file, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {});
@@ -277,7 +279,10 @@ function startEngine(target, root, id, facts, port) {
  * Connects to a computer: checks it, copies the build if it changed, starts the engine and resolves with the address
  * to open plus a way to close it. `status` gets short progress lines for the person waiting.
  */
-async function connect(rawTarget, { resources, port: preferred, status = () => {} }) {
+async function connect(rawTarget, { resources, port: preferred, status = () => {}, fixture }) {
+  if (fixture && (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(fixture.origin) || !/^data-check-[0-9a-f-]{36}$/.test(fixture.folder))) {
+    throw new Error("Invalid remote account fixture");
+  }
   const target = targetOf(rawTarget);
   const root = bundleRoot(resources);
   const id = bundleId(root);
@@ -289,7 +294,7 @@ async function connect(rawTarget, { resources, port: preferred, status = () => {
   for (let attempt = 0; attempt < 3; attempt++) {
     const port = await freePort(attempt === 0 ? preferred : undefined);
     try {
-      const started = await startEngine(target, root, id, facts, port);
+      const started = await startEngine(target, id, facts, port, fixture);
       // WSL 2 passes a new Linux port on to Windows' localhost a moment after it opens, so the window waits for an answer.
       if (!(await answers(started.url, 20_000))) {
         started.child.stdin.end();

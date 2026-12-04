@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ProcessInfo, About, Agent, DraftTarget, EventMessage, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, TimelinePage, UsageLimit } from "@arcex/contracts";
+import type { ProcessInfo, About, Agent, DesktopAccount, DraftTarget, EventMessage, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, TimelinePage, UsageLimit } from "@arcex/contracts";
 
 export type Timeline = TimelinePage & { loaded: boolean; loading: boolean; problem: string | null };
 type ItemChange = Extract<EventMessage, { event: "item" | "itemRemoved" }>;
@@ -7,6 +7,8 @@ type ItemChange = Extract<EventMessage, { event: "item" | "itemRemoved" }>;
 export type State = {
   /** "reconnecting" keeps the workspace on screen while the engine comes back; "lost" means it hasn't for a while. */
   status: "connecting" | "ready" | "reconnecting" | "lost";
+  account: DesktopAccount | null | undefined;
+  accountProblem: string;
   agents: Agent[];
   projects: Project[];
   threads: Thread[];
@@ -27,7 +29,8 @@ export type State = {
   limits: Record<string, UsageLimit>;
 };
 
-let state: State = { status: "connecting", agents: [], projects: [], threads: [], settings: null, about: null, timelines: {}, drafts: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
+const emptyWorkspace = { agents: [], projects: [], threads: [], settings: null, about: null, timelines: {}, drafts: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
+let state: State = { ...emptyWorkspace, account: undefined, accountProblem: "", status: "connecting" };
 const listeners = new Set<() => void>();
 const set = (next: Partial<State>) => {
   state = { ...state, ...next };
@@ -92,6 +95,41 @@ async function retry() {
   connect();
 }
 
+let workspaceLoad = 0;
+async function readWorkspace() {
+  const attempt = ++workspaceLoad;
+  const accountId = state.account?.id;
+  try {
+    const snapshot = await call("state.get", {});
+    const drafts = { ...snapshot.drafts };
+    for (const [key, draft] of unsavedDrafts) drafts[key] = draft.text;
+    const [runs, limits] = await Promise.all([
+      call("process.list", {}).catch(() => []),
+      call("agents.limits", {}).catch(() => ({})),
+    ]);
+    if (workspaceLoad !== attempt || state.account?.id !== accountId || !state.account) return;
+    set({ ...snapshot, status: "ready", drafts, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
+    for (const key of unsavedDrafts.keys()) void persistDraft(key);
+  } catch {
+    if (workspaceLoad === attempt && state.account) socket?.close();
+  }
+}
+
+function updateAccount(account: DesktopAccount | null, problem = "") {
+  const changed = state.account?.id !== account?.id;
+  if (!account) {
+    ++workspaceLoad;
+    openTimelines.clear();
+    timelineLoads.clear();
+    window.arcex?.setWorking?.(0, false);
+    window.arcex?.lockWorkspace?.();
+    set({ ...emptyWorkspace, account, accountProblem: problem, status: "ready" });
+    return;
+  }
+  set({ account, accountProblem: problem });
+  if (changed || state.status !== "ready" || !state.settings) void readWorkspace();
+}
+
 function connect() {
   clearTimeout(retryTimer);
   const connection = new WebSocket(address);
@@ -99,33 +137,27 @@ function connect() {
   if (state.status === "ready" || state.status === "connecting") set({ status: state.settings ? "reconnecting" : "connecting" });
   const timeout = setTimeout(() => connection.close(), 8000);
   connection.onopen = async () => {
+    clearTimeout(timeout);
+    attempts = 0;
+    droppedAt = 0;
     try {
-      const snapshot = await call("state.get", {});
-      if (connection !== socket || connection.readyState !== WebSocket.OPEN) return;
-      const drafts = { ...snapshot.drafts };
-      for (const [key, draft] of unsavedDrafts) drafts[key] = draft.text;
-      attempts = 0;
-      droppedAt = 0;
-      const runs = await call("process.list", {}).catch(() => []);
-      const limits = await call("agents.limits", {}).catch(() => ({}));
-      if (connection !== socket || connection.readyState !== WebSocket.OPEN) return;
-      set({ ...snapshot, status: "ready", drafts, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
-      for (const key of unsavedDrafts.keys()) void persistDraft(key);
-    } catch {
-      connection.close();
-    } finally {
-      clearTimeout(timeout);
+      const result = await call("account.status", {});
+      if (connection === socket && connection.readyState === WebSocket.OPEN) updateAccount(result.account, result.account ? "" : state.accountProblem);
+    } catch (error) {
+      if (connection === socket && connection.readyState === WebSocket.OPEN) updateAccount(null, error instanceof Error ? error.message : String(error));
     }
   };
   connection.onclose = () => {
     clearTimeout(timeout);
     if (connection !== socket) return;
+    ++workspaceLoad;
     for (const request of pending.values()) request.reject(new Error("Arcex is reconnecting. Try again in a moment."));
     pending.clear();
     timelineLoads.clear();
     droppedAt ||= Date.now();
     const waited = Date.now() - droppedAt;
-    set({ status: waited > SHOW_PROBLEM_AFTER ? "lost" : state.settings ? "reconnecting" : "connecting" });
+    // Hide workspace data until a new connection verifies the account again.
+    set({ ...emptyWorkspace, account: undefined, status: waited > SHOW_PROBLEM_AFTER ? "lost" : "connecting" });
     scheduleRetry();
   };
   connection.onmessage = (message) => { if (connection === socket) receive(message); };
@@ -148,7 +180,14 @@ function receive({ data }: MessageEvent) {
     pending.delete(message.id);
     if ("error" in message) waiting?.reject(new Error(message.error));
     else waiting?.resolve(message.result);
-  } else if (message.event === "project") set({ projects: upsert(state.projects, message.project) });
+    return;
+  }
+  if (message.event === "accountChanged") {
+    updateAccount(message.account, message.problem);
+    return;
+  }
+  if (!state.account) return;
+  if (message.event === "project") set({ projects: upsert(state.projects, message.project) });
   else if (message.event === "thread") set({ threads: upsert(state.threads, message.thread) });
   else if (message.event === "speech") set({ speech: message.speech });
   else if (message.event === "terminal") for (const listener of terminalListeners) listener({ id: message.id, data: message.data });

@@ -302,8 +302,9 @@ function projectIcon(cwd: string): { mime: string; bytes: Buffer } | null {
 export function createEngine(
   db: Db, about: About, connector: { script: string; toolboxFile: string }, emit: (message: EventMessage) => void,
   account = createAccountClient(),
-  extras: { browser?: BrowserBridge; connectorEnv?(): { name: string; value: string }[]; launch?: Launch } = {},
+  extras: { browser?: BrowserBridge; connectorEnv?(): { name: string; value: string }[]; launch?: Launch; canRun?(): boolean } = {},
 ) {
+  const canRun = extras.canRun ?? (() => true);
   let settings = db.settings();
   const speech = createSpeech(about.dataDir, (state) => emit({ event: "speech", speech: state }));
   const terminals = createTerminals({
@@ -1015,6 +1016,7 @@ export function createEngine(
     const note = `(Note from Arcex: the user set a goal for you to work toward over as many turns as it takes: "${goal.text}". ${first ? "Start now." : `This is turn ${goal.turns} of at most ${goal.maxTurns}. Carry on from where you stopped.`} Check your work as you go. When the goal is fully met and checked, end your reply with the line GOAL MET. Otherwise end with what you'll do next, and Arcex will ask you to continue.)`;
     thread.carry = [thread.carry, note].filter(Boolean).join("\n\n");
     db.saveThread(thread);
+    if (!canRun()) return;
     void run(thread, first ? `Goal: ${goal.text}` : `Keep going toward the goal (turn ${goal.turns} of ${goal.maxTurns})`);
   }
 
@@ -1234,6 +1236,7 @@ export function createEngine(
   };
   /** Starts a schedule's prompt as a new thread. Skipped while its last run is still going. */
   async function runSchedule(id: string, byHand = false): Promise<Thread> {
+    if (!canRun()) throw new Error("Sign in to Arcex to run this schedule.");
     const schedule = schedules.get(id);
     if (!schedule) throw new Error("that schedule is gone");
     const project = projectOf(schedule.projectId);
@@ -1278,7 +1281,7 @@ export function createEngine(
   // brings the engine down can't keep restarting itself.
   const RESUME_PROMPT = "Arcex closed while you were working on this. Carry on from where you stopped: check what is already done in the project first, then finish the task.";
   setTimeout(() => {
-    if (!settings.resume) return;
+    if (!settings.resume || !canRun()) return;
     for (const id of db.resumable) {
       const thread = threads.get(id);
       if (!thread || thread.archived || busyState(thread) || !projects.has(thread.projectId)) continue;
@@ -1298,7 +1301,7 @@ export function createEngine(
    * thread as written by the agent, with a switch in Settings › General.
    */
   async function wrapTurn(thread: ThreadRow, project: Project) {
-    if (!settings.wrapUp || !thread.sessionId || noWrap.has(thread.provider) || wrapping.has(thread.id)) return;
+    if (!canRun() || !settings.wrapUp || !thread.sessionId || noWrap.has(thread.provider) || wrapping.has(thread.id)) return;
     const history = db.items(thread.id);
     const turns = history.filter((entry) => entry.kind === "user").length;
     // A recap helps after work (tools, file changes), not under a short answer.

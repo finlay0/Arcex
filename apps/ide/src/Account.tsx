@@ -1,9 +1,48 @@
-import { useEffect, useState } from "react";
-import type { DesktopAccount, DesktopLink } from "@arcex/contracts";
-import { call } from "./store.ts";
+import { useEffect, useState, type ReactNode } from "react";
+import type { DesktopLink, DesktopProvider } from "@arcex/contracts";
+import { call, reconnect, useStore } from "./store.ts";
+import { Art } from "./Art.tsx";
 
-export function Account() {
-  const [account, setAccount] = useState<DesktopAccount | null>(null);
+const providers: { id: DesktopProvider; label: string }[] = [
+  { id: "google", label: "Google" },
+  { id: "github", label: "GitHub" },
+  { id: "email", label: "Email" },
+];
+
+function openAccountPage(url: string) {
+  if (window.arcex) window.arcex.openExternal(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export function AccountGate({ children }: { children: ReactNode }) {
+  const { account, status, settings } = useStore();
+  if (account && settings) return children;
+  return (
+    <main className="auth-screen">
+      <div className="auth-drag" aria-hidden="true" />
+      <section className="hero" aria-labelledby="auth-title">
+        <Art />
+        <div className="inner">
+          <img className="logo" src="/mark.png" alt="Arcex" />
+          <h2 id="auth-title">{account ? "Opening your workspace" : "Sign in to Arcex"}</h2>
+          {account === null ? <Account required /> : (
+            <div className="arcex-account auth-wait">
+              {status === "lost" ? (
+                <>
+                  <p role="status">Couldn't connect to the Arcex engine.</p>
+                  <button className="btn" onClick={() => void reconnect()}>Try again</button>
+                </>
+              ) : <p role="status">Connecting…</p>}
+            </div>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+export function Account({ required = false }: { required?: boolean }) {
+  const { account, accountProblem } = useStore();
   const [link, setLink] = useState<DesktopLink | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -14,7 +53,6 @@ export function Account() {
     setError("");
     try {
       const result = await call("account.status", {});
-      setAccount(result.account);
       setLink(result.link ?? null);
     } catch (problem) {
       showError(problem);
@@ -37,8 +75,7 @@ export function Account() {
         const result = await call("account.finish", {});
         if (cancelled) return;
         if (result.account) {
-          setAccount(result.account);
-          setLink(null);
+              setLink(null);
           setError("");
           return;
         }
@@ -52,11 +89,13 @@ export function Account() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [link]);
 
-  const start = async () => {
+  const start = async (provider: DesktopProvider) => {
     setBusy(true);
     setError("");
     try {
-      setLink(await call("account.start", {}));
+      const link = await call("account.start", { provider });
+      setLink(link);
+      if (window.arcex) openAccountPage(link.verificationUrl);
     } catch (problem) {
       showError(problem);
     } finally {
@@ -69,7 +108,6 @@ export function Account() {
     setLink(null);
     try {
       await call("account.disconnect", {});
-      setAccount(null);
     } catch (problem) {
       showError(problem);
     } finally {
@@ -78,13 +116,13 @@ export function Account() {
   };
 
   return (
-    <div className="card arcex-account">
-      <b>Arcex account</b>
+    <div className={required ? "card arcex-account auth-card" : "card arcex-account"}>
+      {!required && <b>Arcex account</b>}
       {account ? (
         <>
           <p>{account.name} · {account.pro ? "Arcex Pro" : "Free account"}</p>
           <div className="btns">
-            <button className="btn" onClick={() => window.arcex?.openExternal(account.devicesUrl)}>Manage devices</button>
+            <button className="btn" onClick={() => openAccountPage(account.devicesUrl)}>Manage devices</button>
             <button className="btn" disabled={busy} onClick={() => void refresh()}>Refresh</button>
             <button className="btn" disabled={busy} onClick={() => void disconnect()}>Sign out</button>
           </div>
@@ -94,21 +132,30 @@ export function Account() {
           <p>Enter this code in your browser, then return here.</p>
           <code className="account-code" aria-label={link.code.split("").join(" ")}>{link.code.slice(0, 5)}-{link.code.slice(5)}</code>
           <div className="btns">
-            <button className="btn primary" onClick={() => window.arcex?.openExternal(link.verificationUrl)}>Open browser</button>
+            <button className="btn primary" onClick={() => openAccountPage(link.verificationUrl)}>Open browser</button>
             <button className="btn" disabled={busy} onClick={() => void disconnect()}>Cancel</button>
           </div>
           <p role="status">Waiting for you to approve this device…</p>
         </>
       ) : (
         <>
-          <p>Use the same Arcex account as on the web. Arcex stores your workspace on this computer.</p>
-          <div className="btns">
-            <button className="btn primary" disabled={busy || !window.arcex} onClick={() => void start()}>Sign in to Arcex</button>
-            {error && <button className="btn" disabled={busy} onClick={() => void refresh()}>Check connection</button>}
+          <p>Create an account or sign in to open your workspace.</p>
+          <div className="auth-providers">
+            {providers.map(({ id, label }) => (
+              <button key={id} className="btn" disabled={busy} onClick={() => void start(id)}>Continue with {label}</button>
+            ))}
           </div>
+          <p className="auth-note">
+            {window.arcex?.remote ? "Approve this computer when opening a new remote session. " : ""}
+            The first Arcex account you connect is linked to this computer's existing workspace. Your projects and threads stay here.
+          </p>
+          {(error || accountProblem) && <div className="btns">
+            <button className="btn" disabled={busy} onClick={() => void refresh()}>Check connection</button>
+            <button className="btn" disabled={busy} onClick={() => void disconnect()}>Clear saved sign-in</button>
+          </div>}
         </>
       )}
-      {error && <p className="oops" role="alert">{error}</p>}
+      {(error || accountProblem) && <p className="oops" role="alert">{error || accountProblem}</p>}
     </div>
   );
 }

@@ -18,6 +18,10 @@ const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const repo = path.resolve(desktop, "../..");
 const stage = path.join(desktop, "build", "stage");
 const onlyStage = process.argv.includes("--stage-only");
+const accountFixture = process.argv.includes("--account-fixture");
+if (accountFixture && (!onlyStage || process.argv.includes("--publish"))) {
+  throw new Error("The account fixture is only available in a local staged build.");
+}
 // `--publish` uploads the build as a GitHub release of the public releases repository, where installed copies look for
 // updates. Bump the version in apps/desktop/package.json first; `--notes "..."` sets what the release says.
 const RELEASES = "finlay0/arcex-releases";
@@ -113,7 +117,7 @@ const banner = [
 const engineDir = path.join(stage, "engine");
 const bundle = (entry, outfile) => esbuild.buildSync({
   entryPoints: [entry], outfile, bundle: true, platform: "node", format: "esm", target: "node24",
-  external: ["@lydell/node-pty", "transcribe-cpp", "koffi"], banner: { js: banner }, define: { __filename: "__arcexFilename", __dirname: "__arcexDirname" }, logLevel: "error", legalComments: "none",
+  external: ["@lydell/node-pty", "transcribe-cpp", "koffi"], banner: { js: banner }, define: { __filename: "__arcexFilename", __dirname: "__arcexDirname", ARCEX_FIXED_ACCOUNT_ORIGIN: accountFixture ? "undefined" : JSON.stringify("https://api.arcex.dev") }, logLevel: "error", legalComments: "none",
   nodePaths: [path.join(engineDir, "node_modules")],
 });
 bundle(path.join(repo, "apps", "engine", "src", "main.ts"), path.join(engineDir, "dist", "main.js"));
