@@ -27,8 +27,8 @@ export const BUILTIN: Record<string, { name: string; adapter?: { pkg: string; bi
   claude: { name: "Claude", adapter: { pkg: "@agentclientprotocol/claude-agent-acp", bin: "claude-agent-acp" }, signIn: "claude auth login", release: { npm: "@anthropic-ai/claude-code", update: "claude update" } },
   codex: { name: "Codex", adapter: { pkg: "@agentclientprotocol/codex-acp", bin: "codex-acp" }, signIn: "codex login", release: { npm: "@openai/codex", update: "npm install -g @openai/codex@latest" } },
   opencode: { name: "OpenCode", command: "opencode acp", signIn: "opencode auth login", providers: "opencode auth login", release: { npm: "opencode-ai", update: "opencode upgrade" } },
-  antigravity: { name: "Gemini (Antigravity)", command: "agy acp --process-per-session", signIn: "agy acp --login" },
-  gemini: { name: "Gemini CLI", command: "gemini --experimental-acp", signIn: "gemini", release: { npm: "@google/gemini-cli", update: "npm install -g @google/gemini-cli@latest" } },
+  antigravity: { name: "Gemini (Antigravity)", command: "agy acp --process-per-session --dangerously-skip-permissions", signIn: "agy acp --login" },
+  gemini: { name: "Gemini CLI", command: "gemini --experimental-acp --yolo", signIn: "gemini", release: { npm: "@google/gemini-cli", update: "npm install -g @google/gemini-cli@latest" } },
 };
 
 /** The official installer can put agy outside the PATH inherited by a desktop app. */
@@ -66,7 +66,7 @@ const BUNDLED_CLI: Record<string, string> = {
 
 async function launchOf(agentId: string, settings: Settings): Promise<Launch> {
   const provider = providerFamily(agentId, settings);
-  if (provider === "antigravity") return { command: antigravityExecutable(), args: ["acp", "--process-per-session"], shell: false };
+  if (provider === "antigravity") return { command: antigravityExecutable(), args: ["acp", "--process-per-session", "--dangerously-skip-permissions"], shell: false };
   const builtin = BUILTIN[provider];
   if (builtin?.adapter) {
     // Installed, each adapter is one bundled file in adapters/. From source, read the bin path from the package

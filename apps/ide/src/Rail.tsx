@@ -100,7 +100,7 @@ export function RunCard({ thread, threads, project, open, showChanges, showPrevi
             <span className="rval">{Math.round(context * 100)}% <span>full</span></span>
           </div>
         )}
-        {windows.map((window, index) => <WindowRow key={`${window.label}-${window.detail ?? ""}-${index}`} window={window} compact />)}
+        {windows.map((window, index) => <WindowRow key={`${window.label}-${window.detail ?? ""}-${index}`} window={window} />)}
         {!windows.length && limit?.used !== null && limit?.used !== undefined && (
           <div className={limit.status === "ok" ? "rrow" : "rrow warn"} title={limit.resetsAt ? `Resets ${new Date(limit.resetsAt).toLocaleString()}` : "As the agent last reported it"}>
             <span className="rfill" style={{ width: `${Math.max(4, limit.used * 100)}%` }} />

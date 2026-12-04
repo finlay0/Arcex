@@ -1255,3 +1255,4 @@ button.rrow:hover { background: var(--raised); }
 @media (prefers-reduced-motion: reduce) { .ev, .tlpop, .tlnow::before, .ring, .menu { animation: none !important; } }
 @media (max-width: 1200px) { .top > .tag:not(.live):not(.machine) { display: none; } .ptop .tabs button { padding: 0 7px; } .segmented button { padding: 0 9px; } }
 @media (max-width: 1000px) { .panel { width: var(--panel-w, 300px); } }
+.ctxmenu { position: fixed; right: auto; z-index: 90; }

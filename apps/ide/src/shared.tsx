@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type TextareaHTMLAttributes } from "react";
 import type { Agent, Thread, UsageLimit } from "@arcex/contracts";
 
 /** D12: a computer Arcex can open a window on: a WSL distribution, or a host from the SSH config. */
@@ -212,6 +212,88 @@ export function Menu({ label, items, icon = "dots", text }: { label: string; ite
         </span>
       )}
     </span>
+  );
+}
+
+type MenuItem = { label: string; danger?: boolean; checked?: boolean; run(): void };
+let showContext: ((menu: { x: number; y: number; items: MenuItem[] } | null) => void) | null = null;
+
+/** Right-click: opens the same actions as an item's "…" menu where the pointer is. */
+export function contextMenu(items: MenuItem[]) {
+  return (event: ReactMouseEvent) => {
+    if (!showContext || !items.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    showContext({ x: event.clientX, y: event.clientY, items });
+  };
+}
+
+/** The one right-click menu, mounted once at the root. */
+export function ContextMenuHost() {
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [armed, setArmed] = useState<string | null>(null);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    showContext = (next) => { setArmed(null); setPlace(null); setMenu(next); };
+    return () => { showContext = null; };
+  }, []);
+  useEffect(() => {
+    if (!menu) return;
+    const rect = box.current?.getBoundingClientRect();
+    // Kept on screen: flipped up or left when it would run past an edge.
+    if (rect) setPlace({ left: Math.max(4, Math.min(menu.x, window.innerWidth - rect.width - 6)), top: menu.y + rect.height > window.innerHeight - 6 ? Math.max(4, menu.y - rect.height) : menu.y });
+    box.current?.querySelector("button")?.focus();
+    const close = () => setMenu(null);
+    const key = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") close(); };
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", key);
+    window.addEventListener("wheel", close, { passive: true });
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("wheel", close);
+    };
+  }, [menu]);
+  if (!menu) return null;
+  return (
+    <div
+      ref={box}
+      className="menu ctxmenu"
+      role="menu"
+      style={{ left: place?.left ?? menu.x, top: place?.top ?? menu.y, visibility: place ? "visible" : "hidden" }}
+      onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        const buttons = [...event.currentTarget.querySelectorAll("button")];
+        const focused = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          buttons[(focused + buttons.length + (event.key === "ArrowDown" ? 1 : -1)) % buttons.length]?.focus();
+        }
+      }}
+    >
+      {menu.items.map((item) => (
+        <button
+          key={item.label}
+          role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+          aria-checked={item.checked}
+          className={item.danger ? "danger" : item.checked !== undefined ? "choice" : undefined}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (item.danger && armed !== item.label) return setArmed(item.label);
+            setMenu(null);
+            item.run();
+          }}
+        >
+          {item.checked !== undefined && <span className="tick">{item.checked && <Icon name="check" />}</span>}
+          {item.danger && armed === item.label ? "Click again to confirm" : item.label}
+        </button>
+      ))}
+    </div>
   );
 }
 

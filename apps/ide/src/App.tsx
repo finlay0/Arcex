@@ -4,7 +4,7 @@ import type { Choice } from "./ModelPicker.tsx";
 import { dragMention, threadMention } from "./ContextChips.tsx";
 import { actionOf, shown, useKeys } from "./keys.ts";
 import { SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
-import { Icon, Menu, Resizer, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
+import { ContextMenuHost, Icon, Menu, Resizer, contextMenu, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
 import { call, reconnect, saveDraft, showTimelines, useStore } from "./store.ts";
 import { ToolboxView } from "./Toolbox.tsx";
@@ -818,6 +818,15 @@ export function App() {
           </div>
           {store.projects.length === 0 && <div className="none flat">Start your first project to see it here.</div>}
           {[...store.projects].filter((p) => !filter.onlyProject || p.id === project?.id).sort((a, b) => Number(pinnedProjects.includes(b.id)) - Number(pinnedProjects.includes(a.id))).map((p) => {
+            const projectMenu = [
+              { label: "New thread", run: () => newThreadIn(p.id) },
+              pinnedProjects.includes(p.id)
+                ? { label: "Unpin", run: () => setPinnedProjects((current) => current.filter((id) => id !== p.id)) }
+                : { label: "Pin to top", run: () => setPinnedProjects((current) => [...current.filter((id) => id !== p.id), p.id]) },
+              { label: expanded.has(p.id) ? "Collapse" : "Expand", run: () => setExpanded((current) => { const next = new Set(current); if (next.has(p.id)) next.delete(p.id); else next.add(p.id); return next; }) },
+              { label: "Copy folder path", run: () => void navigator.clipboard.writeText(p.cwd).catch(fail) },
+              { label: "Project settings", run: () => { pickProject(p.id); setScreen({ kind: "settings", section: "projects" }); } },
+            ];
             const all = live.filter((t) => t.projectId === p.id).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
             const sleeping = all.filter((t) => isSnoozed(t) && t.id !== thread?.id);
             const awake = showSnoozed.has(p.id) ? all : all.filter((t) => !sleeping.includes(t));
@@ -828,7 +837,7 @@ export function App() {
             const attention = all.some((t) => t.state === "needs_you") ? "dot needs" : all.some(busy) ? "dot working" : null;
             return (
               <div key={p.id} className={open ? "group open" : "group"}>
-                <div className="row phead">
+                <div className="row phead" onContextMenu={contextMenu(projectMenu)}>
                   <button
                     className="ptoggle"
                     aria-expanded={open}
@@ -849,16 +858,7 @@ export function App() {
                   <button className="icon padd" aria-label={`New thread in ${p.name}`} title={`New thread in ${p.name}`} onClick={() => newThreadIn(p.id)}>
                     <Icon name="plus" />
                   </button>
-                  <Menu
-                    label={`Options for ${p.name}`}
-                    items={[
-                      pinnedProjects.includes(p.id)
-                        ? { label: "Unpin", run: () => setPinnedProjects((current) => current.filter((id) => id !== p.id)) }
-                        : { label: "Pin to top", run: () => setPinnedProjects((current) => [...current.filter((id) => id !== p.id), p.id]) },
-                      { label: "New thread", run: () => newThreadIn(p.id) },
-                      { label: "Project settings", run: () => { pickProject(p.id); setScreen({ kind: "settings", section: "projects" }); } },
-                    ]}
-                  />
+                  <Menu label={`Options for ${p.name}`} items={projectMenu} />
                 </div>
                 {open && all.length === 0 && (
                   <button className="none link" onClick={() => newThreadIn(p.id)}>
@@ -891,7 +891,7 @@ export function App() {
                       );
                     }
                     return (
-                      <div key={t.id} className={t.parentId && shownIds.has(t.parentId) ? "row thread side" : "row thread"} aria-current={t.id === thread?.id}>
+                      <div key={t.id} className={t.parentId && shownIds.has(t.parentId) ? "row thread side" : "row thread"} aria-current={t.id === thread?.id} onContextMenu={contextMenu(threadMenu(t))}>
                         <button className="thread-select" aria-current={t.id === thread?.id} title={stateLabel(t) || t.title} draggable onDragStart={(event) => dragMention(event, threadMention(t.id))} onClick={() => openThread(t)}>
                           <Icon name="chat" />
                           <span className={dot === "dot unread" ? "trunc unread" : "trunc"}>{t.title}</span>
@@ -1181,6 +1181,7 @@ export function App() {
           <button className="link" onClick={() => { undo.undo(); setUndo(null); }}>Undo</button>
         </div>
       )}
+      <ContextMenuHost />
     </div>
   );
 }

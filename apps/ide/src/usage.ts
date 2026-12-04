@@ -45,11 +45,21 @@ export function usePlanUsage(): State & { refresh(): void } {
   return { ...state, refresh: () => void checkUsage(true) };
 }
 
-export const usedOf = (window: PlanUsageWindow) => window.remainingPercent === null ? null : Math.round(100 - window.remainingPercent);
+/** How much of a window is left, as a whole percent. */
+export const leftOf = (window: PlanUsageWindow) => window.remainingPercent === null ? null : Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
 
 /** The window closest to its limit, which is the one that stops work first. */
 export function tightest(windows: PlanUsageWindow[]): PlanUsageWindow | null {
-  return windows.reduce<PlanUsageWindow | null>((best, window) => (usedOf(window) ?? -1) > (best ? usedOf(best) ?? -1 : -1) ? window : best, null);
+  return windows.reduce<PlanUsageWindow | null>((best, window) => (leftOf(window) ?? 101) < (best ? leftOf(best) ?? 101 : 101) ? window : best, null);
+}
+
+const LENGTHS: Record<string, number> = { "5-hour": 5 * 3_600_000, Weekly: 7 * 86_400_000, Daily: 86_400_000, Monthly: 30 * 86_400_000 };
+
+/** How much of the window's time is left before it resets (0 to 1), when its length is known. */
+export function pace(window: PlanUsageWindow, now = Date.now()): { timeLeft: number } | null {
+  const length = LENGTHS[window.label];
+  if (!length || window.resetsAt === null) return null;
+  return { timeLeft: Math.max(0, Math.min(1, (window.resetsAt - now) / length)) };
 }
 
 /** "in 2h 14m", "in 3 days", from a reset time. */
