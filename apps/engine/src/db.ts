@@ -38,6 +38,7 @@ export function openDb(dataDir: string) {
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), provider TEXT NOT NULL,
       title TEXT NOT NULL, session_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS threads_by_recency ON threads(updated_at DESC, id ASC);
     CREATE TABLE IF NOT EXISTS items (
       thread_id TEXT NOT NULL REFERENCES threads(id), id TEXT NOT NULL, seq INTEGER NOT NULL, json TEXT NOT NULL,
       PRIMARY KEY (thread_id, id)

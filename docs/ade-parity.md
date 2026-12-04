@@ -256,6 +256,8 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-12-04 · Index threads by recency so global search can stop after finding 30 conversations without sorting older matches.
+
 - 2026-12-04 · An unattended Windows update can start the main window hidden. Opening the desktop shortcut shows it, and other windows open normally when requested.
 - 2026-12-04 · Global search limits conversations after matching and runs on a worker. In-thread Find searches stored messages and fetches the selected page. Projects can save, edit, run, stop and delete named shell commands alongside package scripts. Verified on Windows with 50,000 synthetic messages and a project without a package manifest.
 - 2026-12-04 · Fixed concurrent engine ownership and moved checked daily backups off the foreground thread. Storage can restore a dated backup on the next authenticated launch. A pre-restore copy allows undo, and an unreadable database can be recovered from the opening screen. Verified with disposable Windows workspaces.
