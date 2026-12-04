@@ -12,6 +12,7 @@ import { previewFile } from "./previews.ts";
 import { log } from "./diagnostics.ts";
 import { TOOLBOX } from "./toolbox.ts";
 import { createAccountClient } from "./account.ts";
+import { backUpDatabase, foreignPackage, latestBackup, otherEngine } from "./dataGuard.ts";
 
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../ide/dist");
 const argv = process.argv.slice(2);
@@ -21,6 +22,12 @@ const dataDir = flag("--data-dir") ?? process.env.ARCEX_DATA_DIR ?? path.join(pr
 // engines never share the database; otherwise this one runs it with no window and exits when the run is done.
 const scheduleRun = flag("--run-schedule");
 const handoffFile = path.join(dataDir, "engine.json");
+// Never write the user's data from inside another app's sandbox, where Windows splits the database between two folders.
+const sandbox = foreignPackage(dataDir);
+if (sandbox) {
+  console.error(`[engine] Arcex was started inside another app's sandbox (${sandbox}). Its files would be split from your real ones, so it won't open your data here. Start Arcex from the Start menu or its own shortcut.`);
+  process.exit(78);
+}
 if (scheduleRun) {
   if (existsSync(handoffFile)) {
     try {
@@ -47,6 +54,14 @@ if (scheduleRun) {
         process.exit(1);
       }
     }
+  }
+}
+// One engine per data folder: a second writer would lose the first one's work.
+if (!scheduleRun) {
+  const running = await otherEngine(handoffFile);
+  if (running) {
+    console.error(`[engine] another Arcex engine (process ${running.pid}, port ${running.port}) is already using ${dataDir}. Close it first.`);
+    process.exit(75);
   }
 }
 const TYPES: Record<string, string> = {
@@ -305,6 +320,14 @@ server.on("error", (error) => {
   console.error(`[engine] can't listen: ${error.message}`);
   process.exit(1);
 });
+// Once a day, a checked copy of the database goes to backups/ (two weeks are kept).
+try {
+  const problem = backUpDatabase(db, dataDir);
+  if (problem) { log(`${problem}. The newest backup is ${latestBackup(dataDir) ?? "not there yet"}.`); console.error(`[engine] ${problem}`); }
+} catch (error) {
+  console.error(`[engine] database backup failed: ${error instanceof Error ? error.message : String(error)}`);
+  log(`database backup failed: ${error instanceof Error ? error.message : String(error)}`);
+}
 server.listen(scheduleRun ? 0 : Number(process.env.ARCEX_ENGINE_PORT ?? 4517), "127.0.0.1", () => {
   const address = server.address();
   if (!address || typeof address !== "object") return;

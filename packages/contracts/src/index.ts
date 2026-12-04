@@ -46,6 +46,8 @@ export type PlanUsage = {
   windows: PlanUsageWindow[];
   checkedAt: number;
   message?: string;
+  /** The workspace and plan the account is signed in to, when its maker reports them (ChatGPT). Null name: personal. */
+  workspace?: { name: string | null; plan: string | null };
 };
 
 /**

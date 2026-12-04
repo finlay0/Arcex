@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { codexWindows } from "../src/codexLimits.ts";
+import { codexWindows, codexWorkspace } from "../src/codexLimits.ts";
 import { antigravityWindows, claudeWindows } from "../src/planUsage.ts";
 
 test("plan usage retains provider windows, quota groups, and zero remaining", () => {
@@ -55,4 +55,10 @@ test("Claude Code's /usage report becomes its 5-hour and weekly windows", () => 
     { label: "5-hour", remainingPercent: 62, resetsAt: new Date(2026, 11, 3, 22, 50).getTime() },
     { label: "Weekly", remainingPercent: 91, resetsAt: new Date(2026, 11, 7, 5, 0).getTime(), detail: "All models" },
   ]);
+});
+
+test("keeps the ChatGPT workspace and plan Codex reports, and drops markup", () => {
+  assert.deepEqual(codexWorkspace({ type: "chatgpt", workspaceName: "Arcex", planType: "team" } as never), { name: "Arcex", plan: "team" });
+  assert.deepEqual(codexWorkspace({ workspaceName: "<img src=x>", planType: "plus" }), { name: null, plan: "plus" });
+  assert.equal(codexWorkspace({}), undefined);
 });

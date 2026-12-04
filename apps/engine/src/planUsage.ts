@@ -5,7 +5,7 @@ import { readCodexPlan } from "./codexLimits.ts";
 import { providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
 import { vendorCli } from "./vendorCli.ts";
 
-type Reading = Pick<PlanUsage, "status" | "windows" | "message"> & { codexLimit?: UsageLimit };
+type Reading = Pick<PlanUsage, "status" | "windows" | "message" | "workspace"> & { codexLimit?: UsageLimit };
 type Cache = { result?: PlanUsage; good?: PlanUsage; pending?: Promise<PlanUsage>; attemptedAt?: number; codexLimit?: UsageLimit };
 const FRESH_FOR = 60_000;
 // Claude Code's /usage takes a while to start, so it is asked at most every few minutes unless the user refreshes.

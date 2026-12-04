@@ -71,3 +71,4 @@
 .siderow.stop .sideval { color: var(--stop); }
 .qcard { container-type: inline-size; }
 @container (max-width: 400px) { .dials.n4 { grid-template-columns: repeat(2, 1fr); } }
+.qspace { justify-self: start; max-width: 100%; margin: -4px 0 0 4px; font-size: 11.5px; padding: 2px 8px; border-radius: 10px; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line-2); }

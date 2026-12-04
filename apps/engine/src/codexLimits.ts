@@ -6,7 +6,16 @@ import { vendorCli } from "./vendorCli.ts";
 type Window = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null };
 type Snapshot = { limitId?: string; limitName?: string | null; primary?: Window | null; secondary?: Window | null; rateLimitReachedType?: string | null };
 type Report = { rateLimits?: Snapshot; rateLimitsByLimitId?: Record<string, Snapshot> | null };
-type Reading = Pick<PlanUsage, "status" | "windows" | "message"> & { codexLimit?: UsageLimit };
+type Reading = Pick<PlanUsage, "status" | "windows" | "message" | "workspace"> & { codexLimit?: UsageLimit };
+
+/** The ChatGPT workspace and plan from Codex's account/read, kept short and plain. */
+export function codexWorkspace(account: { workspaceName?: unknown; planType?: unknown } | null | undefined): PlanUsage["workspace"] {
+  if (!account) return undefined;
+  const clean = (value: unknown, max: number) => typeof value === "string" && value.trim() && /^[\p{L}\p{N}\p{Zs}'’&()._,-]+$/u.test(value.trim()) ? value.trim().slice(0, max) : null;
+  const name = clean(account.workspaceName, 60);
+  const plan = clean(account.planType, 30);
+  return name || plan ? { name, plan } : undefined;
+}
 
 const unavailable: Reading = {
   status: "unavailable", windows: [], message: "Codex did not report any plan windows. Run /status in Codex to check.",
@@ -89,6 +98,7 @@ export async function readCodexPlan(env: NodeJS.ProcessEnv, cwd: string, named: 
     });
     let buffer = "";
     let done = false;
+    let workspace: PlanUsage["workspace"];
     let cleanup: ReturnType<typeof setTimeout> | undefined;
     const finish = (reading: Reading) => {
       if (done) return;
@@ -126,7 +136,8 @@ export async function readCodexPlan(env: NodeJS.ProcessEnv, cwd: string, named: 
           send({ method: "initialized" });
           send({ id: 2, method: "account/read", params: { refreshToken: false } });
         } else if (reply?.id === 2) {
-          const account = reply.result as { account?: { type?: string } | null; requiresOpenaiAuth?: boolean } | undefined;
+          const account = reply.result as { account?: { type?: string; workspaceName?: unknown; planType?: unknown } | null; requiresOpenaiAuth?: boolean } | undefined;
+          workspace = codexWorkspace(account?.account);
           if (account?.account === null && account.requiresOpenaiAuth === true) {
             finish({ status: "signed-out", windows: [], message: "Sign in to this Codex account to check its plan limits." });
           } else if (account?.account?.type === "apiKey") {
@@ -137,7 +148,7 @@ export async function readCodexPlan(env: NodeJS.ProcessEnv, cwd: string, named: 
         } else if (reply?.id === 3) {
           const report = reply.result as Report | undefined;
           const windows = codexWindows(report);
-          finish(windows.length ? { status: "available", windows, codexLimit: codexLimit(report) } : unavailable);
+          finish(windows.length ? { status: "available", windows, codexLimit: codexLimit(report), ...(workspace ? { workspace } : {}) } : unavailable);
         }
       }
     });

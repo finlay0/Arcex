@@ -7,6 +7,7 @@ const path = require("node:path");
 const { createAgentBrowser } = require("./browser.cjs");
 const { snip } = require("./snip.cjs");
 const remote = require("./remote.cjs");
+const { relaunchOutside, sandboxOf } = require("./sandbox.cjs");
 
 // Installed, the engine and the client sit in the app's resources folder and Arcex.exe runs the engine in Node mode.
 // From source, the engine runs through the system's Node with tsx, and Update pulls and rebuilds this checkout.
@@ -267,8 +268,18 @@ function ensureEngine() {
 
 // A scheduled task starts Arcex.exe with --run-schedule (H10). It runs that one schedule through the engine with no
 // window, then quits. If Arcex is open, the engine hands the run to it.
+// Never inside another app's Windows sandbox, where the user's data would be split between two folders (sandbox.cjs).
+// Checked before anything is opened or written: Arcex starts itself again outside it, or explains and quits.
+const sandbox = sandboxOf([process.env.ARCEX_DATA_DIR || path.join(process.env.APPDATA || app.getPath("appData"), "Arcex"), app.getPath("userData")]);
+if (sandbox) {
+  if (!process.env.ARCEX_DATA_DIR && relaunchOutside()) app.exit(0);
+  else app.whenReady().then(() => {
+    dialog.showErrorBox("Arcex can't open from here", `Arcex was started from inside another app (${sandbox}), where Windows would keep a separate copy of your projects and threads. To keep your data whole it won't open here. Start Arcex from the Start menu or its own shortcut.`);
+    app.exit(1);
+  });
+}
 const scheduleIndex = process.argv.indexOf("--run-schedule");
-const scheduled = packaged && scheduleIndex !== -1;
+const scheduled = !sandbox && packaged && scheduleIndex !== -1;
 if (scheduled) {
   app.whenReady().then(() => {
     const launch = engineCommand(process.argv.slice(scheduleIndex));
@@ -393,8 +404,8 @@ const openOutside = (url) => {
 };
 
 // One Arcex at a time (D6): a second launch brings the open window forward instead of starting another engine.
-const primary = scheduled || app.requestSingleInstanceLock();
-if (!primary) app.quit();
+const primary = !sandbox && (scheduled || app.requestSingleInstanceLock());
+if (!primary && !sandbox) app.quit();
 // arcex:// links (D6) open a project or a new thread with a message filled in, never sent. The installer registers
 // the scheme; Windows hands the link to a new launch, which passes it here.
 const linkOf = (argv) => argv.find((arg) => typeof arg === "string" && /^arcex:\/\//i.test(arg) && arg.length < 8000) ?? null;

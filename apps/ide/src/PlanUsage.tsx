@@ -27,6 +27,16 @@ const ago = (at: number) => {
   return minutes < 1 ? "just now" : minutes < 60 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`;
 };
 
+const PLANS: Record<string, string> = { free: "Free", go: "Go", plus: "Plus", pro: "Pro", team: "Business", business: "Business", enterprise: "Enterprise", edu: "Edu" };
+
+/** "Arcex workspace · Business", or "Personal · Plus", from what Codex reports. */
+function workspaceLabel(workspace: PlanUsage["workspace"]): string | null {
+  if (!workspace) return null;
+  const plan = workspace.plan ? PLANS[workspace.plan.toLowerCase()] ?? workspace.plan.charAt(0).toUpperCase() + workspace.plan.slice(1) : null;
+  const place = workspace.name ? `${workspace.name} workspace` : plan && /^(free|go|plus|pro)$/i.test(workspace.plan ?? "") ? "Personal" : null;
+  return [place, plan].filter(Boolean).join(" · ") || null;
+}
+
 const toneOf = (left: number | null) => left === null ? "" : left <= 10 ? "stop" : left <= 30 ? "warn" : "";
 
 /**
@@ -115,6 +125,7 @@ function AccountCard({ agent, usage, status, best, refresh, fail }: { agent: Age
         {best && <span className="qstate best" title="The account in this group with the most room left">Most room</span>}
         <span className={`qstate ${signedOut ? "warn" : usage?.status === "available" ? "ok" : ""}`}>{signedOut ? "Sign in needed" : status && !status.installed ? "Not installed" : usage ? statuses[usage.status] : "Checking…"}</span>
       </div>
+      {workspaceLabel(usage?.workspace) && <span className="qspace trunc" title="The ChatGPT workspace and plan this account is signed in to">{workspaceLabel(usage?.workspace)}</span>}
       {reported ? (
         <div className={`dials n${Math.min(windows.length, 4)}`}>
           {windows.map((window, index) => <WindowDial key={`${window.label}-${window.detail ?? ""}-${index}`} window={window} now={now} />)}
