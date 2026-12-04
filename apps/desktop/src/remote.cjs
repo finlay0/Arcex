@@ -97,7 +97,7 @@ function plainError(target, text) {
 /** The engine and client this copy of Arcex runs: the installed resources, or the staged build from source. */
 function bundleRoot(resources) {
   const root = resources;
-  for (const need of [["engine", "dist", "main.js"], ["engine", "dist", "connector.mjs"], ["ide", "dist", "index.html"]]) {
+  for (const need of [["engine", "dist", "main.js"], ["engine", "dist", "connector.mjs"], ["engine", "dist", "backupWorker.mjs"], ["ide", "dist", "index.html"]]) {
     if (!existsSync(path.join(root, ...need))) {
       throw new Error("This copy of Arcex has no build to send to other computers yet. From source, run: pnpm -C apps/desktop package --stage-only");
     }

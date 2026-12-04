@@ -87,6 +87,8 @@ test("only the verified workspace owner can run the engine's workspace requests"
     assert.deepEqual(await call("account.status"), { account: null });
     await assert.rejects(readFile(path.join(dataDir, "arcex.db")), { code: "ENOENT" });
     await assert.rejects(call("state.get"), /Sign in to Arcex/);
+    await assert.rejects(call("storage.backups"), /Sign in to Arcex/);
+    await assert.rejects(call("storage.restore", { id: null }), /Sign in to Arcex/);
     assert.match(await schedule(), /Sign in to Arcex/);
     assert.equal((await fetch(new URL("/preview/AAAAAAAAAAAAAAAAAAAA/fixture", address))).status, 401);
 

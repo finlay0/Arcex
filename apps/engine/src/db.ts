@@ -121,10 +121,6 @@ export function openDb(dataDir: string) {
   return {
     resumable,
     close: () => db.close(),
-    /** SQLite's quick integrity check: "ok", or what's wrong. */
-    quickCheck: () => String((db.prepare("PRAGMA quick_check").get() as { quick_check?: unknown } | undefined)?.quick_check),
-    /** A consistent copy of the whole database in one file. */
-    copyTo: (file: string) => { db.prepare("VACUUM INTO ?").run(file); },
     drafts: () => Object.fromEntries(db.prepare("SELECT * FROM drafts").all().map((row) => [row.thread_id || row.project_id, row.text as string])),
     saveDraft(projectId: string, threadId: string, text: string) {
       if (text) db.prepare("INSERT INTO drafts VALUES (?, ?, ?) ON CONFLICT(project_id, thread_id) DO UPDATE SET text = excluded.text").run(projectId, threadId, text);

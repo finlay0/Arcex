@@ -252,6 +252,7 @@ export type Diagnostics = {
 };
 
 export type StorageKind = "attachments" | "copies" | "snapshots" | "speech" | "agents" | "logs" | "database";
+export type WorkspaceBackups = { entries: { id: string; bytes: number; savedAt: number }[]; pending: boolean; failed: boolean };
 export type StorageEntry = { kind: StorageKind; bytes: number; files: number; freeable: number };
 
 export type FilePreview =
@@ -480,6 +481,8 @@ export type Requests = {
   /** Folders inside a folder on the engine's computer (home when none is given). Hidden ones are left out. */
   "machine.folders": { params: { path?: string }; result: FolderList };
   /** What Arcex keeps on this computer, by kind (X9). */
+  "storage.backups": { params: Record<string, never>; result: WorkspaceBackups };
+  "storage.restore": { params: { id: string | null }; result: WorkspaceBackups };
   "storage.get": { params: Record<string, never>; result: StorageEntry[] };
   /** Removes what nothing needs from one kind. */
   "storage.clear": { params: { kind: StorageKind }; result: { freed: number } };

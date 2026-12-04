@@ -3,7 +3,7 @@ import type { ProviderStatus, Thread } from "@arcex/contracts";
 import type { Choice } from "./ModelPicker.tsx";
 import { dragMention, threadMention } from "./ContextChips.tsx";
 import { actionOf, shown, useKeys } from "./keys.ts";
-import { SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
+import { BackupSettings, SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
 import { ContextMenuHost, Icon, Menu, Resizer, contextMenu, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
 import { call, reconnect, saveDraft, showTimelines, useStore } from "./store.ts";
@@ -741,6 +741,7 @@ export function App() {
   const connectionNotice = store.status === "lost"
     ? <div className="connection problem" role="status"><span className="dot needs" />Still reconnecting to the Arcex engine. Your work is saved. <button className="btn" onClick={() => void reconnect().catch(fail)}>Try now</button></div>
     : store.status === "reconnecting" ? <div className="connection" role="status"><span className="dot working" />Reconnecting…</div> : null;
+  if (store.workspaceProblem) return <main className="settings"><h2>Arcex could not open this workspace</h2><BackupSettings fail={fail} />{toast && <p role="alert">{toast}</p>}</main>;
   if (!settings || !store.about) return <div className="lost">{store.status === "lost" ? connectionNotice : <span className="starting" role="status">Starting Arcex…</span>}{toast && <p role="alert">{toast}</p>}</div>;
 
   const showPanel = panelOpen && !!project && view.kind === "thread";

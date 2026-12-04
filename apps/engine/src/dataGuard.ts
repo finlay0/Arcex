@@ -1,13 +1,13 @@
-// Keeps the user's Arcex data whole. Three guards, all run before the engine touches its data folder:
+// Keeps the user's Arcex data whole. Startup checks before opening the workspace database:
 //
 // 1. Another app's sandbox. A process started from a packaged Windows app (MSIX, such as the Claude desktop app) has its
 //    writes to AppData moved into that app's own folder, one file at a time. SQLite then pairs a stale copy of
 //    arcex.db with the real write-ahead log, and threads vanish or get mixed up (it happened on December 3, 2026).
 //    The engine refuses to start there. The desktop shell checks first and starts itself again outside the sandbox.
 // 2. A second engine on the same folder. Two writers on one database lose each other's work.
-// 3. A daily copy of the database, kept for two weeks, so a bad day can always be undone.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 /**
  * The Windows app package whose sandbox this process runs in, found by writing a marker file into `dir` and looking
@@ -48,6 +48,21 @@ export function foreignPackage(dir: string, env: NodeJS.ProcessEnv = process.env
   }
 }
 
+/** Hold a native file lock for the lifetime of the engine. The OS releases it even on a crash.
+ * Keep the lock file separate from arcex.db so it can also protect startup and database restore. */
+export function tryWorkspaceLock(dir: string): DatabaseSync | null {
+  mkdirSync(dir, { recursive: true });
+  const lock = new DatabaseSync(path.join(dir, "engine-lock.db"));
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    if ((error as { errcode?: number }).errcode === 5) return null; // SQLITE_BUSY
+    throw error;
+  }
+}
+
 /** Whether another engine is running on this data folder, by the handoff file it keeps while it runs. */
 export async function otherEngine(handoffFile: string, waitMs = 6000): Promise<{ pid: number; port: number } | null> {
   const deadline = Date.now() + waitMs;
@@ -73,36 +88,4 @@ export async function otherEngine(handoffFile: string, waitMs = 6000): Promise<{
     if (Date.now() > deadline) return open;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-}
-
-const KEEP_DAYS = 14;
-
-/**
- * Checks the database and, once a day, copies it to backups/arcex-YYYY-MM-DD.db, keeping two weeks of copies. A database
- * that fails the check is never copied over a good backup. Returns the problem, if any, for the log.
- */
-export function backUpDatabase(db: { quickCheck(): string; copyTo(file: string): void }, dataDir: string, now = new Date()): string | null {
-  const check = db.quickCheck();
-  if (check !== "ok") return `database check failed: ${check.slice(0, 200)}`;
-  const dir = path.join(dataDir, "backups");
-  mkdirSync(dir, { recursive: true });
-  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const file = path.join(dir, `arcex-${day}.db`);
-  if (!existsSync(file)) {
-    const temp = `${file}.partial`;
-    rmSync(temp, { force: true });
-    db.copyTo(temp);
-    renameSync(temp, file);
-  }
-  const copies = readdirSync(dir).filter((name) => /^arcex-\d{4}-\d{2}-\d{2}\.db$/.test(name)).sort();
-  for (const old of copies.slice(0, Math.max(0, copies.length - KEEP_DAYS))) rmSync(path.join(dir, old), { force: true });
-  return null;
-}
-
-/** The newest backup, for telling the user where to look if the database is damaged. */
-export function latestBackup(dataDir: string): string | null {
-  const dir = path.join(dataDir, "backups");
-  if (!existsSync(dir)) return null;
-  const copies = readdirSync(dir).filter((name) => /^arcex-\d{4}-\d{2}-\d{2}\.db$/.test(name) && statSync(path.join(dir, name)).size > 0).sort();
-  return copies.length ? path.join(dir, copies.at(-1)!) : null;
 }

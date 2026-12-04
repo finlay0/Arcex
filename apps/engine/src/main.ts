@@ -1,5 +1,5 @@
 // Engine entry point: serves the built client and one WebSocket that speaks @arcex/contracts.
-import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, renameSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import os from "node:os";
@@ -12,7 +12,9 @@ import { previewFile } from "./previews.ts";
 import { log } from "./diagnostics.ts";
 import { TOOLBOX } from "./toolbox.ts";
 import { createAccountClient } from "./account.ts";
-import { backUpDatabase, foreignPackage, latestBackup, otherEngine } from "./dataGuard.ts";
+import { foreignPackage, otherEngine, tryWorkspaceLock } from "./dataGuard.ts";
+
+import { workspaceBackups } from "./backups.ts";
 
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../ide/dist");
 const argv = process.argv.slice(2);
@@ -28,42 +30,46 @@ if (sandbox) {
   console.error(`[engine] Arcex was started inside another app's sandbox (${sandbox}). Its files would be split from your real ones, so it won't open your data here. Start Arcex from the Start menu or its own shortcut.`);
   process.exit(78);
 }
-if (scheduleRun) {
-  if (existsSync(handoffFile)) {
-    try {
-      const open = JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number; port: number; key: string };
-      process.kill(open.pid, 0);
-      const reply = await fetch(`http://127.0.0.1:${open.port}/schedule/run`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-arcex-key": open.key },
-        body: JSON.stringify({ id: scheduleRun }),
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!reply.ok) {
-        throw new Error(`the open engine did not accept the schedule (HTTP ${reply.status})`);
-      }
-      const accepted = await reply.json() as { result?: unknown } | null;
-      if (!accepted || typeof accepted.result !== "string" || !accepted.result) throw new Error("the open engine did not return a scheduled thread");
-      process.exit(0);
-    } catch (error) {
-      // Only a missing owner or a removed handoff file permits starting a second engine.
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ESRCH" && code !== "ENOENT") {
-        console.error("[engine] schedule handoff failed:", error instanceof Error ? error.message : "unknown error");
-        process.exit(1);
-      }
-    }
+async function handOffSchedule() {
+  if (!scheduleRun || !existsSync(handoffFile)) return;
+  try {
+    const open = JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number; port: number; key: string };
+    process.kill(open.pid, 0);
+    const reply = await fetch(`http://127.0.0.1:${open.port}/schedule/run`, {
+      method: "POST", headers: { "content-type": "application/json", "x-arcex-key": open.key },
+      body: JSON.stringify({ id: scheduleRun }), redirect: "error", signal: AbortSignal.timeout(15_000),
+    });
+    if (!reply.ok) throw new Error(`the open engine did not accept the schedule (HTTP ${reply.status})`);
+    const accepted = await reply.json() as { result?: unknown } | null;
+    if (typeof accepted?.result !== "string" || !accepted.result) throw new Error("the open engine did not return a scheduled thread");
+    process.exit(0);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH" || code === "ENOENT") return;
+    console.error("[engine] schedule handoff failed:", error instanceof Error ? error.message : "unknown error");
+    process.exit(1);
   }
 }
-// One engine per data folder: a second writer would lose the first one's work.
-if (!scheduleRun) {
-  const running = await otherEngine(handoffFile);
-  if (running) {
-    console.error(`[engine] another Arcex engine (process ${running.pid}, port ${running.port}) is already using ${dataDir}. Close it first.`);
-    process.exit(75);
-  }
+
+const lockDeadline = Date.now() + 6000;
+let workspaceLock = tryWorkspaceLock(dataDir);
+while (!workspaceLock && Date.now() < lockDeadline) {
+  await handOffSchedule();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  workspaceLock = tryWorkspaceLock(dataDir);
 }
+if (!workspaceLock) {
+  console.error(`[engine] another Arcex engine is already using ${dataDir}. Close it first.`);
+  process.exit(75);
+}
+// Older releases announced themselves only through the handoff file.
+await handOffSchedule();
+if (await otherEngine(handoffFile)) {
+  console.error(`[engine] another Arcex engine is already using ${dataDir}. Close it first.`);
+  process.exit(75);
+}
+const ownedLock = workspaceLock;
+process.once("exit", () => ownedLock.close());
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png",
   ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ico": "image/x-icon",
@@ -176,18 +182,46 @@ const sessionClock = setInterval(() => void account.refreshLease(), 5000);
 sessionClock.unref();
 
 let engine: ReturnType<typeof createEngine> | undefined;
+const backups = workspaceBackups(dataDir, error => {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error("[engine] workspace backup:", message);
+  log("workspace backup: " + message);
+});
+// Consume a request from the previous launch exactly once. A restore selected in this session waits for a restart.
+let restoring: Promise<void> | undefined;
+const finishStartupRestore = () => restoring ??= backups.applyPending();
+let workspaceFailed = false;
+const workspaceError = "Arcex could not open this workspace.";
+async function backupRequest(method: string, params: unknown) {
+  await account.requireAccount();
+  if (closing) throw new Error("The workspace is closing.");
+  await finishStartupRestore();
+  if (method === "storage.restore") {
+    const id = (params as { id?: unknown } | undefined)?.id;
+    if (id !== null && typeof id !== "string") throw new Error("Choose a listed Arcex backup.");
+    await backups.stage(id);
+  }
+  return backups.list();
+}
+let opening: Promise<ReturnType<typeof createEngine>> | undefined;
 async function workspace() {
   await account.requireAccount();
+  if (closing) throw new Error("The workspace is closing.");
+  if (workspaceFailed) throw new Error(workspaceError);
   if (engine) return engine;
+  return opening ??= openWorkspace().catch(error => {
+    if (!account.current() || closing) throw error;
+    workspaceFailed = true;
+    console.error("[engine] could not open workspace:", error instanceof Error ? error.message : String(error));
+    throw new Error(workspaceError);
+  }).finally(() => { opening = undefined; });
+}
+async function openWorkspace() {
+  await finishStartupRestore();
+  await account.requireAccount();
+  if (closing) throw new Error("The workspace is closing.");
   const db = openDb(dataDir);
-  // Once a day, a checked copy of the database goes to backups/ (two weeks are kept).
-  try {
-    const problem = backUpDatabase(db, dataDir);
-    if (problem) { log(`${problem}. The newest backup is ${latestBackup(dataDir) ?? "not there yet"}.`); console.error(`[engine] ${problem}`); }
-  } catch (error) {
-    console.error(`[engine] database backup failed: ${error instanceof Error ? error.message : String(error)}`);
-    log(`database backup failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  backups.start();
   return engine = createEngine(db, about, connector, (message) => {
     if (!account.current()) return;
     const data = JSON.stringify(message);
@@ -368,6 +402,7 @@ wss.on("connection", (socket) => {
     let authorizedVersion = accessVersion;
     const result = bootstrap
       ? Promise.resolve().then<unknown>(() => bootstrap((message.params ?? {}) as Parameters<typeof account.start>[0]))
+      : method === "storage.backups" || method === "storage.restore" ? backupRequest(method, message.params)
       : workspace().then((authorized) => {
         authorizedVersion = accessVersion;
         return authorized.handle(method, message.params);
@@ -394,7 +429,8 @@ server.on("error", (error) => {
 server.listen(scheduleRun ? 0 : Number(process.env.ARCEX_ENGINE_PORT ?? 4517), "127.0.0.1", () => {
   const address = server.address();
   if (!address || typeof address !== "object") return;
-  writeFileSync(handoffFile, JSON.stringify({ pid: process.pid, port: address.port, key: handoffKey }));
+  writeFileSync(handoffFile + ".partial", JSON.stringify({ pid: process.pid, port: address.port, key: handoffKey }), { mode: 0o600 });
+  renameSync(handoffFile + ".partial", handoffFile);
   console.log(`ARCEX_ENGINE_READY http://127.0.0.1:${address.port}/`);
   if (scheduleRun) void runAndExit(scheduleRun);
 });
@@ -427,6 +463,7 @@ function shutdown() {
   if (closing) return;
   closing = true;
   clearInterval(sessionClock);
+  backups.stop();
   engine?.close();
   try {
     if ((JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number }).pid === process.pid) rmSync(handoffFile, { force: true });

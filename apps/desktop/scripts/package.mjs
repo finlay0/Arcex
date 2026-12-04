@@ -121,6 +121,7 @@ const bundle = (entry, outfile) => esbuild.buildSync({
   nodePaths: [path.join(engineDir, "node_modules")],
 });
 bundle(path.join(repo, "apps", "engine", "src", "main.ts"), path.join(engineDir, "dist", "main.js"));
+bundle(path.join(repo, "apps", "engine", "src", "backupWorker.mjs"), path.join(engineDir, "dist", "backupWorker.mjs"));
 bundle(path.join(repo, "apps", "engine", "src", "connector.mjs"), path.join(engineDir, "dist", "connector.mjs"));
 for (const pkg of ["@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/codex-acp"]) {
   const dir = path.join(engineDir, "node_modules", pkg);

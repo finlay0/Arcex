@@ -36,11 +36,14 @@ function spareAttachments(dataDir: string, use: InUse, olderThan: number): strin
   const dir = path.join(dataDir, "attachments");
   if (!existsSync(dir)) return [];
   const now = Date.now();
+  let referenced: Set<string> | undefined;
   return readdirSync(dir).filter((name) => {
     const id = ATTACHMENT.exec(name)?.[1];
-    if (!id || use.attachments.has(id)) return false;
+    if (!id) return false;
     try {
-      return now - statSync(path.join(dir, name)).mtimeMs > olderThan;
+      if (now - statSync(path.join(dir, name)).mtimeMs <= olderThan) return false;
+      referenced ??= use.attachments;
+      return !referenced.has(id);
     } catch {
       return false;
     }

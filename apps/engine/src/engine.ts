@@ -328,7 +328,7 @@ export function createEngine(
   const threads = new Map<string, ThreadRow>(db.threads().map((t) => [t.id, t]));
   startLog(about.dataDir, about.version);
   // X9: what files are still needed, for clearing storage and the clean-up at start.
-  const inUse = (): InUse => ({ threads: new Set(threads.keys()), attachments: db.attachmentsInUse() });
+  const inUse = (): InUse => ({ threads: new Set(threads.keys()), get attachments() { return db.attachmentsInUse(); } });
   try {
     pruneOnStart(about.dataDir, inUse());
   } catch {
@@ -1384,7 +1384,7 @@ export function createEngine(
     threads.delete(thread.id);
   }
 
-  const handlers: { [M in Method]: (params: Requests[M]["params"]) => Promise<Requests[M]["result"]> | Requests[M]["result"] } = {
+  const handlers: { [M in Exclude<Method, "storage.backups" | "storage.restore">]: (params: Requests[M]["params"]) => Promise<Requests[M]["result"]> | Requests[M]["result"] } = {
     "account.status": account.status,
     "account.start": account.start,
     "account.finish": account.finish,

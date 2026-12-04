@@ -15,8 +15,8 @@ function openAccountPage(url: string) {
 }
 
 export function AccountGate({ children }: { children: ReactNode }) {
-  const { account, status, settings } = useStore();
-  if (account && settings) return children;
+  const { account, status, settings, workspaceProblem } = useStore();
+  if (account && (settings || workspaceProblem)) return children;
   return (
     <main className="auth-screen">
       <div className="auth-drag" aria-hidden="true" />

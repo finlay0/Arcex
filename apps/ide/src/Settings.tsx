@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { UsageReport } from "@arcex/contracts";
+import type { UsageReport, WorkspaceBackups } from "@arcex/contracts";
 import { ResetsPanel } from "./PlanUsage.tsx";
 import type { ConnectorAuth, ImportScan } from "@arcex/contracts";
 import type { RemoteTarget } from "./shared.tsx";
@@ -71,7 +71,7 @@ export const SETTINGS_INDEX: [Section, string, string][] = [
   ["connectors", "Connectors", "mcp servers tools integrations"],
   ["import", "Bring over", "import claude code codex migrate existing setup conversations sessions mcp"],
   ["machines", "Other computers", "remote ssh wsl linux server machine devbox another computer"],
-  ["storage", "Storage", "disk space clear attachments cache"],
+  ["storage", "Storage", "disk space clear attachments cache restore backup"],
   ["diagnostics", "Report", "logs memory cpu processes debug"],
   ["usage", "Usage", "usage over time tokens turns days cost history"],
   ["about", "Your data", "privacy data local"],
@@ -736,8 +736,48 @@ function Storage({ fail }: { fail(error: unknown): void }) {
           );
         })}
       </div>
+      <BackupSettings fail={fail} />
     </>
   );
+}
+
+export function BackupSettings({ fail }: { fail(error: unknown): void }) {
+  const [backups, setBackups] = useState<WorkspaceBackups | null>(null);
+  const [choice, setChoice] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const reloadBackups = () => call("storage.backups", {}).then(setBackups).catch(fail);
+  useEffect(() => { void reloadBackups(); }, []);
+  const restore = (id: string | null) => {
+    setSaving(true);
+    call("storage.restore", { id }).then(setBackups).then(() => setConfirming(false)).catch(fail).finally(() => setSaving(false));
+  };
+  return (<>
+      <h3>Workspace backups</h3>
+      <p className="sdesc">Arcex keeps the last 14 daily copies of your conversations, projects and settings on this computer. Project files and attachments stay in their folders.</p>
+      {backups?.failed && <p role="alert">The last restore failed. Your previous workspace is still in place.</p>}
+      {backups?.pending ? (
+        <Row title="Restore queued" hint="Quit Arcex completely and reopen it. The backup takes effect when you next open this workspace.">
+          <button className="btn" disabled={saving} onClick={() => restore(null)}>Cancel restore</button>
+        </Row>
+      ) : backups?.entries.length ? (
+        <div className="card">
+          <Row title="Restore a backup" hint="Choose the workspace copy to return to.">
+            <select aria-label="Workspace backup" value={choice} disabled={saving} onChange={e => { setChoice(e.target.value); setConfirming(false); }}>
+              <option value="">Choose a backup</option>
+              {backups.entries.map(copy => <option key={copy.id} value={copy.id}>{copy.id === "arcex-before-restore.db" ? "Before last restore" : copy.id.slice(6, -3)} · {bytes(copy.bytes)}</option>)}
+            </select>
+            <button className="btn" disabled={!choice || confirming} onClick={() => setConfirming(true)}>Restore…</button>
+          </Row>
+          {confirming && <Row title="Replace this workspace on next launch?" hint="Changes since the selected backup will be replaced. Arcex saves a copy of the current workspace first.">
+            <button className="btn" disabled={saving} onClick={() => setConfirming(false)}>Cancel</button>
+            <button className="btn primary" disabled={saving} onClick={() => restore(choice)}>{saving ? "Checking backup…" : "Confirm restore"}</button>
+          </Row>}
+        </div>
+      ) : <Row title={backups ? "No backup is ready yet" : "Loading backups…"} hint="The first copy is created in the background.">
+        <button className="btn" onClick={() => void reloadBackups()}>Refresh</button>
+      </Row>}
+  </>);
 }
 
 export const setupGuides: Record<string, string> = {

@@ -9,6 +9,7 @@ export type State = {
   status: "connecting" | "ready" | "reconnecting" | "lost";
   account: DesktopAccount | null | undefined;
   accountProblem: string;
+  workspaceProblem: boolean;
   agents: Agent[];
   projects: Project[];
   threads: Thread[];
@@ -29,7 +30,7 @@ export type State = {
   limits: Record<string, UsageLimit>;
 };
 
-const emptyWorkspace = { agents: [], projects: [], threads: [], settings: null, about: null, timelines: {}, drafts: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
+const emptyWorkspace = { workspaceProblem: false, agents: [], projects: [], threads: [], settings: null, about: null, timelines: {}, drafts: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
 let state: State = { ...emptyWorkspace, account: undefined, accountProblem: "", status: "connecting" };
 const listeners = new Set<() => void>();
 const set = (next: Partial<State>) => {
@@ -108,10 +109,12 @@ async function readWorkspace() {
       call("agents.limits", {}).catch(() => ({})),
     ]);
     if (workspaceLoad !== attempt || state.account?.id !== accountId || !state.account) return;
-    set({ ...snapshot, status: "ready", drafts, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
+    set({ ...snapshot, workspaceProblem: false, status: "ready", drafts, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
     for (const key of unsavedDrafts.keys()) void persistDraft(key);
-  } catch {
-    if (workspaceLoad === attempt && state.account) socket?.close();
+  } catch (error) {
+    if (workspaceLoad !== attempt || !state.account) return;
+    if (error instanceof Error && error.message === "Arcex could not open this workspace.") set({ workspaceProblem: true });
+    else socket?.close();
   }
 }
 
