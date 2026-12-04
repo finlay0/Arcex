@@ -6,10 +6,13 @@ import { requireAdmin } from "./auth";
 import { audit, fail, parse } from "./lib";
 import { signedLinkParameters, signedLinkValid } from "./signed-links";
 import { CHANGE_EVIDENCE_APPROVED } from "./change-history";
-
-// Conservative application reservations, below the separately verified Resend Free quotas.
-export const EMAIL_DAILY_LIMIT = 50;
-export const EMAIL_MONTHLY_LIMIT = 1500;
+import {
+  EMAIL_DAILY_LIMIT,
+  EMAIL_MONTHLY_LIMIT,
+  RESEND_SENDER,
+  sendResendRequest,
+} from "./email-delivery";
+export { EMAIL_DAILY_LIMIT, EMAIL_MONTHLY_LIMIT } from "./email-delivery";
 export function emailDeliveryStatus(env: Bindings) {
   const configured = !!(
     env.RESEND_API_KEY &&
@@ -40,19 +43,6 @@ type Outbox = {
   attempts: number;
   lease_token: string;
 };
-async function sendResendRequest(env: Bindings, id: string, envelope: string) {
-  return fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${env.RESEND_API_KEY}`,
-      "content-type": "application/json",
-      "Idempotency-Key": `arcex-digest/${id}`,
-    },
-    body: envelope,
-    redirect: "manual",
-    signal: AbortSignal.timeout(10000),
-  });
-}
 /** Claim and charge the current UTC periods atomically, including retries of older jobs. */
 async function reserveSendLease(db: D1Database, id: string) {
   const time = now(),
@@ -173,7 +163,7 @@ export async function deliverOneDigest(
     );
     const unsubscribe = `${env.GOOGLE_AUTH_ORIGIN ?? env.API_ORIGIN}/api/v1/email/unsubscribe/${encodeURIComponent(user.id)}?${signature}`;
     const envelope = {
-      from: "Arcex <alerts@arcex.dev>",
+      from: RESEND_SENDER,
       to: [user.email],
       subject: "Changes to products you watch on Arcex",
       text: [
@@ -236,7 +226,11 @@ export async function deliverOneDigest(
     return { ...readiness, sent: 0, reason: "eligibility_changed" };
   }
   try {
-    const response = await sendResendRequest(env, job.id, job.envelope);
+    const response = await sendResendRequest(
+      env,
+      `arcex-digest/${job.id}`,
+      job.envelope,
+    );
     if (!response.ok) {
       const retry =
         (response.status === 429 || response.status >= 500) && job.attempts < 3;
@@ -373,7 +367,7 @@ adminEmailAlerts.post("/alerts/simulator", async (c) => {
     month = time.slice(0, 7),
     id = "simulator-" + day;
   let envelope = JSON.stringify({
-    from: "Arcex <alerts@arcex.dev>",
+    from: RESEND_SENDER,
     to: ["delivered@resend.dev"],
     subject: "Arcex sending-path verification",
     text: "Sending-path verification for arcex.dev, addressed only to the Resend simulator. No customer data.",
@@ -421,7 +415,11 @@ adminEmailAlerts.post("/alerts/simulator", async (c) => {
   if (!(await reserveSendLease(c.env.DB, id)))
     return c.json({ error: "Sending allowance exhausted" }, 409);
   try {
-    const response = await sendResendRequest(c.env, id, envelope);
+    const response = await sendResendRequest(
+      c.env,
+      `arcex-digest/${id}`,
+      envelope,
+    );
     if (!response.ok) {
       await c.env.DB.prepare(
         "UPDATE email_outbox SET status='failed',last_error=? WHERE id=?",

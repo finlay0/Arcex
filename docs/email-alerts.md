@@ -14,7 +14,9 @@ Network errors and provider429/5xx responses retry the immutable request up to t
 
 The List-Unsubscribe header supplies a signed POST capability. GET has no side effect, so link previews do not silently change preferences. An interactive user can also disable alerts after losing Insider access.
 
-The existing ten-minute timer refreshes metrics and expires old auth state. Source enqueueing and delivery alternate when both are enabled, keeping each invocation below D1 Free's50-statement budget. Research remains independently paused. No new cron slot or paid job service is needed.
+The existing ten-minute timer refreshes metrics and expires old auth state. Source enqueueing and delivery alternate when both are enabled. D1 Free allows up to 50 queries per invocation and counts each batch as one query. Research remains independently paused. [Cloudflare D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+
+When `EMAIL_AUTH_ENABLED=true`, account sign-in uses the same sender and shares the daily and monthly send limits with alerts and the simulator. Each code is valid for ten minutes and up to five attempts in the requesting browser. The account service stores a browser-bound hash and deletes the challenge after successful use, expiry, or attempt exhaustion. Google and GitHub remain available when email reaches its sending limit.
 
 Operational endpoints: `GET /api/v1/admin/alerts/status` and `POST /api/v1/admin/alerts/deliver`. Status contains aggregate reservations/readiness, no recipient data. Normal users see actual delivery readiness alongside their saved preference.
 

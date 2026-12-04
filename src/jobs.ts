@@ -75,6 +75,9 @@ export async function expireAuthState(db: D1Database) {
     db.prepare("DELETE FROM desktop_links WHERE expires_at<?").bind(time),
     db.prepare("DELETE FROM oauth_states WHERE expires_at<?").bind(time),
     db
+      .prepare("DELETE FROM email_sign_in_challenges WHERE expires_at<=?")
+      .bind(time),
+    db
       .prepare("DELETE FROM checkout_attempts WHERE bucket<?")
       .bind(Math.floor(Date.now() / 1800000) - 336),
   ]);
