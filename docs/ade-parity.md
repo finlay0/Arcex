@@ -256,6 +256,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 Newest first. One line per shipped change, with its commit.
 
+- 2026-12-04 · An unattended Windows update can start the main window hidden. Opening the desktop shortcut shows it, and other windows open normally when requested.
 - 2026-12-04 · Global search limits conversations after matching and runs on a worker. In-thread Find searches stored messages and fetches the selected page. Projects can save, edit, run, stop and delete named shell commands alongside package scripts. Verified on Windows with 50,000 synthetic messages and a project without a package manifest.
 - 2026-12-04 · Fixed concurrent engine ownership and moved checked daily backups off the foreground thread. Storage can restore a dated backup on the next authenticated launch. A pre-restore copy allows undo, and an unreadable database can be recovered from the opening screen. Verified with disposable Windows workspaces.
 - 2026-12-03 · Data safety after a restart from the Claude app's sandbox split the user's database: the desktop shell detects another app's Windows sandbox and relaunches outside it, the engine refuses to open data there or alongside another engine, and a checked copy of the database is kept daily for two weeks (backups/). ChatGPT cards show their workspace and plan.

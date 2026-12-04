@@ -542,8 +542,8 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     minHeight: 680,
     backgroundColor: "#0c0c0e",
     title: "Arcex",
-    // ARCEX_HIDDEN keeps the window off screen, for checking a build without showing anything.
-    show: !process.env.ARCEX_HIDDEN,
+    // An unattended restart leaves only this first window hidden. The desktop shortcut brings it forward.
+    show: !process.env.ARCEX_HIDDEN && !process.argv.includes("--start-hidden"),
     // The client draws the title bar. Windows keeps its own minimise, maximise and close buttons on top of it.
     titleBarStyle: "hidden",
     // Windows and Linux draw their buttons over the top right; macOS keeps its own, top left, in line with the header.
