@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { codexWindows, codexWorkspace } from "../src/codexLimits.ts";
+import { codexResets, codexWindows, codexWorkspace } from "../src/codexLimits.ts";
 import { antigravityWindows, claudeWindows } from "../src/planUsage.ts";
 
 test("plan usage retains provider windows, quota groups, and zero remaining", () => {
@@ -61,4 +61,13 @@ test("keeps the ChatGPT workspace and plan Codex reports, and drops markup", () 
   assert.deepEqual(codexWorkspace({ type: "chatgpt", workspaceName: "Arcex", planType: "team" } as never), { name: "Arcex", plan: "team" });
   assert.deepEqual(codexWorkspace({ workspaceName: "<img src=x>", planType: "plus" }), { name: null, plan: "plus" });
   assert.equal(codexWorkspace({}), undefined);
+});
+
+test("lists only resets Codex says can still be used, with their expiry", () => {
+  const resets = codexResets({ availableCount: 1, credits: [
+    { id: "a", title: "Weekly reset", expiresAt: 1_800_000_000, status: "available" },
+    { id: "b", title: "Used", expiresAt: 1_700_000_000, status: "redeemed" },
+  ] });
+  assert.deepEqual(resets, { available: 1, credits: [{ title: "Weekly reset", expiresAt: 1_800_000_000_000 }] });
+  assert.equal(codexResets({}), undefined);
 });

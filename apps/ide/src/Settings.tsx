@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UsageReport } from "@arcex/contracts";
+import { ResetsPanel } from "./PlanUsage.tsx";
 import type { ConnectorAuth, ImportScan } from "@arcex/contracts";
 import type { RemoteTarget } from "./shared.tsx";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, NamedProvider, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
@@ -567,6 +568,10 @@ function UsageView({ agents, openThread, fail }: { agents: Agent[]; openThread(i
     <>
       <h2>Usage</h2>
       <p className="sdesc">How much your agents worked, from Arcex's own record of each turn. Time is how long turns ran. Tokens show where the agent reports them. Your plan's limits are on each agent's page under Agents.</p>
+      <h3>Resets</h3>
+      <p className="sdesc">Resets some plans give you to clear a limit early. Arcex never uses one without your click.</p>
+      <ResetsPanel agents={agents} fail={fail} />
+      <h3>Activity</h3>
       <div className="usagehead">
         <Choice<"7" | "14" | "30"> value={days} options={[["7", "7 days"], ["14", "14 days"], ["30", "30 days"]]} onChange={setDays} />
         {report && <span className="muted">{plural(total.turns, "turn")} · {span(total.seconds)}{total.tokens ? ` · ${tokenCount(total.tokens)} tokens` : ""}</span>}

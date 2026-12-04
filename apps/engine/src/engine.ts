@@ -28,7 +28,8 @@ import { open, readFile, realpath, rename, rm, writeFile } from "node:fs/promise
 import os from "node:os";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
-import type { UsageReport } from "@arcex/contracts";
+import type { PlanUsage, UsageReport } from "@arcex/contracts";
+import { consumeCodexReset } from "./codexLimits.ts";
 import type { About, AgentTask, AskOption, Attachment, EventMessage, Item, Method, Project, Requests, Schedule, Settings, Thread, ThreadState, UsageLimit } from "@arcex/contracts";
 import { BUILTIN, SignInNeeded, agentList, listModels, signIn, startSession, type AgentSession, type Models } from "./agents.ts";
 import type { Db, ThreadRow } from "./db.ts";
@@ -444,6 +445,40 @@ export function createEngine(
       })
       .catch(() => {})
       .finally(() => { codexAsking.delete(agentId); });
+  };
+  /**
+   * An account added without a name is named from what its maker reports once it's signed in: the ChatGPT workspace
+   * ("Arcex", "Personal") or the Claude plan ("Max"). Renaming it stops this.
+   */
+  const PLAN_NAMES: Record<string, string> = { free: "Free", go: "Go", plus: "Plus", pro: "Pro", max: "Max", team: "Business", business: "Business", enterprise: "Enterprise", edu: "Edu" };
+  const nameFromUsage = (usage: PlanUsage) => {
+    const account = providerAccount(usage.agentId, settings);
+    if (!account?.autoName || usage.status !== "available" || !usage.workspace) return;
+    const { name, plan } = usage.workspace;
+    const planName = plan ? PLAN_NAMES[plan.toLowerCase()] ?? plan.charAt(0).toUpperCase() + plan.slice(1) : null;
+    const base = name ?? (account.provider === "codex" && planName && /^(Free|Go|Plus|Pro)$/.test(planName) ? "Personal" : planName);
+    if (!base) return;
+    const taken = new Set((settings.providerAccounts ?? []).filter((entry) => entry.provider === account.provider && entry.id !== account.id).map((entry) => entry.name.toLowerCase()));
+    let label = base.slice(0, 36);
+    for (let n = 2; taken.has(label.toLowerCase()); n++) label = `${base.slice(0, 33)} ${n}`;
+    if (label === account.name) return;
+    settings = { ...settings, providerAccounts: (settings.providerAccounts ?? []).map((entry) => entry.id === account.id ? { ...entry, name: label } : entry) };
+    db.saveSettings(settings);
+    emit({ event: "settings", settings, agents: agentList(settings) });
+  };
+  // Usage is checked again after each turn on an account, as the makers' own apps do, and sent to every window.
+  // Claude's check takes a while, so it waits longer between checks.
+  const usageAskedAt = new Map<string, number>();
+  const refreshUsage = (agentId: string) => {
+    const family = providerFamily(agentId, settings);
+    if (family !== "claude" && family !== "codex" && family !== "antigravity") return;
+    const gap = family === "claude" ? 90_000 : 30_000;
+    if (Date.now() - (usageAskedAt.get(agentId) ?? 0) < gap) return;
+    usageAskedAt.set(agentId, Date.now());
+    void planUsage.read(agentId, settings, true).then((usage) => {
+      nameFromUsage(usage);
+      emit({ event: "planUsage", usage });
+    }).catch(() => {});
   };
   const limitOf = (raw: unknown): UsageLimit | null => {
     if (!raw || typeof raw !== "object") return null;
@@ -1130,6 +1165,7 @@ export function createEngine(
     setState(thread, ended);
     tellParent(thread, ended);
     if (providerFamily(thread.provider, settings) === "codex") refreshCodexLimit(thread.provider);
+    refreshUsage(thread.provider);
     if (ended === "idle" && !thread.queued.length) void wrapTurn(thread, project);
     if (thread.goal?.state === "working" && threads.has(thread.id)) afterGoalTurn(thread, ended, (Date.now() - started) / 1000);
     else if (thread.goal?.state === "paused" && threads.has(thread.id)) {
@@ -1655,17 +1691,45 @@ export function createEngine(
     "agents.addAccount"(params) {
       const provider = params.provider;
       if (!isNamedProvider(provider)) throw new Error("this agent does not support multiple sign-ins");
-      const name = text(params.name, "account name", 40);
       const accounts = settings.providerAccounts ?? [];
-      if (accounts.filter((account) => account.provider === provider).length >= 10) throw new Error("that is the most accounts Arcex keeps for this provider");
-      if (accounts.some((account) => account.provider === provider && account.name.toLowerCase() === name.toLowerCase())) throw new Error("an account already uses this name");
-      const account = { id: `account-${randomUUID()}`, provider, name };
+      const mine = accounts.filter((account) => account.provider === provider);
+      if (mine.length >= 10) throw new Error("that is the most accounts Arcex keeps for this provider");
+      // No name: a placeholder until the account signs in and reports its workspace or plan.
+      const autoName = typeof params.name !== "string" || !params.name.trim();
+      let name = autoName ? "" : text(params.name, "account name", 40);
+      if (autoName) for (let n = mine.length + 2; !name || mine.some((account) => account.name.toLowerCase() === name.toLowerCase()); n++) name = `Account ${n}`;
+      if (mine.some((account) => account.name.toLowerCase() === name.toLowerCase())) throw new Error("an account already uses this name");
+      const account = { id: `account-${randomUUID()}`, provider, name, ...(autoName ? { autoName: true } : {}) };
       const next = { ...settings, providerAccounts: [...accounts, account] };
       scopedProviderEnv(account.id, next, about.dataDir);
       db.saveSettings(next);
       settings = next;
       emit({ event: "settings", settings, agents: agentList(settings) });
       return settings;
+    },
+
+    "agents.renameAccount"(params) {
+      const agentId = text(params.agentId, "agent", 80);
+      const account = providerAccount(agentId, settings);
+      if (!account) throw new Error("unknown provider account");
+      const name = text(params.name, "account name", 40);
+      if ((settings.providerAccounts ?? []).some((entry) => entry.provider === account.provider && entry.id !== account.id && entry.name.toLowerCase() === name.toLowerCase())) throw new Error("an account already uses this name");
+      settings = { ...settings, providerAccounts: (settings.providerAccounts ?? []).map((entry) => entry.id === agentId ? { id: entry.id, provider: entry.provider, name, ...(entry.disabled ? { disabled: true } : {}) } : entry) };
+      db.saveSettings(settings);
+      emit({ event: "settings", settings, agents: agentList(settings) });
+      return settings;
+    },
+
+    async "agents.applyReset"(params) {
+      const agentId = text(params.agentId, "agent", 80);
+      if (!agentList(settings).some((agent) => agent.id === agentId && !agent.disabled)) throw new Error("unknown agent");
+      if (providerFamily(agentId, settings) !== "codex") throw new Error("this agent doesn't let Arcex apply its resets yet");
+      const outcome = await consumeCodexReset(scopedProviderEnv(agentId, settings, about.dataDir), about.dataDir, !!providerAccount(agentId, settings), randomUUID());
+      if (!outcome) throw new Error("Codex didn't confirm the reset. Check the account's limits before trying again, in case it went through.");
+      const usage = await planUsage.read(agentId, settings, true);
+      limits.delete(agentId);
+      emit({ event: "planUsage", usage });
+      return { outcome, usage };
     },
 
     "agents.setAccountEnabled"(params) {
@@ -1810,7 +1874,11 @@ export function createEngine(
       }
       return Object.fromEntries(limits);
     },
-    "agents.planUsage": (params) => planUsage.list(settings, params.refresh === true),
+    async "agents.planUsage"(params) {
+      const usage = await planUsage.list(settings, params.refresh === true);
+      for (const entry of usage) nameFromUsage(entry);
+      return usage;
+    },
     "memory.personal": () => personalMemory(),
     async "memory.savePersonal"(params) {
       await savePersonalMemory(text(params.agent, "agent", 40), params.text);

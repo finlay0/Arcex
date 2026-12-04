@@ -2,10 +2,24 @@
 // which asks each maker's own CLI (cached there), and kept fresh every few minutes while Arcex is open.
 import { useEffect, useState } from "react";
 import type { PlanUsage, PlanUsageWindow } from "@arcex/contracts";
+
+// A fresh reading for one account, sent by the engine after a turn on it or a reset.
+window.addEventListener("arcex:plan-usage", (event) => {
+  const usage = (event as CustomEvent<PlanUsage>).detail;
+  if (!usage?.agentId) return;
+  const list = state.usage ?? [];
+  set({ usage: list.some((entry) => entry.agentId === usage.agentId) ? list.map((entry) => entry.agentId === usage.agentId ? usage : entry) : [...list, usage] });
+});
+// Back to the window after a while: check again, as the makers' own apps do.
+let lastCheck = 0;
+window.addEventListener("focus", () => {
+  if (listeners.size && Date.now() - lastCheck > 60_000) void checkUsage();
+});
 import { call } from "./store.ts";
 
-type State = { usage: PlanUsage[] | null; checking: boolean; failed: boolean };
-let state: State = { usage: null, checking: false, failed: false };
+type State = { usage: PlanUsage[] | null; checking: boolean; failed: boolean; notice: string | null };
+let state: State = { usage: null, checking: false, failed: false, notice: null };
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let request = 0;
@@ -17,6 +31,7 @@ function set(next: Partial<State>) {
 
 export async function checkUsage(refresh = false) {
   const id = ++request;
+  lastCheck = Date.now();
   set({ checking: true, failed: false });
   try {
     const usage = await call("agents.planUsage", refresh ? { refresh: true } : {});
@@ -27,13 +42,20 @@ export async function checkUsage(refresh = false) {
 }
 
 /** Every account's plan windows. The first user starts the checks; they stop when nothing shows usage. */
-export function usePlanUsage(): State & { refresh(): void } {
+/** A short message about usage (a reset applied, say), shown wherever usage is, then gone after a few seconds. */
+export function notify(text: string) {
+  clearTimeout(noticeTimer);
+  set({ notice: text });
+  noticeTimer = setTimeout(() => set({ notice: null }), 6000);
+}
+
+export function usePlanUsage(): State & { refresh(): void; notify(text: string): void } {
   const [, render] = useState(0);
   useEffect(() => {
     const listener = () => render((count) => count + 1);
     listeners.add(listener);
     if (!state.usage && !state.checking) void checkUsage();
-    if (!timer) timer = setInterval(() => void checkUsage(), 5 * 60_000);
+    if (!timer) timer = setInterval(() => void checkUsage(), 2 * 60_000);
     return () => {
       listeners.delete(listener);
       if (!listeners.size && timer) {
@@ -42,7 +64,7 @@ export function usePlanUsage(): State & { refresh(): void } {
       }
     };
   }, []);
-  return { ...state, refresh: () => void checkUsage(true) };
+  return { ...state, refresh: () => void checkUsage(true), notify };
 }
 
 /** How much of a window is left, as a whole percent. */
@@ -53,7 +75,7 @@ export function tightest(windows: PlanUsageWindow[]): PlanUsageWindow | null {
   return windows.reduce<PlanUsageWindow | null>((best, window) => (leftOf(window) ?? 101) < (best ? leftOf(best) ?? 101 : 101) ? window : best, null);
 }
 
-const LENGTHS: Record<string, number> = { "5-hour": 5 * 3_600_000, Weekly: 7 * 86_400_000, Daily: 86_400_000, Monthly: 30 * 86_400_000 };
+export const LENGTHS: Record<string, number> = { "5-hour": 5 * 3_600_000, Weekly: 7 * 86_400_000, Daily: 86_400_000, Monthly: 30 * 86_400_000 };
 
 /** How much of the window's time is left before it resets (0 to 1), when its length is known. */
 export function pace(window: PlanUsageWindow, now = Date.now()): { timeLeft: number } | null {

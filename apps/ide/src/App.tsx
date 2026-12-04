@@ -928,7 +928,7 @@ export function App() {
         </div>
         <UpdateButton fail={fail} working={store.threads.filter(busy).length} />
         <Resizer name="side-w" edge="right" min={220} max={() => Math.min(460, window.innerWidth - 640)} label="Resize the sidebar" />
-        {store.status === "ready" && <SideUsage agents={store.agents} open={() => setScreen({ kind: "plan-usage" })} />}
+        {store.status === "ready" && <SideUsage agents={store.agents} open={() => setScreen({ kind: "plan-usage" })} fail={fail} />}
         <div className="foot">
           <button className="row profile" title="Profile and settings" onClick={() => setScreen({ kind: "settings", section: "profile" })}>
             <span className="avatar">{initials(settings.name)}</span>

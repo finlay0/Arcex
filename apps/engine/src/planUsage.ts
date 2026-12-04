@@ -5,7 +5,7 @@ import { readCodexPlan } from "./codexLimits.ts";
 import { providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
 import { vendorCli } from "./vendorCli.ts";
 
-type Reading = Pick<PlanUsage, "status" | "windows" | "message" | "workspace"> & { codexLimit?: UsageLimit };
+type Reading = Pick<PlanUsage, "status" | "windows" | "message" | "workspace" | "resets"> & { codexLimit?: UsageLimit };
 type Cache = { result?: PlanUsage; good?: PlanUsage; pending?: Promise<PlanUsage>; attemptedAt?: number; codexLimit?: UsageLimit };
 const FRESH_FOR = 60_000;
 // Claude Code's /usage takes a while to start, so it is asked at most every few minutes unless the user refreshes.
@@ -64,7 +64,8 @@ async function readAntigravity(cwd: string, env: NodeJS.ProcessEnv): Promise<Rea
     // Older CLI versions and CLI startup errors may return text.
   }
   const windows = ok && result ? antigravityWindows(result) : [];
-  if (windows.length) return { status: "available", windows };
+  const resets = mentionedResets(output);
+  if (windows.length) return { status: "available", windows, ...(resets ? { resets } : {}) };
   if (/not (?:logged|signed) in|please (?:log|sign) in|authentication required|no credentials/i.test(typeof result?.error === "string" ? result.error : output)) {
     return { status: "signed-out", windows: [], message: "Sign in to Antigravity to check its plan limits." };
   }
@@ -109,12 +110,27 @@ export function claudeWindows(report: string, now = Date.now()): PlanUsageWindow
   return windows.slice(0, 6);
 }
 
+/**
+ * Earned limit resets a maker mentions in its own usage report ("2 resets available"). Claude Code and Antigravity
+ * don't list them in their reports yet; when they do, Arcex shows the count.
+ */
+export function mentionedResets(text: string): PlanUsage["resets"] {
+  const match = text.match(/(\d{1,3})\s+(?:usage\s+|limit\s+|rate[- ]limit\s+)?resets?\s+(?:credits?\s+)?(?:available|left|remaining)/i)
+    ?? text.match(/resets?\s+(?:credits?\s+)?(?:available|left|remaining)\s*:?\s*(\d{1,3})/i);
+  return match ? { available: Number(match[1]), credits: [] } : undefined;
+}
+
+const PLAN_WORD = /^[a-z0-9_ -]{1,30}$/i;
+
 async function readClaude(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading> {
   const cli = await vendorCli("claude");
   if (!cli) return { status: "unavailable", windows: [], message: "Install Claude Code to check its plan limits." };
   const { output } = await run(cli, ["auth", "status"], cwd, env);
+  let plan: string | null = null;
   try {
-    const auth = JSON.parse(output) as { loggedIn?: boolean; authMethod?: string };
+    const auth = JSON.parse(output) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: unknown };
+    // The plan names the account (Max, Pro). The organisation name is left out, as it often holds an email address.
+    if (typeof auth?.subscriptionType === "string" && PLAN_WORD.test(auth.subscriptionType)) plan = auth.subscriptionType;
     if (auth?.loggedIn === false) return { status: "signed-out", windows: [], message: "Sign in to this Claude account to check its plan limits." };
     if (auth?.loggedIn === true && auth.authMethod && auth.authMethod !== "claude.ai") {
       return { status: "unsupported", windows: [], message: "This Claude sign-in does not report Claude subscription windows." };
@@ -128,7 +144,8 @@ async function readClaude(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading>
     const report = JSON.parse(usage.slice(usage.indexOf("{"))) as { local_command?: unknown; result?: unknown; num_turns?: unknown };
     if (report.local_command === "usage" && typeof report.result === "string") {
       const windows = claudeWindows(report.result);
-      if (windows.length) return { status: "available", windows };
+      const resets = mentionedResets(report.result);
+      if (windows.length) return { status: "available", windows, ...(plan ? { workspace: { name: null, plan } } : {}), ...(resets ? { resets } : {}) };
       if (/api key|console|pay as you go/i.test(report.result)) return { status: "unsupported", windows: [], message: "This Claude sign-in does not have subscription windows." };
     }
   } catch {

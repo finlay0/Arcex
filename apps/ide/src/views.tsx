@@ -3,6 +3,7 @@ import { RunCard, SELECT_STEP } from "./Rail.tsx";
 import { ConnectorApp } from "./ConnectorApp.tsx";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { Agent, Attachment, Change, FileEntry, Item, Project, ProviderStatus, PublishState, PullRequestEntry, Requests, Thread } from "@arcex/contracts";
+import { AccountRings } from "./PlanUsage.tsx";
 import { AgentChoices, ModelPicker, useAgentCommands, type Choice } from "./ModelPicker.tsx";
 import { Art } from "./Art.tsx";
 import { Dictation } from "./Dictation.tsx";
@@ -1006,6 +1007,7 @@ export function Conversation(props: {
             else props.setChoice(choice);
           }}
         />
+        <AccountRings agentId={thread ? thread.provider : props.choice.agentId} />
         {!thread && props.setSeparate && (
           <button
             className={props.separate ? "icon on" : "icon"}

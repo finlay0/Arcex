@@ -159,6 +159,8 @@ function receive({ data }: MessageEvent) {
   // The Schedules page listens for this; schedules aren't kept in the store.
   else if (message.event === "schedules") window.dispatchEvent(new CustomEvent("arcex:schedules", { detail: message.schedules }));
   else if (message.event === "limit") set({ limits: { ...state.limits, [message.agentId]: message.limit } });
+  // Plan usage lives in usage.ts, which every usage view shares.
+  else if (message.event === "planUsage") window.dispatchEvent(new CustomEvent("arcex:plan-usage", { detail: message.usage }));
   else if (message.event === "commands") set({ commands: { ...state.commands, [message.agentId]: message.commands } });
   else if (message.event === "browse") set({ browse: { projectId: message.projectId, at: Date.now() } });
   else if (message.event === "settings") set({ settings: message.settings, agents: message.agents });

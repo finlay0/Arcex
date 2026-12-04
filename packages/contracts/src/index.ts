@@ -7,7 +7,8 @@ export type ProviderId = string;
 /** A coding agent Arcex can start. Every agent speaks the Agent Client Protocol. */
 /** Agents that can hold more than one sign-in at once, each kept in its own folder by the maker's own CLI. */
 export type NamedProvider = "claude" | "codex" | "gemini";
-export type ProviderAccount = { id: string; provider: NamedProvider; name: string; disabled?: boolean };
+/** `autoName`: Arcex names the account from what its maker reports (workspace, plan) until the user renames it. */
+export type ProviderAccount = { id: string; provider: NamedProvider; name: string; disabled?: boolean; autoName?: boolean };
 export type Agent = { id: string; name: string; builtin: boolean; /** The command that starts it, when it is not shipped with Arcex. */ command: string | null; providerFamily?: NamedProvider; disabled?: boolean };
 
 /** One model an agent offers, as the agent itself describes it. */
@@ -48,7 +49,11 @@ export type PlanUsage = {
   message?: string;
   /** The workspace and plan the account is signed in to, when its maker reports them (ChatGPT). Null name: personal. */
   workspace?: { name: string | null; plan: string | null };
+  /** Earned limit resets, for makers that offer them (ChatGPT). Missing when the maker has none to offer. */
+  resets?: { available: number; credits: { title: string | null; expiresAt: number | null }[] };
 };
+
+export type ResetOutcome = "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed";
 
 /**
  * Where the project stands with its remote, for people who use GitHub. `remote` is null when there is none, and the
@@ -509,7 +514,11 @@ export type Requests = {
   /** Adds an agent from the directory, downloading it first when it ships as a program. */
   "agents.addFromDirectory": { params: { id: string }; result: Settings };
   "agents.add": { params: { name: string; command: string }; result: Settings };
-  "agents.addAccount": { params: { provider: NamedProvider; name: string }; result: Settings };
+  /** With no name, Arcex names the account from its workspace or plan once it is signed in. */
+  "agents.addAccount": { params: { provider: NamedProvider; name?: string }; result: Settings };
+  "agents.renameAccount": { params: { agentId: string; name: string }; result: Settings };
+  /** Spends one of the account's earned limit resets (ChatGPT). The user confirms first. */
+  "agents.applyReset": { params: { agentId: string }; result: { outcome: ResetOutcome; usage: PlanUsage } };
   "agents.setAccountEnabled": { params: { agentId: string; enabled: boolean }; result: Settings };
   "agents.remove": { params: { agentId: string }; result: Settings };
   "toolbox.list": { params: Record<string, never>; result: Tool[] };
@@ -692,5 +701,6 @@ export type EventMessage =
   /** An agent's slash commands changed, for example when it found a project's own skills. */
   | { event: "commands"; agentId: string; commands: SlashCommand[] }
   | { event: "limit"; agentId: string; limit: UsageLimit }
+  | { event: "planUsage"; usage: PlanUsage }
   /** A side question's answer so far. */
   | { event: "aside"; threadId: string; asideId: string; text: string; state: "working" | "done" | "failed" | "stopped"; error?: string };
