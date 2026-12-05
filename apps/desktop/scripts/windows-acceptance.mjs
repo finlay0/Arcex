@@ -43,7 +43,7 @@ async function launch(label, script) {
 function installedVersion() {
   return execFileSync("powershell.exe", ["-NoProfile", "-Command", "(Get-Item -LiteralPath $env:ARCEX_TEST_EXE).VersionInfo.ProductVersion"], {
     env: { ...env, ARCEX_TEST_EXE: exe }, windowsHide: true, encoding: "utf8",
-  }).trim();
+  }).trim().replace(/^(\d+\.\d+\.\d+)\.0$/, "$1");
 }
 try {
   execFileSync(path.join(temp, from, 'Arcex-Setup-' + from + '.exe'), ["/S", "/D=" + install], { env, windowsHide: true, timeout: 120000 });
