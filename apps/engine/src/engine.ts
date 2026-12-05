@@ -1761,12 +1761,11 @@ export function createEngine(
 
     "providers.status": (params) =>
       providerStatus(settings, about.dataDir, async (agentId) => {
-        // An agent that opened a session before is signed in. Otherwise open one now, which also fills the model list.
-        if (modelCache.has(agentId)) return { signedIn: true, methods: [] };
         try {
           modelCache.set(agentId, await listModels(agentId, settings, about.dataDir));
           return { signedIn: true, methods: [] };
         } catch (error) {
+          modelCache.delete(agentId);
           if (error instanceof SignInNeeded) return { signedIn: false, methods: error.methods };
           return { signedIn: null, methods: [] };
         }
@@ -1775,15 +1774,16 @@ export function createEngine(
     async "agents.signIn"(params) {
       const agentId = text(params.agentId, "agent", 80);
       const methodId = text(params.methodId, "sign-in", 80);
-      if (!agentList(settings).some((agent) => agent.id === agentId)) throw new Error("unknown agent");
-      if (providerAccount(agentId, settings)) throw new Error("open this account's sign-in from Settings › Agents");
+      if (!agentList(settings).some((agent) => agent.id === agentId && !agent.disabled)) throw new Error("unknown or disabled agent");
+      const account = providerAccount(agentId, settings);
+      if (account && account.provider !== "gemini") throw new Error("open this account's sign-in from Settings › Agents");
       planUsage.clear(agentId);
       limits.delete(agentId);
       await signIn(agentId, settings, about.dataDir, methodId);
       planUsage.clear(agentId);
       limits.delete(agentId);
       modelCache.delete(agentId);
-      if (agentId === "antigravity" || agentId === "gemini") {
+      if (agentId === "antigravity" || providerFamily(agentId, settings) === "gemini") {
         try {
           modelCache.set(agentId, await listModels(agentId, settings, about.dataDir));
         } catch (error) {

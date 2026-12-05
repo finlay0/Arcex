@@ -7,6 +7,7 @@ import type { Agent, NamedProvider, PlanUsage, PlanUsageWindow, ProviderStatus }
 import { Icon, contextMenu } from "./shared.tsx";
 import { call } from "./store.ts";
 import { LENGTHS, checkUsage, leftOf, makerOf, pace, resetsIn, tightest, usePlanUsage } from "./usage.ts";
+import { openProviderLogin, useProviderStatus, checkProvider } from "./providerStatus.ts";
 import "./plan-usage.css";
 
 const PLANS: Record<string, string> = { free: "Free", go: "Go", plus: "Plus", pro: "Pro", max: "Max", team: "Business", business: "Business", enterprise: "Enterprise", edu: "Edu" };
@@ -192,7 +193,7 @@ function AccountCard({ agent, usage, status, best, fail, notify }: { agent: Agen
       <div className="qfoot">
         {usage && <span>{usage.status === "stale" ? "Last reported" : "Checked"} {ago(usage.checkedAt)}</span>}
         <span className="fill" />
-        {named && signedOut && <button className="btn" onClick={() => void call("agents.openTerminal", { agentId: agent.id, purpose: "signIn" }).catch(fail)}>Sign in</button>}
+        {named && signedOut && <button className="btn" onClick={() => void openProviderLogin(agent.id).catch(fail)}>Sign in</button>}
         {named && <button className="link" onClick={() => setRenaming(true)}>Rename</button>}
         {named && <button className="link" onClick={() => void call("agents.setAccountEnabled", { agentId: agent.id, enabled: false }).catch(fail)}>Hide</button>}
       </div>
@@ -218,7 +219,7 @@ function AddAccount({ maker, fail }: { maker: string; fail(error: unknown): void
         void call("agents.addAccount", { provider: addable.provider })
           .then((settings) => {
             const added = settings.providerAccounts?.findLast((account) => account.provider === addable.provider);
-            if (added) return call("agents.openTerminal", { agentId: added.id, purpose: "signIn" });
+            if (added) return openProviderLogin(added.id);
           })
           .catch(fail)
           .finally(() => setBusy(false));
@@ -231,10 +232,10 @@ function AddAccount({ maker, fail }: { maker: string; fail(error: unknown): void
   );
 }
 
-/** Accounts with limits to show: everything enabled except agents that never report any. */
+/** Show each enabled account and distinguish missing quota data from an exhausted allowance. */
 function accountsOf(agents: Agent[], usage: PlanUsage[] | null) {
   const byAgent = new Map(usage?.map((entry) => [entry.agentId, entry]));
-  return agents.filter((agent) => !agent.disabled && byAgent.get(agent.id)?.status !== "unsupported").map((agent) => ({ agent, usage: byAgent.get(agent.id) }));
+  return agents.filter((agent) => !agent.disabled).map((agent) => ({ agent, usage: byAgent.get(agent.id) }));
 }
 
 const SIDE_ROWS = 5;
@@ -268,7 +269,7 @@ export function SideUsage({ agents, open, fail }: { agents: Agent[]; open(): voi
           ...(entry?.resets?.available && (agent.providerFamily ?? agent.id) === "codex"
             ? [{ label: `Use a reset (${entry.resets.available} left)`, danger: true, run: () => void applyReset(agent, fail).then((text) => { if (text) notify(text); }) }]
             : []),
-          ...(agent.providerFamily ? [{ label: signedOut ? "Sign in" : "Sign in again", run: () => void call("agents.openTerminal", { agentId: agent.id, purpose: "signIn" }).catch(fail) }] : []),
+          ...(agent.providerFamily ? [{ label: signedOut ? "Sign in" : "Sign in again", run: () => void openProviderLogin(agent.id).catch(fail) }] : []),
         ];
         return (
           <button
@@ -285,7 +286,7 @@ export function SideUsage({ agents, open, fail }: { agents: Agent[]; open(): voi
           >
             <StackRings windows={windows} size={20} signedOut={signedOut} />
             <span className="trunc">{accountTitle(agent, entry)}</span>
-            <span className="sideval">{signedOut ? "Sign in" : left === null ? "–" : `${left}%`}</span>
+            <span className="sideval">{signedOut ? "Sign in" : entry?.status === "unsupported" ? "Not reported" : left === null ? "–" : `${left}%`}</span>
           </button>
         );
       })}
@@ -323,17 +324,9 @@ export function PlanUsageView({ agents: configuredAgents, connected, manageAccou
   fail?(error: unknown): void;
 }) {
   const { usage, checking, failed, refresh, notice, notify } = usePlanUsage();
-  const [status, setStatus] = useState<ProviderStatus[] | null>(null);
+  const status = useProviderStatus();
   const agents = configuredAgents.filter((agent) => !agent.disabled);
-  const ids = agents.map((agent) => agent.id).join();
-  useEffect(() => {
-    if (!connected) return;
-    let current = true;
-    void call("providers.status", {}).then((result) => { if (current) setStatus(result); }).catch(() => {});
-    return () => { current = false; };
-  }, [connected, ids]);
   const shown = accountsOf(agents, usage);
-  const quiet = agents.filter((agent) => usage?.find((entry) => entry.agentId === agent.id)?.status === "unsupported");
   const groups = new Map<string, { name: string; rows: typeof shown }>();
   for (const maker of ["anthropic", "openai", "google"]) groups.set(maker, { name: { anthropic: "Anthropic", openai: "OpenAI", google: "Google" }[maker]!, rows: [] });
   for (const row of shown) {
@@ -361,7 +354,7 @@ export function PlanUsageView({ agents: configuredAgents, connected, manageAccou
             <h2>Accounts and usage</h2>
             <p>Each ring is a limit, the outer one the longest. Hover a ring to see which. Usage updates after every turn.</p>
           </div>
-          <button type="button" className="btn" disabled={checking || !connected} onClick={refresh}>
+          <button type="button" className="btn" disabled={checking || !connected} onClick={() => { refresh(); for (const agent of agents) void checkProvider(agent.id).catch(fail); }}>
             <Icon name="reload" /> {checking ? "Checking…" : "Refresh"}
           </button>
         </header>
@@ -381,7 +374,6 @@ export function PlanUsageView({ agents: configuredAgents, connected, manageAccou
             </section>
           );
         })}
-        {quiet.length > 0 && <p className="qnote">{quiet.map((agent) => agent.name).join(", ")} {quiet.length === 1 ? "doesn't" : "don't"} report plan limits, so {quiet.length === 1 ? "it isn't" : "they aren't"} listed here.</p>}
         <div className="quota-links">
           <button type="button" className="link" onClick={manageAccounts}>Agent settings</button>
           <button type="button" className="link" onClick={openHistory}>Usage history</button>

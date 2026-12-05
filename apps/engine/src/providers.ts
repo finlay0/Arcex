@@ -21,7 +21,7 @@ const CHECKS: Record<string, { version: string | (() => string); auth?: string; 
   codex: {
     version: "codex --version",
     auth: "codex login status",
-    signedIn: (output, ok) => (/logged in/i.test(output) && ok ? true : /not logged in/i.test(output) || !ok ? false : null),
+    signedIn: (output, ok) => (/not logged in/i.test(output) ? false : ok && /logged in/i.test(output) ? true : null),
   },
   opencode: { version: "opencode --version" },
   gemini: { version: "gemini --version" },
@@ -68,15 +68,19 @@ export async function providerStatus(settings: Settings, dataDir: string, probe?
       if (agent.providerFamily) {
         const executable = await vendorCli(agent.providerFamily);
         let signedIn: boolean | null = null;
-        if (executable && agent.providerFamily === "gemini") signedIn = probe ? (await probe(agent.id))?.signedIn ?? null : null;
-        else if (executable) {
+        let signInMethods: ProviderStatus["signInMethods"];
+        if (executable && agent.providerFamily === "gemini") {
+          const result = await probe?.(agent.id);
+          signedIn = result?.signedIn ?? null;
+          signInMethods = result?.methods;
+        } else if (executable) {
           try {
             signedIn = await namedSignInStatus(agent.providerFamily, executable, dataDir, scopedProviderEnv(agent.id, settings, dataDir));
           } catch {
             // A broken account directory should not prevent other agents from reporting their status.
           }
         }
-        return { id: agent.id, name: agent.name, installed: !!executable, signedIn, version: null, signInCommand: BUILTIN[agent.providerFamily]!.signIn };
+        return { id: agent.id, name: agent.name, installed: !!executable, signedIn, signInMethods, version: null, signInCommand: BUILTIN[agent.providerFamily]!.signIn };
       }
       const check = CHECKS[agent.id];
       const signInCommand = BUILTIN[agent.id]?.signIn ?? "";

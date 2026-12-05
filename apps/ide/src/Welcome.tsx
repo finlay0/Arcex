@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import type { Agent, ProviderStatus } from "@arcex/contracts";
+import { authenticateProvider, checkProvider, openProviderLogin, useProviderStatus } from "./providerStatus.ts";
+import { useState } from "react";
+import type { Agent } from "@arcex/contracts";
 import { Art } from "./Art.tsx";
 import { setupGuides } from "./Settings.tsx";
 import { Icon } from "./shared.tsx";
@@ -10,25 +11,22 @@ import { call } from "./store.ts";
  * then on to the first project. Shown once, while there are no projects; Continue or Skip marks it seen.
  */
 export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[]; defaultAgent: string; done(): void; fail(error: unknown): void }) {
-  const [status, setStatus] = useState<ProviderStatus[] | null>(null);
+  const status = useProviderStatus();
   const [signingIn, setSigningIn] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<{ agentId: string; message: string } | null>(null);
-  const check = () => {
-    setStatus(null);
-    call("providers.status", {}).then(setStatus).catch(fail);
-  };
-  useEffect(check, []);
-  const builtins = agents.filter((agent) => agent.builtin && !agent.disabled && (agent.id !== "gemini" || status?.some(entry => entry.id === "gemini" && entry.signedIn === true)));
+  const builtins = agents.filter((agent) => agent.builtin && !agent.disabled);
+  const check = () => { for (const agent of builtins) void checkProvider(agent.id).catch(fail); };
   const ready = (id: string) => {
     const state = status?.find((entry) => entry.id === id);
     return !!state?.installed && state.signedIn === true;
   };
+  const checking = builtins.some((agent) => !status?.some((entry) => entry.id === agent.id));
   const anyReady = builtins.some((agent) => ready(agent.id));
 
   const finish = () => {
     // Start new threads with an agent that works: keep the current default if it's ready, otherwise the first one that is.
     const first = builtins.find((agent) => ready(agent.id));
-    const keepsDefault = agents.some((agent) => agent.id === defaultAgent && agent.providerFamily) || ready(defaultAgent);
+    const keepsDefault = agents.some((agent) => agent.id === defaultAgent && agent.providerFamily) || !status?.some((entry) => entry.id === defaultAgent) || ready(defaultAgent);
     const update = { welcomed: true, ...(first && !keepsDefault ? { defaultProvider: first.id, defaultModel: null } : {}) };
     call("settings.set", update).then(done).catch(fail);
   };
@@ -41,7 +39,7 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
         <img className="mark logo" src="./mark.png" alt="" />
         <h2>Welcome to Arcex</h2>
         <p className="lead">Arcex builds with the AI agents you already use, signed in with your own accounts. Here's what's ready on this computer.</p>
-        <div className="wagents" aria-busy={!status}>
+        <div className="wagents" aria-busy={checking}>
           {builtins.map((agent) => {
             const state = status?.find((entry) => entry.id === agent.id);
             const guide = Object.hasOwn(setupGuides, agent.id) ? setupGuides[agent.id] : undefined;
@@ -68,8 +66,7 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
                           onClick={() => {
                             setSigningIn(agent.id);
                             setSignInError(null);
-                            call("agents.signIn", { agentId: agent.id, methodId: method.id })
-                              .then(check)
+                            authenticateProvider(agent.id, method.id)
                               .catch((error: Error) => setSignInError({ agentId: agent.id, message: error.message }))
                               .finally(() => setSigningIn(null));
                           }}
@@ -78,7 +75,7 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
                         </button>
                       ))
                     ) : (
-                      <button className="btn" onClick={() => void call("agents.openTerminal", { agentId: agent.id, purpose: "signIn" }).catch(fail)}>
+                      <button className="btn" onClick={() => void openProviderLogin(agent.id).catch(fail)}>
                         Sign in
                       </button>
                     ))}
@@ -89,16 +86,16 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
           })}
         </div>
         <p className="wnote">
-          {status && !anyReady
+          {!checking && !anyReady
             ? "None are ready yet. Install one of these (each is free to install and signs in with its own account), then check again."
             : "Each agent keeps its own sign-in. Arcex never sees your passwords or keys. You can add more agents later in Settings › Agents."}
         </p>
         <div className="wbuttons">
-          <button className="btn" onClick={check} disabled={!status}>
+          <button className="btn" onClick={check}>
             <Icon name="reload" /> Check again
           </button>
           <button className="btn primary" onClick={finish} disabled={!status}>
-            {anyReady || !status ? "Continue" : "Continue anyway"}
+            {anyReady || checking ? "Continue" : "Continue anyway"}
           </button>
         </div>
       </div>

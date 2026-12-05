@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ProviderStatus, Thread } from "@arcex/contracts";
+import { checkProvider, clearProviderStatus, useProviderStatus } from "./providerStatus.ts";
+import type { Thread } from "@arcex/contracts";
 import type { Choice } from "./ModelPicker.tsx";
 import { dragMention, threadMention } from "./ContextChips.tsx";
 import { actionOf, shown, useKeys } from "./keys.ts";
@@ -231,7 +232,7 @@ export function App() {
   };
   // Split view: a second thread beside the open one.
   const [split, setSplit] = useState<string | null>(null);
-  const [status, setStatus] = useState<ProviderStatus[] | null>(null);
+  const status = useProviderStatus();
   // The last agent, model and options picked for a new thread, kept across restarts like the other apps do.
   const [choice, setChoiceState] = useState<Choice | null>(() => {
     try {
@@ -334,7 +335,7 @@ export function App() {
   const preferred = status?.find((agent) => agent.id === settings?.defaultProvider);
   const namedDefault = store.agents.some((agent) => agent.id === settings?.defaultProvider && agent.providerFamily);
   const alternative = !namedDefault && preferred && (!preferred.installed || preferred.signedIn === false)
-    ? status?.find((agent) => agent.installed && agent.signedIn === true)
+    ? store.agents.find((agent) => !agent.disabled && status?.some((entry) => entry.id === agent.id && entry.installed && entry.signedIn === true))
     : undefined;
   const picked: Choice = choice && store.agents.some((agent) => agent.id === choice.agentId && !agent.disabled)
     ? choice
@@ -392,9 +393,20 @@ export function App() {
     if (project) localStorage.setItem("arcex:project", project.id);
   }, [project?.id]);
   useEffect(() => localStorage.setItem("arcex:expanded", JSON.stringify([...expanded])), [expanded]);
+  const providerIds = store.agents.filter((agent) => !agent.disabled).map((agent) => agent.id).join(",");
+  const checkedProviders = useRef(new Set<string>());
   useEffect(() => {
-    if (store.status === "ready") call("providers.status", {}).then(setStatus).catch(() => {});
-  }, [store.status, store.agents.length]);
+    if (store.status !== "ready") {
+      checkedProviders.current.clear();
+      clearProviderStatus();
+      return;
+    }
+    const enabled = new Set(providerIds.split(",").filter(Boolean));
+    for (const id of enabled) {
+      if (!checkedProviders.current.has(id)) void checkProvider(id).catch(() => {});
+    }
+    checkedProviders.current = enabled;
+  }, [store.status, providerIds]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 6000);
@@ -1022,7 +1034,6 @@ export function App() {
             agents={store.agents}
             projects={store.projects}
             threads={store.threads}
-            recheck={() => void call("providers.status", {}).then(setStatus).catch(() => {})}
             fail={fail}
           />
         ) : view.kind === "plan-usage" ? (

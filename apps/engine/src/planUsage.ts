@@ -171,7 +171,7 @@ export function createPlanUsage(dataDir: string) {
       entry.result.windows.every((window) => window.resetsAt === null || window.resetsAt > now)) return entry.result;
     const probe = async (): Promise<Reading> => {
       if (provider === "opencode") return { status: "unsupported", windows: [], message: "Check plan limits in OpenCode Console or with the provider that bills your account." };
-      if (provider === "gemini") return { status: "unsupported", windows: [], message: "Gemini CLI doesn't report plan limits outside its own window. Antigravity reports your Google account's 5-hour and weekly limits." };
+      if (provider === "gemini") return { status: "unsupported", windows: [], message: "Gemini CLI does not report a remaining allowance to Arcex. Antigravity shows its own limits separately." };
       const env = scopedProviderEnv(agentId, settings, dataDir);
       if (provider === "antigravity") return readAntigravity(dataDir, env);
       if (provider === "codex") return readCodexPlan(env, dataDir, accountId !== null);

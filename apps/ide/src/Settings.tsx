@@ -3,12 +3,13 @@ import type { UsageReport, WorkspaceBackups } from "@arcex/contracts";
 import { ResetsPanel } from "./PlanUsage.tsx";
 import type { ConnectorAuth, ImportScan } from "@arcex/contracts";
 import type { RemoteTarget } from "./shared.tsx";
-import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, NamedProvider, Project, ProviderStatus, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
+import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, NamedProvider, Project, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
 import { Account } from "./Account.tsx";
 import { KEY_ACTIONS, changed, comboOf, refusal, resetKeys, setKey, shown, useKeys, type KeyAction } from "./keys.ts";
 import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
+import { authenticateProvider, checkProvider, openProviderLogin, useProviderStatus } from "./providerStatus.ts";
 import { forgetModels } from "./ModelPicker.tsx";
 
 export type Section = "profile" | "general" | "appearance" | "agents" | "connectors" | "import" | "machines" | "skills" | "memory" | "voice" | "notifications" | "projects" | "archived" | "storage" | "usage" | "diagnostics" | "shortcuts" | "about";
@@ -264,7 +265,6 @@ export function SettingsView(props: {
   projects: Project[];
   threads: Thread[];
   /** Asks the app to re-check which agents are ready, after something here may have changed it. */
-  recheck(): void;
   /** The project the user was last in, so project lists start there. */
   projectId: string | null;
   /** Starts a new thread in a project with this message ready to send. */
@@ -411,7 +411,7 @@ export function SettingsView(props: {
             </>
           )}
 
-          {props.section === "agents" && <Agents agents={props.agents} recheck={props.recheck} fail={fail} />}
+          {props.section === "agents" && <Agents agents={props.agents} fail={fail} />}
 
           {props.section === "import" && <BringOver openThread={props.openThread} fail={fail} />}
           {props.section === "machines" && <Machines fail={fail} />}
@@ -862,9 +862,9 @@ function AgentDirectory({ added, fail }: { added: Agent[]; fail(error: unknown):
   );
 }
 
-function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; fail(error: unknown): void }) {
+function Agents({ agents, fail }: { agents: Agent[]; fail(error: unknown): void }) {
   const { limits } = useStore();
-  const [status, setStatus] = useState<ProviderStatus[] | null>(null);
+  const status = useProviderStatus();
   const [copied, setCopied] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<{ agentId: string; message: string } | null>(null);
@@ -875,34 +875,7 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
   const [accountProvider, setAccountProvider] = useState<NamedProvider>("claude");
   const [accountName, setAccountName] = useState("");
   const [addingAccount, setAddingAccount] = useState(false);
-  const [openedSignIn, setOpenedSignIn] = useState<string | null>(null);
-  const check = () => {
-    setStatus(null);
-    call("providers.status", {}).then(setStatus).catch(fail);
-    recheck();
-  };
-  useEffect(check, [agents.length]);
-  useEffect(() => {
-    if (!openedSignIn) return;
-    let active = true;
-    let checking = false;
-    const checkSignIn = () => {
-      if (checking) return;
-      checking = true;
-      void call("providers.status", { agentId: openedSignIn }).then(([updated]) => {
-        if (!active || !updated?.signedIn) return;
-        setStatus((current) => current?.map((entry) => entry.id === updated.id ? updated : entry) ?? null);
-        setOpenedSignIn(null);
-        recheck();
-      }).catch(() => {}).finally(() => { checking = false; });
-    };
-    window.addEventListener("focus", checkSignIn);
-    checkSignIn();
-    return () => {
-      active = false;
-      window.removeEventListener("focus", checkSignIn);
-    };
-  }, [openedSignIn]);
+  const check = () => { for (const agent of agents) if (!agent.disabled) void checkProvider(agent.id).catch(fail); };
 
   const add = () => {
     if (!name.trim() || !command.trim()) return;
@@ -993,8 +966,7 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
                     onClick={() => {
                       setSigningIn(agent.id);
                       setSignInError(null);
-                      call("agents.signIn", { agentId: agent.id, methodId: method.id })
-                        .then(check)
+                      authenticateProvider(agent.id, method.id)
                         .catch((error: Error) => setSignInError({ agentId: agent.id, message: error.message }))
                         .finally(() => setSigningIn(null));
                     }}
@@ -1006,13 +978,10 @@ function Agents({ agents, recheck, fail }: { agents: Agent[]; recheck(): void; f
             )}
             {state && agent.builtin && state.installed && state.signedIn === false && state.signInCommand && (
               <Row title={(state.signInMethods?.length ?? 0) > 0 ? "Or sign in from a terminal" : "Sign in"} hint={agent.providerFamily ? "Use the provider’s own sign-in window for this account." : "Arcex opens a terminal with the sign-in ready. Finish there or in your browser, then check again."}>
-                <button className="btn" onClick={() => void call("agents.openTerminal", { agentId: agent.id, purpose: "signIn" }).then(() => {
-                  forgetModels(agent.id);
-                  if (agent.providerFamily) setOpenedSignIn(agent.id);
-                }).catch(fail)}>
+                <button className="btn" onClick={() => void openProviderLogin(agent.id).then(() => forgetModels(agent.id)).catch(fail)}>
                   {agent.providerFamily ? "Open sign-in" : "Open a terminal"}
                 </button>
-                {agent.providerFamily && openedSignIn === agent.id && <button className="btn" onClick={check}>Check sign-in</button>}
+                <button className="btn" onClick={() => void checkProvider(agent.id).catch(fail)}>Check sign-in</button>
                 {!agent.providerFamily && <button
                   className="btn mono"
                   onClick={() => {

@@ -27,7 +27,7 @@ export const BUILTIN: Record<string, { name: string; adapter?: { pkg: string; bi
   claude: { name: "Claude", adapter: { pkg: "@agentclientprotocol/claude-agent-acp", bin: "claude-agent-acp" }, signIn: "claude auth login", release: { npm: "@anthropic-ai/claude-code", update: "claude update" } },
   codex: { name: "Codex", adapter: { pkg: "@agentclientprotocol/codex-acp", bin: "codex-acp" }, signIn: "codex login", release: { npm: "@openai/codex", update: "npm install -g @openai/codex@latest" } },
   opencode: { name: "OpenCode", command: "opencode acp", signIn: "opencode auth login", providers: "opencode auth login", release: { npm: "opencode-ai", update: "opencode upgrade" } },
-  antigravity: { name: "Gemini (Antigravity)", command: "agy acp --process-per-session --dangerously-skip-permissions", signIn: "agy acp --login" },
+  antigravity: { name: "Antigravity", command: "agy acp --process-per-session --dangerously-skip-permissions", signIn: "agy acp --login" },
   gemini: { name: "Gemini CLI", command: "gemini --experimental-acp --yolo", signIn: "gemini", release: { npm: "@google/gemini-cli", update: "npm install -g @google/gemini-cli@latest" } },
 };
 
@@ -492,7 +492,7 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
  */
 export async function signIn(agentId: string, settings: Settings, cwd: string, methodId: string): Promise<void> {
   const launch = await launchOf(agentId, settings);
-  const child = spawn(launch.command, launch.args, { cwd, env: { ...process.env, ...launch.env }, stdio: ["pipe", "pipe", "pipe"], shell: launch.shell, windowsHide: true });
+  const child = spawn(launch.command, launch.args, { cwd, env: { ...scopedProviderEnv(agentId, settings, cwd), ...launch.env }, stdio: ["pipe", "pipe", "pipe"], shell: launch.shell, windowsHide: true });
   const connection = acp.client().connect(acp.ndJsonStream(
     Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
     Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
@@ -512,8 +512,8 @@ export async function signIn(agentId: string, settings: Settings, cwd: string, m
     if (!interactiveMethods(init.authMethods).some((method) => method.id === methodId)) throw new Error("the agent doesn't offer that sign-in");
     await Promise.race([connection.agent.request("authenticate", { methodId }), exited, limit]);
   } catch (error) {
-    if (agentId === "gemini" && error instanceof Error && /antigravity/i.test(error.message)) {
-      throw new Error("Google moved this account to Antigravity. Choose Gemini (Antigravity) in Arcex.");
+    if (providerFamily(agentId, settings) === "gemini" && error instanceof Error && /antigravity/i.test(error.message)) {
+      throw new Error("Google moved this account to Antigravity. Choose Antigravity in Arcex.");
     }
     throw error;
   } finally {
