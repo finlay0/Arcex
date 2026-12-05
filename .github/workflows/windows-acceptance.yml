@@ -1,0 +1,39 @@
+name: Windows installer and update
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      ARCEX_HIDDEN: "1"
+      ARCEX_RELEASE_FEED: http://127.0.0.1:18364/
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node apps/desktop/node_modules/electron/install.js
+      - name: Build two local releases
+        shell: pwsh
+        run: |
+          foreach ($version in '0.1.801', '0.1.802') {
+            Push-Location apps/desktop
+            npm pkg set "version=$version"
+            Pop-Location
+            node apps/desktop/scripts/package.mjs
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $dest = Join-Path $env:RUNNER_TEMP $version
+            New-Item -Type Directory $dest | Out-Null
+            Copy-Item apps/desktop/build/out/Arcex-Setup-*.exe*,apps/desktop/build/out/latest.yml $dest
+          }
+      - name: Install, download the update, quit, and reopen the workspace
+        run: node apps/desktop/scripts/windows-acceptance.mjs
