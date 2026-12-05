@@ -330,6 +330,11 @@ kbd { font: 11.500px "Geist", sans-serif; white-space: nowrap; flex: none; }
 .composer .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 0 -6px; }
 /* The mic and send stay together at the end of the row, however the chips before them wrap. */
 .composer .tools > .fill { flex: 1 0 0; }
+.composer .tools > .menuwrap { display: block; margin: 0; }
+.composer .menu { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; }
+.continuation { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 10px; margin-bottom: 8px; border-bottom: 1px solid var(--line-2); }
+.continuation strong { font-weight: 550; font-size: 13px; }
+.continuation .icon { flex: none; }
 .composer .tools .mbtn { padding: 0 8px 0 10px; }
 .send { width: 32px; height: 32px; border-radius: var(--r-sm); background: var(--send); color: var(--send-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 0 0 1px rgba(0, 0, 0, .3), 0 1px 2px rgba(0, 0, 0, .22); display: grid; place-items: center; transition: opacity .12s, transform .12s; }
 .send:hover:not(:disabled) { transform: translateY(-1px); }

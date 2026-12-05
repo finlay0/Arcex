@@ -34,6 +34,7 @@ import { consumeCodexReset } from "./codexLimits.ts";
 import type { About, AgentTask, AskOption, Attachment, EventMessage, Item, Method, Project, Requests, Schedule, Settings, Thread, ThreadState, UsageLimit } from "@arcex/contracts";
 import { BUILTIN, SignInNeeded, agentList, listModels, signIn, startSession, type AgentSession, type Models } from "./agents.ts";
 import type { Db, ThreadRow } from "./db.ts";
+import { handoffContext } from "./handoff.ts";
 import * as git from "./git.ts";
 import type { SavedFile } from "./git.ts";
 import { openAccountTerminal, openTerminal, providerStatus } from "./providers.ts";
@@ -303,7 +304,7 @@ function projectIcon(cwd: string): { mime: string; bytes: Buffer } | null {
 export function createEngine(
   db: Db, about: About, connector: { script: string; toolboxFile: string }, emit: (message: EventMessage) => void,
   account = createAccountClient(),
-  extras: { browser?: BrowserBridge; connectorEnv?(): { name: string; value: string }[]; launch?: Launch; canRun?(): boolean } = {},
+  extras: { browser?: BrowserBridge; connectorEnv?(): { name: string; value: string }[]; launch?: Launch; canRun?(): boolean; startSession?: typeof startSession; planUsage?: ReturnType<typeof createPlanUsage> } = {},
 ) {
   const canRun = extras.canRun ?? (() => true);
   let settings = db.settings();
@@ -431,7 +432,7 @@ export function createEngine(
 
   // Plan limits by agent, as agents report them during turns. Account-wide, so every thread of that agent shares one.
   const limits = new Map<string, UsageLimit>();
-  const planUsage = createPlanUsage(about.dataDir);
+  const planUsage = extras.planUsage ?? createPlanUsage(about.dataDir);
   // Codex doesn't report its limits over ACP, so Arcex asks Codex for them: after a Codex turn, and when they're stale.
   const codexAsking = new Set<string>();
   const refreshCodexLimit = (agentId: string, olderThan = 0) => {
@@ -500,8 +501,9 @@ export function createEngine(
       at: Date.now(),
     };
   };
-  const publicThread = ({ sessionId: _sessionId, worktree, carry: _carry, named: _named, ...thread }: ThreadRow): Thread => ({
+  const publicThread = ({ sessionId: _sessionId, worktree, carry: _carry, named: _named, handoffContext, ...thread }: ThreadRow): Thread => ({
     ...thread,
+    ...(handoffContext ? { pendingHandoff: true } : {}),
     ...(thread.state === "failed" || thread.state === "interrupted" ? { failureReason: db.failureReason(thread.id) } : {}),
     copy: worktree ? { path: worktree.path } : null,
     steering: lives.get(thread.id)?.session?.steering === true,
@@ -894,13 +896,13 @@ export function createEngine(
     if (live.session && live.reopen) closeSession(live);
     live.reopen = false;
     if (live.session) return live.session;
-    const session = await startSession({
+    const session = await (extras.startSession ?? startSession)({
       agentId: thread.provider,
       settings,
       dataDir: about.dataDir,
       cwd: where(thread, project),
       folders: thread.folders.filter((folder) => existsSync(folder)),
-      resumeId: thread.sessionId,
+      resumeId: thread.handoffContext ? null : thread.sessionId,
       signal,
       mcpServers: [
         {
@@ -921,7 +923,9 @@ export function createEngine(
         ...(settings.research ? [{ type: "http" as const, name: "arcex-research", url: RESEARCH_MCP, headers: [] }] : []),
         ...connectorServers(settings.connectors, project.id),
       ],
-      onUpdate: (update) => onUpdate(thread, project, update),
+      onUpdate: (update) => {
+        if (lives.get(thread.id) === live) onUpdate(thread, project, update);
+      },
       onPermission: (request) => onPermission(thread, project, request),
       onElicitation: (request) => onElicitation(thread, request),
       onExit: (detail) => {
@@ -938,7 +942,7 @@ export function createEngine(
       signal.throwIfAborted();
     }
     live.session = session;
-    if (thread.sessionId && !session.resumed) {
+    if (thread.sessionId && !thread.handoffContext && !session.resumed) {
       put(thread, { id: randomUUID(), kind: "say", text: `${nameOf(thread.provider)} started fresh and doesn't remember the earlier messages in this thread.` });
     }
     thread.sessionId = session.sessionId;
@@ -1059,7 +1063,7 @@ export function createEngine(
       return other ? `"${other.title}"` : token;
     });
 
-  async function run(thread: ThreadRow, prompt: string, attached: Attachment[] = []) {
+  async function run(thread: ThreadRow, prompt: string, attached: Attachment[] = [], recorded = false) {
     const project = projectOf(thread.projectId);
     let pending = fileOperations.get(folderKey(where(thread, project)));
     while (pending) {
@@ -1074,7 +1078,7 @@ export function createEngine(
     live.plan = null;
     const started = Date.now();
     setState(thread, live.session ? "working" : "starting");
-    put(thread, attached.length ? { id: randomUUID(), kind: "user", text: prompt, attachments: attached } : { id: randomUUID(), kind: "user", text: prompt });
+    if (!recorded) put(thread, attached.length ? { id: randomUUID(), kind: "user", text: prompt, attachments: attached } : { id: randomUUID(), kind: "user", text: prompt });
     let outcome: ThreadState = "idle";
     let turnTokens: { input: number | null; output: number | null; total: number | null } | null = null;
     const snapshotFile = path.join(snapshotsDir, `${thread.id}.index`);
@@ -1104,7 +1108,7 @@ export function createEngine(
         put(thread, { id: randomUUID(), kind: "note", text: `${model} can't see images, so ${one ? "the image was" : "the images were"} sent as ${one ? "a file" : "files"} it may not open. Choose a model that sees images to have ${one ? "it" : "them"} looked at.` });
       }
       // Files the message mentions with "@" go along as links the agent can open.
-      const undoNote = [thread.carry, live.undoNote].filter(Boolean).join("\n\n");
+      const undoNote = [thread.handoffContext ?? thread.carry, live.undoNote].filter(Boolean).join("\n\n");
       live.undoNote = undefined;
       if (thread.carry) {
         thread.carry = null;
@@ -1159,6 +1163,15 @@ export function createEngine(
       if (turnChanges.length) put(thread, { id: randomUUID(), kind: "result", files: turnChanges.map((change) => change.path), changes: turnChanges, snapshots: { before, after, copyPath: thread.worktree?.path ?? null } });
     } else if (changed.size) put(thread, { id: randomUUID(), kind: "result", files: [...changed] });
     const ended = (live.turnFailure ?? outcome) as ThreadState;
+    if (thread.handoffContext) {
+      if (ended === "idle") thread.handoffContext = null;
+      else {
+        closeSession(live);
+        lives.delete(thread.id);
+        thread.sessionId = null;
+        thread.context = undefined;
+      }
+    }
     const endings: Partial<Record<ThreadState, "stopped" | "failed" | "interrupted">> = { stopped: "stopped", failed: "failed", interrupted: "interrupted" };
     put(thread, { id: randomUUID(), kind: "end", seconds: Math.round((Date.now() - started) / 1000), outcome: endings[ended] ?? "done" });
     try {
@@ -2296,9 +2309,10 @@ export function createEngine(
           .map((entry) => entry.kind === "user" ? `User: ${entry.text}` : entry.kind === "say" ? `You: ${entry.text}` : "")
           .filter(Boolean)
           .join("\n\n");
-        thread.carry = recap
+        thread.carry = recap && !thread.handoffContext
           ? `(Note from Arcex: the user rewound this conversation, so you are starting fresh. Here is the conversation so far, most recent last. ${result.restored.length ? "The user restored selected files to their earlier versions." : "The project files were kept as they are."})\n\n${recap.length > 12000 ? `…${recap.slice(-12000)}` : recap}`
           : null;
+        if (thread.handoffContext) thread.handoffContext = kept.some((entry) => entry.kind === "user") ? handoffContext(db.handoffHistory(thread.id)) : null;
         thread.sessionId = null;
         thread.context = undefined;
         thread.queued = [];
@@ -2384,7 +2398,7 @@ export function createEngine(
         const session = lives.get(thread.id)?.session;
         // Settings can change mid-turn too, the way switching to plan mode works while an agent runs.
         if (session) await applyChoices(thread, session, wanted, false);
-        if (!threads.has(thread.id)) throw new Error("thread not found");
+        if (threads.get(thread.id) !== thread) throw new Error("the thread changed");
         // applyChoices already wrote the mode it really used (full access or plan) into the thread.
         const modeId = session?.choices.find((entry) => entry.category === "mode")?.id;
         thread.choices = { ...thread.choices, ...wanted, ...(modeId && thread.choices[modeId] ? { [modeId]: thread.choices[modeId]! } : {}) };
@@ -2463,6 +2477,7 @@ export function createEngine(
 
     async "thread.aside"(params) {
       const thread = threadOf(params.threadId);
+      if (thread.handoffContext) throw new Error("finish the continuation before asking aside");
       const question = text(params.text, "question", 4_000).trim();
       if (!question) throw new Error("write a question first");
       if (!thread.sessionId) throw new Error("send the thread's first message before asking aside");
@@ -2625,8 +2640,50 @@ ${question}`;
       return { ok: true as const };
     },
 
+    "thread.continue"(params) {
+      const source = threadOf(params.threadId);
+      if (params.source !== source.provider) throw new Error("the agent changed. Choose the agent again");
+      const from = providerFamily(source.provider, settings);
+      const target = agentList(settings).find((agent) => agent.id === params.target && !agent.disabled);
+      const to = target && (target.providerFamily ?? target.id);
+      if (!target || !((from === "claude" && to === "codex") || (from === "codex" && to === "claude"))) {
+        throw new Error("choose an enabled Claude or Codex account from the other agent");
+      }
+      if (source.archived) throw new Error("restore this thread before continuing it");
+      if (busyState(source) || changingModels.has(source.id)) throw new Error("wait for the thread to finish first");
+      if (source.queued.length) throw new Error("remove queued messages before switching agents");
+      if (source.goal && ["working", "paused", "limit"].includes(source.goal.state)) throw new Error("stop the thread's goal before switching agents");
+      const project = projectOf(source.projectId);
+      if (fileOperations.has(folderKey(where(source, project)))) throw new Error("Wait for the file operation to finish.");
+      const live = lives.get(source.id);
+      if ([...(live?.tasks?.values() ?? [])].some((task) => task.state === "running")) throw new Error("stop the thread's background tasks before switching agents");
+      const attached = files.resolve(params.attachments);
+      const prompt = message(params.text, attached);
+      const history = db.handoffHistory(source.id);
+      if (!history.first) throw new Error("send a message in this thread before switching agents");
+      const now = Date.now();
+      const thread: ThreadRow = {
+        ...source, provider: target.id, model: null, choices: {}, sessionId: null, context: undefined,
+        carry: null, handoffContext: handoffContext(history), updatedAt: now, state: "starting",
+      };
+      const note: Item = { id: randomUUID(), kind: "note", text: `Continued with ${target.name} from ${nameOf(source.provider)}.`, at: now };
+      const user: Item = { id: randomUUID(), kind: "user", text: prompt, ...(attached.length ? { attachments: attached } : {}), at: now };
+      const { noteSeq, userSeq } = db.startHandoff(thread, note, user, typeof params.text === "string" ? params.text : "");
+      wrapping.get(source.id)?.abort();
+      for (const [id, aside] of asides) if (aside.threadId === source.id) stopAside(id);
+      if (live) closeSession(live);
+      lives.delete(thread.id);
+      threads.set(thread.id, thread);
+      emit({ event: "item", threadId: thread.id, item: note, seq: noteSeq });
+      emit({ event: "item", threadId: thread.id, item: user, seq: userSeq });
+      void run(thread, prompt, attached, true);
+      return { ok: true };
+    },
+
     async "thread.prompt"(params) {
       const thread = threadOf(params.threadId);
+      if ((thread.handoffContext || params.expectedProvider !== undefined) && params.expectedProvider !== thread.provider) throw new Error("the agent changed. Review the recipient before sending again");
+      if (thread.handoffContext && busyState(thread)) throw new Error("wait for the first continuation turn to finish");
       if (fileOperations.has(folderKey(where(thread, projectOf(thread.projectId))))) throw new Error("Wait for the file operation to finish.");
       const live = lives.get(thread.id);
       const session = live?.session;
@@ -2655,7 +2712,7 @@ ${question}`;
       }
       if (busyState(thread)) throw new Error("this thread is still working");
       if (changingModels.has(thread.id)) throw new Error("wait for the model to finish switching");
-      const goalText = params.attachments?.length ? null : goalCommand(String(params.text ?? ""));
+      const goalText = thread.handoffContext || params.attachments?.length ? null : goalCommand(String(params.text ?? ""));
       if (goalText) {
         startGoal(thread, goalText);
         db.clearSentDraft(thread.projectId, thread.id, params.text);

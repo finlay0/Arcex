@@ -923,24 +923,30 @@ export function Conversation(props: {
     if (el && !away && !finding) el.scrollTo({ top: el.scrollHeight });
   }, [items, away, finding, thread?.state]);
 
-  const agentId = thread ? thread.provider : props.choice.agentId;
+  const [continuation, setContinuation] = useState<{ threadId: string; source: string; target: string } | null>(null);
+  const sourceFamily = props.agents.find((agent) => agent.id === thread?.provider)?.providerFamily ?? thread?.provider;
+  const targetFamily = sourceFamily === "claude" ? "codex" : sourceFamily === "codex" ? "claude" : null;
+  const handoffTargets = targetFamily ? props.agents.filter((agent) => !agent.disabled && (agent.providerFamily ?? agent.id) === targetFamily) : [];
+  const continuing = continuation && continuation.threadId === thread?.id && continuation.source === thread.provider;
+  const handoffPending = continuing || thread?.pendingHandoff;
+  const agentId = continuing ? continuation.target : thread?.provider ?? props.choice.agentId;
   const health = props.status?.find((entry) => entry.id === agentId);
   const notReady = health && (!health.installed || health.signedIn === false);
   const queueFull = working && (thread?.queued?.length ?? 0) >= 10;
-  const slash = useSlashMenu(agentId, draft, setDraft);
+  const slash = useSlashMenu(agentId, handoffPending ? "" : draft, setDraft);
   const mention = useMentionMenu(project?.id ?? null, draft, setDraft);
   const files = useAttachments(draftKey ?? "", actions.fail);
   addFiles.current = (list) => void files.add(list);
   const enter = onEnter(() => void send());
   // Agents that take messages mid-turn get them straight away; Tab still queues one for after the turn.
-  const steerable = working && thread?.steering === true && thread.state !== "stopping";
+  const steerable = working && !handoffPending && thread?.steering === true && thread.state !== "stopping";
   const queueKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Tab" || event.shiftKey || !steerable || queueFull || !draft.trim()) return false;
     event.preventDefault();
     void send("queue");
     return true;
   };
-  const canSend = Boolean(target && props.connected && !notReady && (!queueFull || steerable) && !sending && !files.uploading && (draft.trim() || files.list.length) && (!working || thread?.state !== "stopping"));
+  const canSend = Boolean(target && props.connected && !notReady && (!queueFull || steerable) && !sending && !files.uploading && (draft.trim() || files.list.length) && (!working || (!handoffPending && thread?.state !== "stopping")));
 
   const send = async (mode?: "queue") => {
     if (!canSend || !target || pendingSend.current) return;
@@ -948,8 +954,13 @@ export function Conversation(props: {
     setSending(true);
     const attachments = files.list.map((attachment) => attachment.id);
     try {
-      if (thread && working) await call("thread.prompt", { threadId: thread.id, text: draft, attachments, ...(steerable && mode !== "queue" ? { steer: true } : { queue: true }) });
-      else if (thread) await actions.prompt(thread.id, draft, attachments);
+      if (thread && continuing) {
+        await call("thread.continue", { threadId: thread.id, source: continuation.source, target: continuation.target, text: draft, attachments });
+        setContinuation(null);
+      } else if (thread) await call("thread.prompt", {
+        threadId: thread.id, expectedProvider: thread.provider, text: draft, attachments,
+        ...(working ? (steerable && mode !== "queue" ? { steer: true } : { queue: true }) : {}),
+      });
       else await props.start(draft, attachments);
       clearSentDraft(target, draft);
       files.clear();
@@ -977,6 +988,13 @@ export function Conversation(props: {
       }}
     >
       {thread?.goal && ["working", "paused", "limit"].includes(thread.goal.state) && <GoalBar thread={thread} fail={actions.fail} />}
+      {continuing && <div className="continuation">
+        <div role="status">
+          <strong>Continue with {nameOf(agentId)}</strong>
+          <p className="folderhint">Sending shares the original request, recent messages, project file paths and tool outcomes with this agent.</p>
+        </div>
+        <button className="icon" aria-label="Cancel agent switch" title="Cancel agent switch" disabled={sending} onClick={() => setContinuation(null)}><Icon name="x" /></button>
+      </div>}
       {slash.menu}
       {mention.menu}
       {files.chips}
@@ -985,9 +1003,9 @@ export function Conversation(props: {
         autoFocus
         rows={thread ? 1 : 2}
         value={draft}
-        aria-label={thread ? `Reply to ${nameOf(thread.provider)}` : "First message"}
+        aria-label={continuing ? `What’s left for ${nameOf(agentId)}?` : thread ? `Reply to ${nameOf(agentId)}` : "First message"}
         maxLength={20000}
-        placeholder={thread ? (busy(thread) && thread.steering ? "Steer this thread…" : `Reply to ${nameOf(thread.provider)}`) : "Describe what you want done"}
+        placeholder={handoffPending && !working ? "Describe what’s left to do…" : thread ? (steerable ? "Steer this thread…" : `Reply to ${nameOf(agentId)}`) : "Describe what you want done"}
         onChange={(event) => {
           mention.onSelect(event);
           setDraft(event.target.value);
@@ -1001,9 +1019,9 @@ export function Conversation(props: {
       <div className="tools">
         {files.button(!props.connected)}
         <Stash draft={draft} setDraft={setDraft} />
-        {thread && <Aside thread={thread} fail={actions.fail} />}
+        {thread && !handoffPending && <Aside thread={thread} fail={actions.fail} />}
         {!thread && <ProjectPicker projects={props.projects} project={project} pick={props.pickProject} create={props.newProject} />}
-        <ModelPicker
+        {!continuing && <ModelPicker
           agents={props.agents}
           nameOf={nameOf}
           lockAgent={!!thread}
@@ -1014,8 +1032,18 @@ export function Conversation(props: {
             if (thread) call("thread.update", { threadId: thread.id, model: choice.model }).catch(actions.fail);
             else props.setChoice(choice);
           }}
-        />
-        <AccountRings agentId={thread ? thread.provider : props.choice.agentId} />
+        />}
+        {!continuing && <AccountRings agentId={agentId} />}
+        {thread && !thread.archived && !working && !sending && props.connected && !continuing && !thread.queued.length
+          && !["working", "paused", "limit"].includes(thread.goal?.state ?? "") && !thread.tasks?.some((task) => task.state === "running") && handoffTargets.length > 0 && (
+          <Menu label="Continue with another agent" text="Continue with…" icon="switch-agent" items={handoffTargets.map((agent) => ({
+            label: agent.providerFamily ? agent.name : `${agent.name} · Default account`,
+            run: () => {
+              setContinuation({ threadId: thread.id, source: thread.provider, target: agent.id });
+              focusBox.current();
+            },
+          }))} />
+        )}
         {!thread && props.setSeparate && (
           <button
             className={props.separate ? "icon on" : "icon"}
@@ -1048,7 +1076,7 @@ export function Conversation(props: {
             <Icon name="layers" />
           </button>
         ))}
-        <AgentChoices
+        {!continuing && <AgentChoices
           agentId={agentId}
           value={thread ? thread.choices ?? {} : props.choice.choices ?? {}}
           disabled={sending || !props.connected}
@@ -1056,17 +1084,17 @@ export function Conversation(props: {
             if (thread) call("thread.update", { threadId: thread.id, choices: { [id]: value } }).catch(actions.fail);
             else props.setChoice({ ...props.choice, choices: { ...props.choice.choices, [id]: value } });
           }}
-        />
+        />}
         <span className="fill" />
         <span className="ends">
-        {thread?.context && <ContextMeter thread={thread} compact={() => void actions.prompt(thread.id, "/compact").catch(actions.fail)} />}
+        {thread?.context && !handoffPending && <ContextMeter thread={thread} compact={() => void actions.prompt(thread.id, "/compact").catch(actions.fail)} />}
         <Dictation onText={addSpoken} fail={actions.fail} disabled={!props.connected} />
         {working ? (
           <button className="send" aria-label={thread.state === "stopping" ? "Stopping" : "Stop"} title="Stop" disabled={!props.connected || thread.state === "stopping"} onClick={() => void actions.cancel(thread.id)}>
             <Icon name="stop" />
           </button>
         ) : (
-          <button className="send" aria-label={sending ? "Sending" : "Send"} title="Send" onClick={() => void send()} disabled={!canSend}>
+          <button className="send" aria-label={sending ? "Sending" : continuing ? `Send to ${nameOf(agentId)}` : "Send"} title={continuing ? `Send to ${nameOf(agentId)}` : "Send"} onClick={() => void send()} disabled={!canSend}>
             <Icon name="send" />
           </button>
         )}
@@ -1092,7 +1120,7 @@ export function Conversation(props: {
           <img className="mark logo" src="./mark.png" alt="" />
           <h2>What should happen next{props.name ? `, ${props.name.split(" ")[0]}` : ""}?</h2>
           <p className="lead">
-            {project ? `A thread is one agent working on one piece of ${project.name}. Run several at once.` : "Pick the project this thread belongs to, then say what you want done."}
+            {project ? `Start a thread to work on one piece of ${project.name}. Run several at once.` : "Pick the project this thread belongs to, then say what you want done."}
           </p>
           {composer}
           {notice}
@@ -1116,7 +1144,7 @@ export function Conversation(props: {
   const retry = () => {
     if (!lastTurn || sending) return;
     setSending(true);
-    actions.prompt(thread.id, lastTurn.user ?? "", lastTurn.files.map((file) => file.id)).catch(actions.fail).finally(() => setSending(false));
+    call("thread.prompt", { threadId: thread.id, expectedProvider: thread.provider, text: lastTurn.user ?? "", attachments: lastTurn.files.map((file) => file.id) }).catch(actions.fail).finally(() => setSending(false));
   };
   // The question the agent is waiting on sits just above the message box, like the plan while it works.
   const active = [...(timeline?.active ?? []), ...(lastTurn?.parts ?? [])];
@@ -1162,7 +1190,7 @@ export function Conversation(props: {
           {!findPage && thread.state === "stopped" && <p className="muted">Turn stopped. Any changes already made may still be in the project.</p>}
           {!findPage && ["failed", "interrupted", "stopped"].includes(thread.state) && lastTurn && (lastTurn.user || lastTurn.files.length > 0) && (
             <div className="retry">
-              <button className="btn" disabled={sending || !props.connected || !!notReady} onClick={retry}><Icon name="reload" /> Try again</button>
+              <button className="btn" disabled={sending || continuing || !props.connected || !!notReady} onClick={retry}><Icon name="reload" /> Try again</button>
               <button className="btn" onClick={() => editTurn(lastTurn)}><Icon name="edit" /> Edit message</button>
             </div>
           )}

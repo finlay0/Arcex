@@ -6,7 +6,7 @@ import type { Item, Project, ProjectCommand, QueuedMessage, Settings, Thread, Sc
 
 /** `carry`: a recap for the agent's next fresh session (after a rewind or leaving a separate copy), kept until sent. */
 /** `named`: the user renamed the thread, so its agent no longer titles it. */
-export type ThreadRow = Thread & { sessionId: string | null; worktree: Copy | null; carry: string | null; named?: boolean };
+export type ThreadRow = Thread & { sessionId: string | null; worktree: Copy | null; carry: string | null; named?: boolean; handoffContext?: string | null };
 
 export const DEFAULT_SETTINGS: Settings = { name: "", theme: "dark", defaultProvider: "claude", sendWith: "enter", defaultModel: null, agents: [], showDetails: true, notify: true, research: false, terminal: false, connectors: [], wrapUp: true, keepAwake: true, background: false, goals: true, goalTurns: 10, zoom: 100, textSize: "default", codeFont: "", welcomed: false, resume: true, updateTrack: "stable" };
 
@@ -76,9 +76,10 @@ export function openDb(dataDir: string) {
   if (!columns.includes("named")) db.exec("ALTER TABLE threads ADD COLUMN named INTEGER NOT NULL DEFAULT 0");
   if (!columns.includes("goal")) db.exec("ALTER TABLE threads ADD COLUMN goal TEXT");
   if (!columns.includes("state")) db.exec("ALTER TABLE threads ADD COLUMN state TEXT NOT NULL DEFAULT 'idle'");
+  if (!columns.includes("handoff_context")) db.exec("ALTER TABLE threads ADD COLUMN handoff_context TEXT");
   // Threads that were mid-turn when the engine stopped (a crash, or Arcex closed), from the last day. The engine can pick
   // them up again (C23). One waiting on the user's answer, or being stopped, is left for the user.
-  const resumable = (db.prepare("SELECT id FROM threads WHERE state IN ('starting', 'working') AND archived = 0 AND updated_at > ?").all(Date.now() - 24 * 3600_000) as { id: string }[]).map((row) => row.id);
+  const resumable = (db.prepare("SELECT id FROM threads WHERE state IN ('starting', 'working') AND archived = 0 AND handoff_context IS NULL AND updated_at > ?").all(Date.now() - 24 * 3600_000) as { id: string }[]).map((row) => row.id);
   db.exec("UPDATE threads SET state = 'interrupted' WHERE state IN ('starting', 'working', 'needs_you', 'stopping')");
 
   const project = (row: Record<string, unknown>): Project => ({
@@ -104,6 +105,7 @@ export function openDb(dataDir: string) {
     folders: row.folders ? (JSON.parse(row.folders as string) as string[]) : [],
     worktree: row.copy ? (JSON.parse(row.copy as string) as Copy) : null,
     carry: (row.carry as string | null) ?? null,
+    handoffContext: (row.handoff_context as string | null) ?? null,
     parentId: (row.parent as string | null) ?? null,
     named: row.named === 1,
     goal: row.goal ? (JSON.parse(row.goal as string) as Thread["goal"]) : null,
@@ -189,9 +191,32 @@ export function openDb(dataDir: string) {
       ).run(t.id, t.projectId, t.provider, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.title, t.sessionId, t.createdAt, t.updatedAt, t.state);
     },
     saveThread(t: ThreadRow) {
-      db.prepare("UPDATE threads SET title = ?, archived = ?, pinned = ?, folders = ?, copy = ?, carry = ?, parent = ?, named = ?, goal = ?, model = ?, choices = ?, queued = ?, session_id = ?, updated_at = ?, state = ? WHERE id = ?").run(
-        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.goal ? JSON.stringify(t.goal) : null, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.id,
+      db.prepare("UPDATE threads SET title = ?, archived = ?, pinned = ?, folders = ?, copy = ?, carry = ?, parent = ?, named = ?, goal = ?, model = ?, choices = ?, queued = ?, session_id = ?, updated_at = ?, state = ?, provider = ?, handoff_context = ? WHERE id = ?").run(
+        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.goal ? JSON.stringify(t.goal) : null, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.provider, t.handoffContext ?? null, t.id,
       );
+    },
+    startHandoff(t: ThreadRow, note: Item, user: Item, draft: string) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        this.saveThread(t);
+        const noteSeq = this.saveItem(t.id, note);
+        const userSeq = this.saveItem(t.id, user);
+        this.clearSentDraft(t.projectId, t.id, draft);
+        db.exec("COMMIT");
+        return { noteSeq, userSeq };
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    handoffHistory(threadId: string) {
+      const first = db.prepare("SELECT id, substr(json_extract(json, '$.text'), 1, 8000) AS text FROM items WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq LIMIT 1").get(threadId);
+      const messages = db.prepare(`SELECT id, json_extract(json, '$.kind') AS kind, substr(json_extract(json, '$.text'), 1, 8000) AS text
+        FROM items WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'say') ORDER BY seq DESC LIMIT 8`).all(threadId).reverse();
+      const activity = db.prepare(`SELECT json_extract(json, '$.kind') AS kind, json_extract(json, '$.tool') AS tool,
+          json_extract(json, '$.status') AS status, json_extract(json, '$.outcome') AS outcome, json_extract(json, '$.files') AS files
+        FROM items WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('result', 'step', 'end') ORDER BY seq DESC LIMIT 30`).all(threadId);
+      return { first, messages, activity };
     },
     removeThread(id: string) {
       db.prepare("DELETE FROM drafts WHERE thread_id = ?").run(id);

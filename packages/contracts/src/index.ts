@@ -160,6 +160,8 @@ export type Thread = {
   foldersSupported?: boolean;
   /** The thread's running agent takes messages into a turn that is under way. */
   steering?: boolean;
+  /** The first turn after switching agents needs its saved handoff context until it finishes successfully. */
+  pendingHandoff?: boolean;
   /** Background work the thread's agent started, newest first. */
   tasks?: AgentTask[];
   /** How full the agent's context window is, as its last report gave it. Missing until the agent reports it. */
@@ -648,6 +650,8 @@ export type Requests = {
   /** Removes a separate copy without bringing its changes in. */
   "thread.discardCopy": { params: { threadId: string }; result: { ok: true } };
   "thread.update": { params: { threadId: string; title?: string; archived?: boolean; pinned?: boolean; folders?: string[]; model?: { value: string; name: string } | null; choices?: Record<string, string> }; result: Thread };
+  /** Explicitly send a continuation to a different agent in the same thread. */
+  "thread.continue": { params: { threadId: string; source: ProviderId; target: ProviderId; text: string; attachments?: string[] }; result: { ok: true } };
   "thread.remove": { params: { threadId: string }; result: { ok: true } };
   /** Threads whose messages contain `query`, with a snippet around the first match. */
   "thread.search": { params: { query: string }; result: { threadId: string; snippet: string }[] };
@@ -661,7 +665,7 @@ export type Requests = {
   /** Stops background work the thread's agent started. */
   "thread.stopTask": { params: { threadId: string; taskId: string }; result: { ok: true } };
   "thread.asideStop": { params: { asideId: string }; result: { ok: true } };
-  "thread.prompt": { params: { threadId: string; text: string; attachments?: string[]; /** While the agent works, add it to the queue instead. */ queue?: boolean; /** While the agent works, add it to the running turn when the agent can take it, else queue it. */ steer?: boolean }; result: { ok: true; queued?: boolean; steered?: boolean } };
+  "thread.prompt": { params: { threadId: string; text: string; attachments?: string[]; expectedProvider?: ProviderId; /** While the agent works, add it to the queue instead. */ queue?: boolean; /** While the agent works, add it to the running turn when the agent can take it, else queue it. */ steer?: boolean }; result: { ok: true; queued?: boolean; steered?: boolean } };
   /** Takes a message out of the queue, returning it so the client can put it back in the message box. */
   "thread.unqueue": { params: { threadId: string; index: number }; result: QueuedMessage };
   "thread.cancel": { params: { threadId: string }; result: { ok: true } };
