@@ -1,14 +1,19 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { isPro, requireSession, requireUser } from "./auth";
+import {
+  batchWithDesktopFlowCleanup,
+  desktopAuth,
+  desktopAuthToken,
+  desktopSessionLifetime,
+} from "./desktop-auth";
 import { fail, page, parse, randomToken, rateLimit, sha256 } from "./lib";
 import { later, now, type AppEnv } from "./types";
 
 const linkLifetime = 600;
 const pollInterval = 5;
-const sessionLifetime = 86400 * 14;
-const hexToken = z.string().regex(/^[0-9a-f]{64}$/);
 export const accounts = new Hono<AppEnv>();
+accounts.route("/desktop/flow", desktopAuth);
 
 accounts.post("/desktop/link", async (c) => {
   const db = c.env.DB;
@@ -38,7 +43,7 @@ accounts.post("/desktop/approve", requireUser, requireSession, async (c) => {
 });
 
 accounts.post("/desktop/exchange", async (c) => {
-  const { device } = await parse(c, z.object({ device: hexToken }));
+  const { device } = await parse(c, z.object({ device: desktopAuthToken }));
   const db = c.env.DB;
   const deviceHash = await sha256(device);
   const time = now();
@@ -53,7 +58,7 @@ accounts.post("/desktop/exchange", async (c) => {
   }
   if (!link.user_id) return c.json({ status: "pending" as const });
   const token = randomToken();
-  const expiresAt = later(sessionLifetime);
+  const expiresAt = later(desktopSessionLifetime);
   const [created] = await db.batch([
     db.prepare(
       `INSERT INTO desktop_sessions (id,token_hash,user_id,created_at,expires_at)
@@ -66,7 +71,9 @@ accounts.post("/desktop/exchange", async (c) => {
 });
 
 async function desktopTokenHash(header: string | undefined) {
-  const token = hexToken.safeParse(header?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]);
+  const token = desktopAuthToken.safeParse(
+    header?.match(/^Bearer ([0-9a-f]{64})$/)?.[1],
+  );
   if (!token.success) fail(401, "Sign in to Arcex");
   return sha256(token.data);
 }
@@ -148,12 +155,16 @@ accounts.post("/owner/customers/:id/revoke-sessions", async (c) => {
   if (id.length > 200 || !await db.prepare("SELECT 1 FROM users WHERE id=?").bind(id).first())
     fail(404, "Customer not found");
   const actor = c.get("actor").userId;
-  await db.batch([
-    db.prepare("DELETE FROM sessions WHERE user_id=?").bind(id),
-    db.prepare("DELETE FROM desktop_sessions WHERE user_id=?").bind(id),
-    db.prepare("DELETE FROM desktop_links WHERE user_id=?").bind(id),
-    db.prepare("INSERT INTO audit_events VALUES (?,?,?,?,?,?)")
-      .bind(crypto.randomUUID(), actor, "account.sessions.revoke", id, "{}", now()),
-  ]);
+  await batchWithDesktopFlowCleanup(
+    db,
+    [
+      db.prepare("DELETE FROM sessions WHERE user_id=?").bind(id),
+      db.prepare("DELETE FROM desktop_sessions WHERE user_id=?").bind(id),
+      db.prepare("DELETE FROM desktop_links WHERE user_id=?").bind(id),
+      db.prepare("INSERT INTO audit_events VALUES (?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(), actor, "account.sessions.revoke", id, "{}", now()),
+    ],
+    db.prepare("DELETE FROM desktop_auth_flows WHERE user_id=?").bind(id),
+  );
   return c.json({ ok: true });
 });

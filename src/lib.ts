@@ -10,6 +10,16 @@ export function fail(
 ): never {
   throw new HTTPException(status, { message });
 }
+export function errorMessageMatches(error: unknown, pattern: RegExp) {
+  for (
+    let cause = error, depth = 0;
+    cause instanceof Error && depth < 5;
+    cause = cause.cause, depth++
+  ) {
+    if (pattern.test(cause.message)) return true;
+  }
+  return false;
+}
 export async function parse<T>(
   c: Context<AppEnv>,
   schema: z.ZodType<T>,

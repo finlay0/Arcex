@@ -522,6 +522,12 @@ export const openapi = {
     "/api/v1/me": {
       get: operation("Private profile and Insider entitlement", "user"),
     },
+    "/api/v1/accounts/desktop/flow": {
+      post: operation("Start desktop sign-in with Google, GitHub, or an email link"),
+    },
+    "/api/v1/accounts/desktop/flow/exchange": {
+      post: operation("Exchange the browser proof and local verifier for a scoped desktop session"),
+    },
     "/api/v1/accounts/desktop/link": {
       post: operation("Start a ten-minute desktop sign-in request"),
     },

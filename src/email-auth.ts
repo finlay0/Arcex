@@ -24,6 +24,27 @@ export const emailSignInEnabled = (env: Bindings) =>
   env.RESEND_SENDER_VERIFIED === "true" &&
   !!env.RESEND_API_KEY;
 
+export const emailSignInAddress = z
+  .string()
+  .trim()
+  .max(254)
+  .pipe(z.email())
+  .transform((value) => value.toLowerCase());
+
+export async function limitEmailSignIn(
+  env: Bindings,
+  ip: string,
+  email: string,
+) {
+  await rateLimit(env.DB, "email-request-ip:" + (await sha256(ip)), 8, 600);
+  // A secret makes the short-lived recipient rate key harder to reverse from a database copy.
+  const recipientKey = await sha256(
+    "arcex-email-recipient:" + email + ":" + env.RESEND_API_KEY,
+  );
+  await rateLimit(env.DB, "email-recipient:" + recipientKey, 3, 900);
+  await rateLimit(env.DB, "email-recipient-minute:" + recipientKey, 1, 60);
+}
+
 function createCode() {
   const value = new Uint32Array(1);
   // Rejection sampling covers every eight-digit code with equal probability.
@@ -47,24 +68,16 @@ emailAuth.post("/request", requestGuard, async (c) => {
     c,
     z
       .object({
-        email: z
-          .string()
-          .trim()
-          .max(254)
-          .pipe(z.email())
-          .transform((value) => value.toLowerCase()),
+        email: emailSignInAddress,
       })
       .strict(),
   );
   const db = c.env.DB;
-  const ip = c.req.header("cf-connecting-ip") ?? "local";
-  await rateLimit(db, "email-request-ip:" + (await sha256(ip)), 8, 600);
-  // A secret makes the short-lived recipient rate key harder to reverse from a database copy.
-  const recipientKey = await sha256(
-    "arcex-email-recipient:" + email + ":" + c.env.RESEND_API_KEY,
+  await limitEmailSignIn(
+    c.env,
+    c.req.header("cf-connecting-ip") ?? "local",
+    email,
   );
-  await rateLimit(db, "email-recipient:" + recipientKey, 3, 900);
-  await rateLimit(db, "email-recipient-minute:" + recipientKey, 1, 60);
 
   const browser = randomToken();
   const code = createCode();
