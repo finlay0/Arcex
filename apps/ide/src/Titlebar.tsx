@@ -3,12 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import type { Project, Thread } from "@arcex/contracts";
 import { Icon, busy, stateLabel } from "./shared.tsx";
 
-export type Place = "threads" | "schedules" | "tools" | "usage";
+export type Place = "threads" | "schedules" | "tools" | "plugins" | "usage";
 
 const PLACES: { id: Place; label: string; icon: string }[] = [
   { id: "threads", label: "Threads", icon: "chat" },
   { id: "schedules", label: "Schedules", icon: "bell" },
   { id: "tools", label: "Tools", icon: "box" },
+  { id: "plugins", label: "Plugins", icon: "grid" },
   { id: "usage", label: "Usage", icon: "target" },
 ];
 
@@ -42,7 +43,7 @@ export function Titlebar(props: {
       <Switcher projects={props.projects} project={props.project} pick={props.pickProject} create={props.newProject} />
       <nav className="places" aria-label="Places">
         {PLACES.map((place) => (
-          <button key={place.id} className="place" aria-current={props.place === place.id} onClick={() => props.go(place.id)}>
+          <button key={place.id} className="place" title={place.label} aria-current={props.place === place.id} onClick={() => props.go(place.id)}>
             <Icon name={place.icon} />
             {place.label}
           </button>

@@ -1278,3 +1278,45 @@ button.rrow:hover { background: var(--raised); }
 .auth-providers { display: grid; gap: 8px; margin: 6px 0; }
 .auth-providers .btn { justify-content: center; min-height: 40px; width: 100%; }
 .auth-wait { display: grid; justify-items: center; gap: 10px; }
+
+/* Plugin catalog and installation targets */
+.plugins.sbody { min-height: 0; padding-inline: clamp(16px, 4vw, 36px); }
+.plugins .scol { max-width: 880px; align-content: start; }
+.plugin-tabs, .plugin-actions, .plugin-pages, .plugin-installed-head, .plugin-notice {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.plugin-tabs .btn[aria-pressed="true"] { color: var(--ink); background: var(--raised); box-shadow: var(--sh-ctl); }
+.plugin-tabs .btn[aria-pressed="false"] { color: var(--ink-3); }
+.plugin-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.plugin-filters label, .plugin-field { display: grid; gap: 5px; color: var(--ink-2); font-size: 13px; min-width: 0; }
+.plugin-filters .textfield, .plugin-field .textfield { width: auto; max-width: 100%; min-height: 32px; color: var(--ink); }
+.plugin-search { flex: 1 1 155px; }
+.plugin-filters .plugin-search .textfield { width: 100%; }
+.plugin-list, .plugin-compat, .plugin-warnings { margin: 0; list-style: none; }
+.plugin-entry { padding-block: 16px; }
+.plugin-entry + .plugin-entry { border-top: 1px solid var(--line); }
+.plugin-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; }
+.plugin-copy { flex: 1 1 225px; min-width: 0; display: grid; gap: 4px; }
+.plugins .plugin-copy h2 { font-size: 16px; line-height: 22px; letter-spacing: normal; overflow-wrap: anywhere; }
+.plugin-copy p { color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
+.plugin-copy .plugin-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
+.plugin-link { display: inline-flex; gap: 4px; align-items: center; }
+.plugin-link .i { width: 12px; height: 12px; }
+.plugin-compat { margin-top: 4px; padding: 0; display: grid; gap: 4px; color: var(--ink-3); font-size: 12px; overflow-wrap: anywhere; }
+.plugin-compat li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.plugin-compat strong, .plugin-copy p > strong { font-weight: 600; }
+.plugin-actions, .plugin-pages { justify-content: flex-end; }
+.plugin-installed-head { justify-content: space-between; }
+.plugin-notice, .plugin-warnings {
+  background: var(--well); box-shadow: var(--sh-ctl); border-radius: var(--r-sm); padding: 10px 12px; overflow-wrap: anywhere;
+}
+.plugin-warnings { display: grid; gap: 4px; color: var(--ink-2); font-size: 13px; }
+.plugin-targets {
+  display: grid; justify-items: start; gap: 10px; background: var(--well); padding: 12px; margin-top: 12px; border-radius: var(--r-sm);
+}
+.plugin-targets .plugin-actions { justify-self: end; }
+.plugin-field { width: min(100%, 300px); }
+.plugin-skill-targets { min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0; border: 0; }
+.plugin-skill-targets legend { font-size: 13px; font-weight: 550; color: var(--ink-2); margin-bottom: 4px; }
+.plugin-skill-targets label { display: flex; align-items: center; gap: 6px; min-height: 26px; font-size: 13px; }
+.plugin-skill-targets code { color: var(--ink-3); font-size: 12px; }

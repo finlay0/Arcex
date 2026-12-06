@@ -12,6 +12,7 @@ import { ToolboxView } from "./Toolbox.tsx";
 import { PlanUsageView, SideUsage } from "./PlanUsage.tsx";
 import { Titlebar, type Place } from "./Titlebar.tsx";
 import { SchedulesView } from "./Schedules.tsx";
+import { PluginsView } from "./Plugins.tsx";
 import { Welcome } from "./Welcome.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { OPEN_FILE } from "./md.tsx";
@@ -33,6 +34,7 @@ type Screen =
   | { kind: "toolbox" }
   | { kind: "plan-usage" }
   | { kind: "schedules" }
+  | { kind: "plugins" }
   | { kind: "github" }
   | { kind: "settings"; section: Section };
 
@@ -258,7 +260,7 @@ export function App() {
   const [separate, setSeparate] = useState(false);
   const [unassignedDraft, setUnassignedDraft] = useState("");
 
-  const overlay = screen.kind === "settings" || screen.kind === "toolbox" || screen.kind === "plan-usage";
+  const overlay = screen.kind === "settings" || screen.kind === "toolbox" || screen.kind === "plugins" || screen.kind === "plan-usage";
   // When an agent uses the browser of the project on screen, show it so the user can watch.
   useEffect(() => {
     if (!store.browse || store.browse.projectId !== projectId) return;
@@ -720,6 +722,7 @@ export function App() {
       ] : []),
       { id: "toolbox", group: "Actions", label: "Open the toolbox", icon: "box", run: () => setScreen({ kind: "toolbox" }) },
       { id: "plan-usage", group: "Actions", label: "Accounts and usage", icon: "target", words: "plan usage quota limits remaining reset 5-hour weekly accounts sign in", run: () => setScreen({ kind: "plan-usage" }) },
+      { id: "plugins", group: "Actions", label: "Plugins", icon: "grid", words: "marketplace extensions skills install", run: () => setScreen({ kind: "plugins" }) },
       { id: "schedules", group: "Actions", label: "Schedules", icon: "bell", run: () => setScreen({ kind: "schedules" }) },
       ...(project ? [{ id: "grep", group: "Actions", label: "Search in files", icon: "search", run: () => setFileSearch(true) }] : []),
     ...(thread ? [{ id: "fork", group: "Actions", label: "Fork this thread", icon: "branch", run: () => void forkThread(thread.id).catch(fail) }] : []),
@@ -758,14 +761,14 @@ export function App() {
 
   const showPanel = panelOpen && !!project && view.kind === "thread";
   const welcoming = view.kind === "new-project" && store.projects.length === 0 && !!settings && !settings.welcomed && store.status === "ready";
-  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "plan-usage" ? "Accounts and usage" : view.kind === "schedules" ? "Schedules" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
+  const title = welcoming ? "Welcome" : view.kind === "toolbox" ? "Toolbox" : view.kind === "plan-usage" ? "Accounts and usage" : view.kind === "schedules" ? "Schedules" : view.kind === "plugins" ? "Plugins" : view.kind === "github" ? "Pull requests and issues" : view.kind === "new-project" ? "New project" : view.kind === "settings" ? "Settings" : thread ? thread.title : "New thread";
   const needle = query.trim().toLowerCase();
-  const place: Place | null = view.kind === "thread" || view.kind === "new-project" ? "threads" : view.kind === "schedules" ? "schedules" : view.kind === "toolbox" ? "tools" : view.kind === "plan-usage" ? "usage" : null;
+  const place: Place | null = view.kind === "thread" || view.kind === "new-project" ? "threads" : view.kind === "schedules" ? "schedules" : view.kind === "plugins" ? "plugins" : view.kind === "toolbox" ? "tools" : view.kind === "plan-usage" ? "usage" : null;
   const go = (to: Place) => {
     if (to === "threads") {
       setSheetTab("chat");
       if (place !== "threads") setScreenRaw(last.kind === "thread" || last.kind === "new-project" ? last : { kind: "thread", threadId: null });
-    } else setScreen({ kind: to === "schedules" ? "schedules" : to === "tools" ? "toolbox" : "plan-usage" });
+    } else setScreen({ kind: to === "schedules" ? "schedules" : to === "tools" ? "toolbox" : to === "plugins" ? "plugins" : "plan-usage" });
   };
 
   return (
@@ -1043,6 +1046,14 @@ export function App() {
             manageAccounts={() => setScreen({ kind: "settings", section: "agents" })}
             openHistory={() => setScreen({ kind: "settings", section: "usage" })}
             fail={fail}
+          />
+        ) : view.kind === "plugins" ? (
+          <PluginsView
+            key={store.account?.id}
+            agents={store.agents}
+            projects={store.projects}
+            projectId={project?.id ?? null}
+            manageConnectors={() => setScreen({ kind: "settings", section: "connectors" })}
           />
         ) : view.kind === "schedules" && settings ? (
           <SchedulesView
