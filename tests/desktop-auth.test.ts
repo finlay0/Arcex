@@ -19,6 +19,32 @@ test("desktop sign-in combines the local verifier and browser proof before grant
   );
   t.after(() => mf.dispose());
   const DB = await mf.getD1Database("DB");
+  const origin = "https://api.arcex.example";
+  const env = {
+    DB,
+    APP_ORIGIN: "https://arcex.example",
+    API_ORIGIN: "https://api-worker.example",
+    GOOGLE_AUTH_ORIGIN: origin,
+    GITHUB_AUTH_ORIGIN: origin,
+    RESEND_API_KEY: "simulated-key",
+    EMAIL_AUTH_ENABLED: "true",
+    RESEND_SENDER_VERIFIED: "true",
+    GOOGLE_CLIENT_ID: "client-id",
+    GOOGLE_CLIENT_SECRET: "client-secret",
+    GITHUB_CLIENT_ID: "client-id",
+    GITHUB_CLIENT_SECRET: "client-secret",
+  } as Bindings;
+  const base = "/api/v1/accounts/desktop";
+  const post = (path: string, value: object) =>
+    app.request(
+      origin + base + path,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(value),
+      },
+      env,
+    );
   for (const file of (await readdir("migrations"))
     .filter((name) => name.endsWith(".sql"))
     .sort()) {
@@ -49,7 +75,27 @@ test("desktop sign-in combines the local verifier and browser proof before grant
         "succeeded",
       );
     }
-    if (file.startsWith("0040")) await expireAuthState(DB, 600_000); // Old-schema cron remains safe.
+    if (file.startsWith("0040")) {
+      await expireAuthState(DB, 600_000);
+      const [start, exchange] = await Promise.all([
+        post("/flow", {
+          provider: "github",
+          challenge: randomToken(),
+          port: 49050,
+        }),
+        post("/flow/exchange", {
+          flow: randomToken(),
+          code: randomToken(),
+          verifier: randomToken(),
+        }),
+      ]);
+      for (const response of [start, exchange]) {
+        assert.equal(response.status, 503);
+        const body = (await response.json()) as { code: string; error: string };
+        assert.equal(body.code, "desktop_sign_in_updating");
+        assert.match(body.error, /Try again shortly/);
+      }
+    }
     for (const sql of (await readFile("migrations/" + file, "utf8")).split(
       ";",
     )) {
@@ -69,32 +115,6 @@ test("desktop sign-in combines the local verifier and browser proof before grant
       assert.deepEqual(observation, { job_id: null });
     }
   }
-  const origin = "https://api.arcex.example";
-  const env = {
-    DB,
-    APP_ORIGIN: "https://arcex.example",
-    API_ORIGIN: "https://api-worker.example",
-    GOOGLE_AUTH_ORIGIN: origin,
-    GITHUB_AUTH_ORIGIN: origin,
-    RESEND_API_KEY: "simulated-key",
-    EMAIL_AUTH_ENABLED: "true",
-    RESEND_SENDER_VERIFIED: "true",
-    GOOGLE_CLIENT_ID: "client-id",
-    GOOGLE_CLIENT_SECRET: "client-secret",
-    GITHUB_CLIENT_ID: "client-id",
-    GITHUB_CLIENT_SECRET: "client-secret",
-  } as Bindings;
-  const base = "/api/v1/accounts/desktop";
-  const post = (path: string, value: object) =>
-    app.request(
-      origin + base + path,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(value),
-      },
-      env,
-    );
   const start = async (provider: string, verifier: string, email?: string) => {
     const response = await post("/flow", {
       provider,

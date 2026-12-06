@@ -165,6 +165,23 @@ app.onError((error, c) => {
       503,
     );
   }
+  if (
+    (c.req.path === "/api/v1/accounts/desktop/flow" ||
+      c.req.path === "/api/v1/accounts/desktop/flow/exchange") &&
+    errorMessageMatches(
+      error,
+      /no such table: (?:main\.)?desktop_(?:auth_flows|oauth_states)\b/i,
+    )
+  ) {
+    return c.json(
+      {
+        error: "Arcex is updating desktop sign-in. Try again shortly.",
+        code: "desktop_sign_in_updating",
+        requestId: c.get("requestId"),
+      },
+      503,
+    );
+  }
   // Provider errors and SQL may contain sensitive payloads; logs use request IDs and error class only.
   console.error(
     JSON.stringify({
