@@ -1,34 +1,60 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
+import type { DesktopAccountCallback, DesktopSignIn } from "@arcex/contracts";
+
+const { listenForAccountCallback } = createRequire(import.meta.url)("../../desktop/src/account-callback.cjs") as {
+  listenForAccountCallback(onCallback: (callback: DesktopAccountCallback) => void): Promise<{
+    port: number;
+    setFlow(flow: string): void;
+    close(): void;
+  }>;
+};
 
 test("only the verified workspace owner can run the engine's workspace requests", { timeout: 25_000 }, async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "arcex-account-gate-"));
   let user = "alice";
+  let unavailable: "service" | "quota" | null = null;
+  const attempts = new Map<string, { code: string; challenge: string; port: number }>();
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
   const token = "a".repeat(64);
-  const device = "b".repeat(64);
   const authority = createServer(async (req, res) => {
-    const endpoint = req.url?.split("/").at(-1);
+    const endpoint = req.url?.replace("/api/v1/accounts/desktop/", "");
     const origin = `http://127.0.0.1:${(authority.address() as AddressInfo).port}`;
     const reply = (status: number, data: object) => {
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
     };
-    if (endpoint === "link") {
-      return reply(200, { device, code: "A1B2C3D4E5", expiresAt, interval: 5, verificationUrl: origin + "/desktop/link" });
-    }
-    if (endpoint === "exchange") {
-      let body = "";
-      for await (const chunk of req) body += chunk;
-      return JSON.parse(body).device === device ? reply(200, { status: "connected", token }) : reply(404, {});
+    if (unavailable) return reply(503, unavailable === "quota" ? { code: "sign_in_daily_limit" } : {});
+    if (endpoint === "flow" || endpoint === "flow/exchange") {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      if (endpoint === "flow") {
+        const flow = randomBytes(32).toString("hex");
+        const { port, challenge, provider, email } = body;
+        if (provider === "email" && email !== "alice@example.test") return reply(400, {});
+        if (!/^[0-9a-f]{64}$/.test(challenge) || body.verifier) return reply(400, {});
+        attempts.set(flow, { code: randomBytes(32).toString("hex"), port, challenge });
+        return provider === "email"
+          ? reply(202, { flow, expiresAt })
+          : reply(201, { flow, expiresAt, browserUrl: `${origin}/auth/${provider}/start?flow=${flow}` });
+      }
+      const attempt = attempts.get(body.flow);
+      if (!attempt || attempt.code !== body.code || createHash("sha256").update(body.verifier).digest("hex") !== attempt.challenge) {
+        return reply(404, {});
+      }
+      attempts.delete(body.flow);
+      return reply(200, { status: "connected", token, expiresAt });
     }
     if (req.headers.authorization !== `Bearer ${token}`) return reply(401, {});
     if (endpoint === "session") return reply(200, { ok: true });
@@ -79,10 +105,31 @@ test("only the verified workspace owner can run the engine's workspace requests"
       });
       return (await result.json() as { error: string }).error;
     };
-    const signIn = async () => {
-      const link = await call("account.start", { provider: "google" }) as { verificationUrl: string };
-      assert.equal(new URL(link.verificationUrl).hash, "#provider=google");
-      return call("account.finish");
+    const signIn = async (provider: "google" | "email" = "google") => {
+      let callback: DesktopAccountCallback | undefined;
+      const listener = await listenForAccountCallback((data) => { callback = data; });
+      try {
+        const email = provider === "email" ? { email: "alice@example.test" } : {};
+        const attempt = await call("account.start", { provider, port: listener.port, ...email }) as DesktopSignIn;
+        assert.match(attempt.flow, /^[0-9a-f]{64}$/);
+        assert.equal(attempt.provider, provider);
+        assert.deepEqual(await call("account.status"), { account: null, signIn: attempt });
+        if (provider === "email") assert.equal(attempt.browserUrl, undefined);
+        else assert.equal(new URL(attempt.browserUrl!).searchParams.get("flow"), attempt.flow);
+        const issued = attempts.get(attempt.flow)!;
+        assert.equal(issued.port, listener.port);
+        const destination = `http://127.0.0.1:${issued.port}/arcex/account/callback`;
+        listener.setFlow(attempt.flow);
+        assert.equal((await fetch(`${destination}?flow=${"0".repeat(64)}&code=${issued.code}`)).status, 404);
+        assert.equal(callback, undefined);
+        const response = await fetch(`${destination}?flow=${attempt.flow}&code=${issued.code}`);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.deepEqual(callback, { flow: attempt.flow, code: issued.code });
+        return await call("account.finish", callback);
+      } finally {
+        listener.close();
+      }
     };
     assert.deepEqual(await call("account.status"), { account: null });
     await assert.rejects(readFile(path.join(dataDir, "arcex.db")), { code: "ENOENT" });
@@ -92,7 +139,26 @@ test("only the verified workspace owner can run the engine's workspace requests"
     assert.match(await schedule(), /Sign in to Arcex/);
     assert.equal((await fetch(new URL("/preview/AAAAAAAAAAAAAAAAAAAA/fixture", address))).status, 401);
 
-    await signIn();
+    unavailable = "service";
+    await assert.rejects(call("account.start", { provider: "google", port: 43124 }), /Arcex Accounts is temporarily unavailable/);
+    assert.deepEqual(await call("account.status"), { account: null });
+    unavailable = "quota";
+    await assert.rejects(call("account.start", { provider: "email", port: 43124, email: "alice@example.test" }), /daily service limit.*midnight UTC/);
+    unavailable = null;
+
+    let attempt = await call("account.start", { provider: "google", port: 43124 }) as DesktopSignIn;
+    await assert.rejects(call("account.finish", { flow: attempt.flow, error: "cancelled" }), /Sign-in was cancelled/);
+    assert.deepEqual(await call("account.status"), { account: null });
+    attempt = await call("account.start", { provider: "google", port: 43124 }) as DesktopSignIn;
+    await call("account.cancel");
+    await assert.rejects(call("account.finish", { flow: attempt.flow, code: attempts.get(attempt.flow)!.code }), /expired/);
+    attempt = await call("account.start", { provider: "google", port: 43124 }) as DesktopSignIn;
+    const proof = attempts.get(attempt.flow)!.code;
+    attempts.delete(attempt.flow);
+    await assert.rejects(call("account.finish", { flow: attempt.flow, code: proof }), /expired/);
+    assert.deepEqual(await call("account.status"), { account: null });
+
+    await signIn("email");
     await call("project.create", { cwd: dataDir, goal: "" });
     assert.match(await schedule(), /schedule is gone/);
 

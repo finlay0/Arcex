@@ -254,6 +254,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 ## Work log
 
+- 2026-12-06 · X11 desktop account sign-in offers Google, GitHub and email ahead of the existing agent welcome. A headless Chromium fixture checked keyboard navigation, the Arcex logo in both themes, email-link waiting and cancellation, provider handoff and cancellation, expiry, retry and opening the workspace after sign-in. Live providers and email delivery remain unverified.
 - 2026-12-05 · [Hosted Windows installer acceptance passed](https://github.com/finlay0/Arcex/actions/runs/47498061491). A fresh NSIS installation opened the sign-in gate. Its updater downloaded the next build from a loopback feed and installed it on quit. The updated executable reopened, the existing project survived and SQLite integrity passed. These were disposable unsigned builds. The public release feed and live account sign-in were outside this check.
 
 - 2026-12-05 · The first native installer run installed version 0.1.801. Windows recorded the executable product version as 0.1.801.0. The acceptance check now accepts the standard zero revision when comparing the installed and update versions.

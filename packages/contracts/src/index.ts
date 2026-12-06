@@ -483,7 +483,11 @@ export type FolderList = { path: string; parent: string | null; home: string; fo
 export type DraftTarget = { projectId: string; threadId?: string };
 export type DesktopAccount = { id: string; name: string; handle: string; pro: boolean; expiresAt: string; devicesUrl: string };
 export type DesktopProvider = "google" | "github" | "email";
-export type DesktopLink = { code: string; verificationUrl: string; expiresAt: string; interval: number };
+export type DesktopSignIn = { flow: string; provider: DesktopProvider; expiresAt: string; browserUrl?: string };
+export type DesktopAccountCallback = { flow: string } & (
+  | { code: string; error?: never }
+  | { code?: never; error: "cancelled" | "use-email" | "provider-error" }
+);
 
 /** Client to engine. Every request gets exactly one response with the same id. */
 export type TimelinePage = {
@@ -503,9 +507,10 @@ export type Requests = {
   "plugin.install": { params: PluginInstallInput; result: PluginInstallation };
   "plugin.update": { params: { installationId: string }; result: PluginInstallation };
   "plugin.remove": { params: { installationId: string }; result: boolean };
-  "account.status": { params: Record<string, never>; result: { account: DesktopAccount | null; link?: DesktopLink } };
-  "account.start": { params: { provider?: DesktopProvider }; result: DesktopLink };
-  "account.finish": { params: Record<string, never>; result: { account: DesktopAccount | null } };
+  "account.status": { params: Record<string, never>; result: { account: DesktopAccount | null; signIn?: DesktopSignIn } };
+  "account.start": { params: { provider: DesktopProvider; port: number; email?: string }; result: DesktopSignIn };
+  "account.finish": { params: DesktopAccountCallback; result: { account: DesktopAccount | null } };
+  "account.cancel": { params: Record<string, never>; result: { ok: true } };
   "account.disconnect": { params: Record<string, never>; result: { ok: true } };
   "state.get": { params: Record<string, never>; result: { agents: Agent[]; projects: Project[]; threads: Thread[]; settings: Settings; about: About; drafts: Record<string, string> } };
   "draft.set": { params: DraftTarget & { text: string }; result: { ok: true } };

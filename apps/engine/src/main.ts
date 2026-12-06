@@ -174,8 +174,9 @@ const account = createAccountClient(process.send ? {
 // Bootstrap RPCs must remain available while the workspace is locked.
 const accountHandlers = {
   "account.status": () => account.status(),
-  "account.start": (params: Parameters<typeof account.start>[0]) => account.start(params),
-  "account.finish": () => account.finish(),
+  "account.start": account.start,
+  "account.finish": account.finish,
+  "account.cancel": account.cancel,
   "account.disconnect": () => account.disconnect(),
 };
 const sessionClock = setInterval(() => void account.refreshLease(), 5000);
@@ -401,7 +402,7 @@ wss.on("connection", (socket) => {
     const method = message.method;
     let authorizedVersion = accessVersion;
     const result = bootstrap
-      ? Promise.resolve().then<unknown>(() => bootstrap((message.params ?? {}) as Parameters<typeof account.start>[0]))
+      ? Promise.resolve().then<unknown>(() => bootstrap(message.params))
       : method === "storage.backups" || method === "storage.restore" ? backupRequest(method, message.params)
       : workspace().then((authorized) => {
         authorizedVersion = accessVersion;

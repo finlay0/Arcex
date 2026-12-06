@@ -1,18 +1,23 @@
-import type { DesktopAccount, DesktopLink, DesktopProvider } from "@arcex/contracts";
+import { createHash, randomBytes } from "node:crypto";
+import type { DesktopAccount, DesktopSignIn } from "@arcex/contracts";
 import { z } from "zod";
 
 const tokenFormat = z.string().regex(/^[0-9a-f]{64}$/);
 const accountFormat = z.object({
   id: z.string().min(1).max(128), name: z.string(), handle: z.string(), pro: z.boolean(), expiresAt: z.iso.datetime(), devicesUrl: z.url(),
 });
-const linkFormat = z.object({
-  device: tokenFormat, code: z.string().regex(/^[0-9A-F]{10}$/), expiresAt: z.iso.datetime(),
-  verificationUrl: z.url(), interval: z.number().int().min(5).max(60),
+const provider = z.enum(["google", "github", "email"]);
+const startFormat = z.object({
+  provider, port: z.number().int().min(1024).max(65535), email: z.email().max(254).optional(),
 });
-const exchangeFormat = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("pending") }),
-  z.object({ status: z.literal("connected"), token: tokenFormat }),
+const flowFormat = z.object({
+  flow: tokenFormat, expiresAt: z.iso.datetime(), browserUrl: z.url().optional(),
+});
+const callbackFormat = z.union([
+  z.object({ flow: tokenFormat, code: tokenFormat, error: z.undefined().optional() }),
+  z.object({ flow: tokenFormat, code: z.undefined().optional(), error: z.enum(["cancelled", "use-email", "provider-error"]) }),
 ]);
+const exchangeFormat = z.object({ status: z.literal("connected"), token: tokenFormat });
 
 type Vault = {
   read(): Promise<string | null>;
@@ -26,7 +31,14 @@ class AccountError extends Error {
 const ACCOUNT_REQUIRED = "Sign in to Arcex to open this workspace.";
 const OWNER_REQUIRED = "This workspace belongs to a different Arcex account. Sign in with the account that first opened it.";
 const VERIFY_FOR = 5 * 60_000;
-const providerFormat = z.enum(["google", "github", "email"]);
+const EXPIRED = "This sign-in is unavailable or expired.";
+const UNAVAILABLE = "Arcex Accounts is temporarily unavailable.";
+const DAILY_LIMIT = "Arcex sign-in has reached its daily service limit. Try again after midnight UTC.";
+const callbackErrors = {
+  cancelled: "Sign-in was cancelled. Try again when you’re ready.",
+  "use-email": "This address already has an Arcex account. Sign in by email first.",
+  "provider-error": "The sign-in provider couldn’t complete this request. Try again.",
+};
 
 class WrongOwner extends Error {
   constructor() { super(OWNER_REQUIRED); }
@@ -45,7 +57,7 @@ export function createAccountClient(
   const local = api.protocol === "http:" && ["localhost", "127.0.0.1"].includes(api.hostname);
   if (!local && api.origin !== "https://api.arcex.dev") throw new Error("Invalid Arcex account server");
   let token: string | null = null;
-  let pending: z.infer<typeof linkFormat> | null = null;
+  let pending: { signIn: DesktopSignIn; verifier: string } | null = null;
   let loaded = false;
   let approved: DesktopAccount | null = null;
   let ownerId: string | undefined;
@@ -64,6 +76,13 @@ export function createAccountClient(
     if (!valid || url.pathname !== route) throw new Error("Arcex returned an invalid account address.");
     return url.href;
   };
+  function browserAddress(address: string | undefined, provider: "google" | "github", flow: string) {
+    if (!address) throw new Error(UNAVAILABLE);
+    const url = new URL(address);
+    if (url.origin !== api.origin || url.username || url.password || url.pathname !== `/auth/${provider}/start` ||
+      url.searchParams.get("flow") !== flow || url.hash) throw new Error("Arcex returned an invalid account address.");
+    return url.href;
+  }
 
   async function request(endpoint: string, options: { method?: string; body?: object; bearer?: string } = {}) {
     let response: Response;
@@ -81,10 +100,14 @@ export function createAccountClient(
     }
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {
-      const message = response.status === 429 ? "Wait before checking again."
-        : response.status === 404 ? "This sign-in is unavailable or expired."
+      const isDailyLimit = response.status === 503 && !!body && typeof body === "object" &&
+        "code" in body && body.code === "sign_in_daily_limit";
+      const message = isDailyLimit ? DAILY_LIMIT
+        : response.status === 429 ? "Wait a moment before trying again."
+        : response.status === 404 || response.status === 410 ? EXPIRED
+        : response.status === 409 ? callbackErrors["use-email"]
         : response.status === 401 ? "Your Arcex session expired."
-        : "Arcex Accounts is temporarily unavailable.";
+        : UNAVAILABLE;
       throw new AccountError(response.status, message);
     }
     return body;
@@ -152,11 +175,15 @@ export function createAccountClient(
     }
   }
 
-  async function status(): Promise<{ account: DesktopAccount | null; link?: DesktopLink }> {
+  function signInAttempt() {
+    if (pending && Date.now() >= Date.parse(pending.signIn.expiresAt)) pending = null;
+    return pending;
+  }
+
+  async function status(): Promise<{ account: DesktopAccount | null; signIn?: DesktopSignIn }> {
     const result = await profile(true);
-    if (!pending || Date.now() >= Date.parse(pending.expiresAt)) return result;
-    const { device: _device, ...link } = pending;
-    return { ...result, link };
+    const attempt = signInAttempt();
+    return attempt ? { ...result, signIn: attempt.signIn } : result;
   }
 
   return {
@@ -175,41 +202,66 @@ export function createAccountClient(
         retryLeaseAt = Date.now() + VERIFY_FOR;
       }
     }),
-    start: (params: { provider?: DesktopProvider } = {}) => serialize(async (): Promise<DesktopLink> => {
-      const provider = params?.provider === undefined ? undefined : providerFormat.parse(params.provider);
+    start: (params: unknown) => serialize(async (): Promise<DesktopSignIn> => {
+      const inputs = startFormat.safeParse(params);
+      if (!inputs.success) throw new Error("Enter a valid email address or choose a sign-in provider.");
+      const { provider, port, email } = inputs.data;
+      if (provider === "email" && !email) throw new Error("Enter your email address.");
       await loadToken();
       if (token) throw new Error("Your account is already connected. Check your connection and try again.");
-      const { device, ...link } = linkFormat.parse(await request("link", { method: "POST" }));
-      const url = new URL(website(link.verificationUrl, "/desktop/link"));
-      if (provider) url.hash = new URLSearchParams({ provider }).toString();
-      link.verificationUrl = url.href;
-      pending = { device, ...link };
-      return link;
+      pending = null;
+      const verifier = randomBytes(32).toString("hex");
+      const challenge = createHash("sha256").update(verifier).digest("hex");
+      const result = flowFormat.safeParse(await request("flow", {
+        method: "POST", body: { provider, port, challenge, ...(provider === "email" ? { email } : {}) },
+      }));
+      if (!result.success) throw new Error(UNAVAILABLE);
+      const { flow, expiresAt, browserUrl } = result.data;
+      if (Date.parse(expiresAt) <= Date.now()) throw new Error(EXPIRED);
+      const signIn: DesktopSignIn = {
+        flow, expiresAt, provider,
+        ...(provider === "email" ? {} : { browserUrl: browserAddress(browserUrl, provider, flow) }),
+      };
+      pending = { signIn, verifier };
+      return signIn;
     }),
-    finish: () => serialize(async () => {
-      if (!pending) return profile();
-      let result: z.infer<typeof exchangeFormat>;
+    finish: (params: unknown) => serialize(async () => {
+      const callback = callbackFormat.safeParse(params);
+      const attempt = signInAttempt();
+      if (!callback.success || !attempt || callback.data.flow !== attempt.signIn.flow) throw new Error(EXPIRED);
+      const { flow, code, error } = callback.data;
+      if (error) {
+        pending = null;
+        throw new Error(callbackErrors[error]);
+      }
+      let result: ReturnType<typeof exchangeFormat.safeParse>;
       try {
-        result = exchangeFormat.parse(await request("exchange", { method: "POST", body: { device: pending.device } }));
+        result = exchangeFormat.safeParse(await request("flow/exchange", {
+          method: "POST", body: { flow, code, verifier: attempt.verifier },
+        }));
       } catch (error) {
-        if (error instanceof AccountError && error.status === 429) return { account: null };
-        if (error instanceof AccountError && error.status === 404) pending = null;
+        if (error instanceof AccountError && [404, 409, 410].includes(error.status)) pending = null;
         throw error;
       }
-      if (result.status === "pending") return { account: null };
       pending = null;
+      if (!result.success) throw new Error(UNAVAILABLE);
+      const { token: connected } = result.data;
       try {
-        const account = await readProfile(result.token);
-        await saveToken(result.token);
+        const account = await readProfile(connected);
+        await saveToken(connected);
         verifyOwner(account);
         notify(account);
         return { account };
       } catch (error) {
-        await request("session", { method: "DELETE", bearer: result.token }).catch(() => {});
-        if (token === result.token) await saveToken(null);
+        await request("session", { method: "DELETE", bearer: connected }).catch(() => {});
+        if (token === connected) await saveToken(null);
         notify(null, error instanceof Error ? error.message : undefined);
         throw error;
       }
+    }),
+    cancel: () => serialize(async () => {
+      pending = null;
+      return { ok: true as const };
     }),
     disconnect: () => serialize(async () => {
       pending = null;

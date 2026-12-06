@@ -1434,6 +1434,7 @@ export function createEngine(
     "account.status": account.status,
     "account.start": account.start,
     "account.finish": account.finish,
+    "account.cancel": account.cancel,
     "account.disconnect": account.disconnect,
     "state.get": () => ({ agents: agentList(settings), projects: [...projects.values()], threads: [...threads.values()].map(publicThread), settings, about, drafts: db.drafts() }),
 

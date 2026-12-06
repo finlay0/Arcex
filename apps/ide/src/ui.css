@@ -466,7 +466,6 @@ kbd { font: 11.500px "Geist", sans-serif; white-space: nowrap; flex: none; }
 .arcex-account.card { display: grid; gap: 10px; padding: 16px 18px; }
 .arcex-account p { color: var(--ink-2); }
 .arcex-account .oops { color: var(--stop); }
-.account-code { font: 20px var(--mono); letter-spacing: .12em; }
 .card { background: var(--raised); box-shadow: var(--sh-ctl); border-radius: var(--r-md); padding: 0 16px; }
 .card.list:empty { display: none; }
 .srow { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 16px 0; border-top: 1px solid var(--line); min-width: 0; }
@@ -1270,14 +1269,27 @@ button.rrow:hover { background: var(--raised); }
 
 .auth-screen { height: 100%; display: grid; grid-template-rows: auto 1fr; }
 .auth-drag { height: 52px; -webkit-app-region: drag; }
-.auth-screen .hero .inner { width: min(420px, 100%); }
-.auth-screen .hero { padding-bottom: 5vh; }
-.auth-card { width: 100%; position: relative; }
-.auth-card p { margin: 0; }
-.auth-card .auth-note { color: var(--ink-3); font-size: 13px; line-height: 1.5; }
-.auth-providers { display: grid; gap: 8px; margin: 6px 0; }
-.auth-providers .btn { justify-content: center; min-height: 40px; width: 100%; }
-.auth-wait { display: grid; justify-items: center; gap: 10px; }
+.auth-screen .hero { padding: 24px 20px max(32px, 7vh); }
+.auth-screen .hero .inner { width: min(390px, 100%); gap: 24px; }
+.auth-logo { width: 150px; height: auto; display: block; }
+.auth-intro { text-align: center; display: grid; gap: 8px; justify-items: center; width: 100%; }
+.auth-intro h1 { font-size: 28px; letter-spacing: -.04em; line-height: 1.18; font-weight: 620; margin: 0; }
+.auth-intro p { max-width: 34ch; color: var(--ink-2); text-wrap: pretty; overflow-wrap: anywhere; }
+.auth-intro strong { color: var(--ink); font-weight: 550; }
+.auth-controls { display: grid; gap: 14px; width: min(330px, 100%); }
+.auth-controls > p { text-align: center; }
+.auth-providers, .auth-email { display: grid; gap: 10px; }
+.auth-controls .btn { min-height: 42px; justify-content: center; }
+.auth-providers .btn { position: relative; padding-inline: 40px; font-size: 14px; }
+.auth-providers svg { position: absolute; left: 14px; width: 18px; height: 18px; }
+.auth-email label { font-weight: 500; }
+.auth-email input { min-height: 42px; padding-inline: 11px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--raised); }
+.auth-email .link { width: fit-content; margin: 3px auto 0; }
+.auth-wait { display: grid; justify-items: center; text-align: center; gap: 14px; }
+.auth-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.auth-progress { display: flex; gap: 8px; justify-content: center; align-items: center; color: var(--ink-2); font-size: 13px; }
+.auth-progress::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--live); }
+.auth-note { color: var(--ink-3); text-align: center; font-size: 12.5px; line-height: 1.55; max-width: 44ch; text-wrap: pretty; }
 
 /* Plugin catalog and installation targets */
 .plugins.sbody { min-height: 0; padding-inline: clamp(16px, 4vw, 36px); }

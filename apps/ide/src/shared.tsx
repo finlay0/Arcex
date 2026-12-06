@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type TextareaHTMLAttributes } from "react";
-import type { Agent, Thread, UsageLimit } from "@arcex/contracts";
+import type { Agent, DesktopAccountCallback, Thread, UsageLimit } from "@arcex/contracts";
 
 /** D12: a computer Arcex can open a window on: a WSL distribution, or a host from the SSH config. */
 export type RemoteTarget = { kind: "ssh" | "wsl"; name: string; label: string };
@@ -8,6 +8,10 @@ declare global {
   interface Window {
     /** Present only inside the desktop shell. */
     arcex?: { pickFolder?(title?: string): Promise<string | null>; setTheme(theme: string): void; setWorking?(count: number, keepAwake: boolean): void; setZoom?(factor: number): void; setBackground?(on: boolean): void; setUpdateTrack?(track: string): void; snip?(): Promise<string | null>; pathOf?(file: File): string | null; onZoomKey?(callback: (step: number) => void): void; onOpenLink?(callback: (url: string) => void): void; lockWorkspace?(): void; openExternal(url: string): void; ensureEngine(): Promise<void>;
+      prepareAccountCallback(): Promise<number>;
+      setAccountCallbackFlow(flow: string): Promise<void>;
+      closeAccountCallback(): Promise<void>;
+      onAccountCallback(callback: (data: DesktopAccountCallback) => void): () => void;
       checkForUpdate?(): Promise<UpdateInfo | null>;
       update?(): Promise<{ ok?: true; error?: string; detail?: string }>;
       onUpdateReady?(callback: () => void): void;

@@ -44,6 +44,25 @@ contextBridge.exposeInMainWorld("arcex", {
   // Opens a web address in the user's own browser.
   lockWorkspace: () => ipcRenderer.send("workspace-locked"),
   openExternal: (url) => ipcRenderer.send("open-external", String(url)),
+  prepareAccountCallback: () => ipcRenderer.invoke("account-callback-prepare"),
+  setAccountCallbackFlow: (flow) => ipcRenderer.invoke("account-callback-flow", typeof flow === "string" ? flow : null),
+  closeAccountCallback: () => ipcRenderer.invoke("account-callback-close"),
+  onAccountCallback: (callback) => {
+    let seen;
+    let listening = true;
+    const deliver = (data) => {
+      if (!listening || !data || seen === data.flow) return;
+      seen = data.flow;
+      callback(data);
+    };
+    const receive = (_event, data) => deliver(data);
+    ipcRenderer.on("account-callback", receive);
+    void ipcRenderer.invoke("account-callback-read").then(deliver, () => {});
+    return () => {
+      listening = false;
+      ipcRenderer.off("account-callback", receive);
+    };
+  },
   // How many threads are working, so the app can keep the computer awake and ask before quitting (D7).
   setWorking: (count, keepAwake) => ipcRenderer.send("working", Number(count) || 0, keepAwake !== false),
   // S12: where a dropped file or folder is on disk.

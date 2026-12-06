@@ -7,7 +7,7 @@
 // 3. Closing stops the engine there; the second connection reuses the copy; a refused sign-in reads plainly.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
 const remote = require("../src/remote.cjs");
+const { listenForAccountCallback } = require("../src/account-callback.cjs");
 const WebSocket = createRequire(path.resolve(desktop, "..", "engine", "package.json"))("ws");
 const [kind, name] = process.versions.electron ? ["ssh", process.env.ARCEX_CHECK_SSH_HOST] : process.argv.slice(2);
 assert.ok(kind === "ssh" || kind === "wsl", "usage: remote-check.mjs ssh|wsl <name>");
@@ -29,8 +30,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // The account authority runs on the same loopback as the checked engine. WSL needs its own loopback server.
 function serveFixture() {
   const { createServer } = require("node:http");
-  const { randomBytes } = require("node:crypto");
-  const devices = new Set();
+  const { createHash, randomBytes } = require("node:crypto");
+  const flows = new Map();
   const sessions = new Set();
   const expiresAt = () => new Date(Date.now() + 3_600_000).toISOString();
   const server = createServer(async (req, res) => {
@@ -39,19 +40,23 @@ function serveFixture() {
     const reply = (status, body) => {
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     };
-    const endpoint = req.url?.split("/").at(-1);
-    if (endpoint === "link") {
-      const device = randomBytes(32).toString("hex");
-      devices.add(device);
-      return reply(200, { device, code: "A1B2C3D4E5", expiresAt: expiresAt(), verificationUrl: origin + "/desktop/link", interval: 5 });
-    }
-    if (endpoint === "exchange") {
-      let body = "";
-      for await (const data of req) body += data;
-      if (!devices.delete(JSON.parse(body).device)) return reply(404, {});
+    const endpoint = req.url?.replace("/api/v1/accounts/desktop/", "");
+    if (endpoint === "flow" || endpoint === "flow/exchange") {
+      let raw = "";
+      for await (const data of req) raw += data;
+      const { provider, email, flow, code, challenge, verifier } = JSON.parse(raw);
+      if (endpoint === "flow") {
+        if (provider !== "email" || email !== "fixture@example.test") return reply(400, {});
+        const key = randomBytes(32).toString("hex");
+        flows.set(key, challenge);
+        return reply(202, { flow: key, expiresAt: expiresAt() });
+      }
+      if (code !== createHash("sha256").update(flow).digest("hex") ||
+        flows.get(flow) !== createHash("sha256").update(verifier).digest("hex")) return reply(404, {});
+      flows.delete(flow);
       const issued = randomBytes(32).toString("hex");
       sessions.add(issued);
-      return reply(200, { status: "connected", token: issued });
+      return reply(200, { status: "connected", token: issued, expiresAt: expiresAt() });
     }
     if (!sessions.has(token)) return reply(401, {});
     if (endpoint === "session") {
@@ -89,13 +94,40 @@ fixtureChild.stdin.end(fixtureScript);
 process.on("exit", () => fixtureChild.kill());
 const fixture = { origin: await fixtureOrigin, folder: `data-check-${randomUUID()}` };
 
-async function signIn(rpc) {
+async function signIn(rpc, win) {
   const initial = await rpc.call("account.status", {});
   assert.equal(initial.account, null);
   await assert.rejects(rpc.call("state.get", {}), /Sign in to Arcex/);
-  const link = await rpc.call("account.start", { provider: "email" });
-  assert.equal(new URLSearchParams(new URL(link.verificationUrl).hash.slice(1)).get("provider"), "email");
-  assert.equal((await rpc.call("account.finish", {})).account.id, "arcex-ci-fixture");
+  let callback;
+  const listener = win ? null : await listenForAccountCallback((data) => { callback = data; });
+  const run = (source) => win.webContents.executeJavaScript(source);
+  try {
+    const port = listener?.port ?? await run(`(() => {
+      window.fixtureAccountCallback = new Promise((resolve) => {
+        const unsubscribe = window.arcex.onAccountCallback((data) => {
+          unsubscribe();
+          resolve(data);
+        });
+      });
+      return window.arcex.prepareAccountCallback();
+    })()`);
+    const attempt = await rpc.call("account.start", { provider: "email", port, email: "fixture@example.test" });
+    assert.equal(attempt.provider, "email");
+    assert.equal(attempt.browserUrl, undefined);
+    if (listener) listener.setFlow(attempt.flow);
+    else await run(`window.arcex.setAccountCallbackFlow(${JSON.stringify(attempt.flow)})`);
+    const code = createHash("sha256").update(attempt.flow).digest("hex");
+    const result = await fetch(`http://127.0.0.1:${port}/arcex/account/callback?flow=${attempt.flow}&code=${code}`);
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /Return to Arcex/);
+    const delivered = listener ? callback : await run("window.fixtureAccountCallback");
+    assert.deepEqual(delivered, { flow: attempt.flow, code });
+    assert.equal((await rpc.call("account.finish", delivered)).account.id, "arcex-ci-fixture");
+    if (win) assert.equal(win.isVisible(), false, "the callback keeps the fixture window hidden");
+  } finally {
+    if (listener) listener.close();
+    else await run("window.arcex.closeAccountCallback()").catch(() => {});
+  }
 }
 
 function client(url) {
@@ -192,7 +224,7 @@ async function desktopCheck() {
     const mainRpc = client(mainUrl);
     try {
       await assert.rejects(main.webContents.executeJavaScript(`window.arcex.openRemote(${JSON.stringify(target)})`), /Sign in|Only the Arcex workspace/);
-      await signIn(mainRpc);
+      await signIn(mainRpc, main);
     } finally {
       mainRpc.close();
     }
@@ -207,7 +239,7 @@ async function desktopCheck() {
     assert.equal(win.webContents.getURL(), opened.url);
     assert.equal(win.getTitle(), `Arcex · ${name}`);
     rpc = client(opened.url);
-    await signIn(rpc);
+    await signIn(rpc, win);
     const label = await eventually(
       () => win.webContents.executeJavaScript("document.querySelector('header.top .machine')?.textContent.trim()"),
       "The remote window didn't render the computer header",

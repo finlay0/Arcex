@@ -6,6 +6,7 @@ const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const { realpathSync } = require("node:fs");
+const { listenForAccountCallback } = require("./account-callback.cjs");
 const { createAgentBrowser } = require("./browser.cjs");
 const { snip } = require("./snip.cjs");
 const remote = require("./remote.cjs");
@@ -432,6 +433,7 @@ async function openRemote(raw, status) {
   });
   win.on("closed", () => {
     remoteWindows.delete(id);
+    void closeAccountCallback(id);
     entry.connection.close();
     closeForwards(entry);
   });
@@ -458,8 +460,11 @@ function isAccountPage(address) {
   try {
     const url = new URL(address);
     const local = localAccountFixture() && url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname);
-    return (url.origin === "https://arcex.dev" || local) &&
-      (url.pathname === "/desktop/link" || url.pathname === "/account/devices");
+    if (url.username || url.password) return false;
+    if (url.pathname === "/account/devices") return url.origin === "https://arcex.dev" || local;
+    return (url.origin === "https://api.arcex.dev" || local) &&
+      /^\/auth\/(google|github)\/start$/.test(url.pathname) &&
+      /^[0-9a-f]{64}$/.test(url.searchParams.get("flow") ?? "");
   } catch {
     return false;
   }
@@ -467,6 +472,13 @@ function isAccountPage(address) {
 const openOutside = (url) => {
   if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
 };
+// Sign-in happens in the user's browser, even if the window's engine runs across SSH or WSL.
+const accountCallbacks = new Map();
+async function closeAccountCallback(contentsId) {
+  const listener = accountCallbacks.get(contentsId);
+  accountCallbacks.delete(contentsId);
+  (await listener?.catch(() => null))?.close();
+}
 
 // One Arcex at a time (D6): a second launch brings the open window forward instead of starting another engine.
 const primary = !sandbox && (scheduled || app.requestSingleInstanceLock());
@@ -557,6 +569,8 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   win.setMenuBarVisibility(false);
   if (saved?.maximized && place.x !== undefined) win.maximize();
   mainWindow = win;
+  const contentsId = win.webContents.id;
+  win.on("closed", () => { void closeAccountCallback(contentsId); });
   let saveTimer = null;
   const writeState = () => {
     clearTimeout(saveTimer);
@@ -629,6 +643,47 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     (event.sender === win.webContents || [...panelWindows].some((panel) => !panel.isDestroyed() && panel.webContents === event.sender)) &&
     event.senderFrame?.parent === null && event.senderFrame.url.startsWith(engineUrl);
   const fromWorkspace = (event) => workspaceAllowed() && fromLocalWindow(event);
+  const accountWindow = (event) => {
+    const entry = remoteOf(event);
+    if (entry) return workspaceAllowed() && entry.connection.alive() ? entry.win : null;
+    return event.sender === win.webContents && fromLocalWindow(event) ? win : null;
+  };
+  ipcMain.handle("account-callback-prepare", async (event) => {
+    const target = accountWindow(event);
+    if (!target) throw new Error("Open an Arcex workspace window to sign in.");
+    const contents = event.sender;
+    const id = contents.id;
+    void closeAccountCallback(id);
+    const listener = listenForAccountCallback((callback) => {
+      if (accountCallbacks.get(id) !== listener || contents.isDestroyed() || target.isDestroyed()) return;
+      contents.send("account-callback", callback);
+      if (process.env.ARCEX_HIDDEN) return;
+      if (target.isMinimized()) target.restore();
+      target.show();
+      target.focus();
+    });
+    accountCallbacks.set(id, listener);
+    try {
+      const ready = await listener;
+      if (accountCallbacks.get(id) === listener) return ready.port;
+    } catch {
+      if (accountCallbacks.get(id) === listener) accountCallbacks.delete(id);
+    }
+    throw new Error("Arcex couldn’t start the sign-in callback. Try again.");
+  });
+  ipcMain.handle("account-callback-flow", async (event, flow) => {
+    const listener = accountWindow(event) && accountCallbacks.get(event.sender.id);
+    if (!listener || typeof flow !== "string") throw new Error("The Arcex sign-in has expired.");
+    (await listener).setFlow(flow);
+  });
+  ipcMain.handle("account-callback-read", async (event) => {
+    if (!accountWindow(event)) return null;
+    const listener = await accountCallbacks.get(event.sender.id);
+    return listener?.read() ?? null;
+  });
+  ipcMain.handle("account-callback-close", async (event) => {
+    if (accountWindow(event)) await closeAccountCallback(event.sender.id);
+  });
   // Whether this copy updates itself from the release feed, and which versions it takes (D2).
   ipcMain.on("updates-installed", (event) => (event.returnValue = !!installed?.setTrack));
   ipcMain.on("update-track", (event, track) => {
@@ -865,6 +920,7 @@ app.on("window-all-closed", () => {
 });
 app.on("before-quit", () => {
   quitting = true;
+  for (const id of accountCallbacks.keys()) void closeAccountCallback(id);
   closeRemotes();
 });
 app.on("quit", () => {
