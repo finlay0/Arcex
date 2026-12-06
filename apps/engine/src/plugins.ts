@@ -21,6 +21,7 @@ export type ManagedPlugin = {
 };
 
 type ConnectorEndpoint = { kind: "web"; url: string } | { kind: "command"; command: string };
+type LookupAddresses = (hostname: string) => Promise<{ address: string; family: number }[]>;
 const NPM_PACKAGE = /^(?:@[a-z0-9][a-z0-9_-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 const NPM_VERSION = /^\d+\.\d+\.\d+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?(?:\+[a-z0-9]+(?:[.-][a-z0-9]+)*)?$/i;
 const PYPI_PACKAGE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
@@ -48,20 +49,23 @@ type Options = {
   catalog?: ReturnType<typeof createPluginCatalog>;
   native?: ReturnType<typeof createNativePlugins>;
   download?: typeof loadPluginSkill;
+  lookupAddresses?: LookupAddresses;
 };
 
 const SOURCES = new Set(["codex", "claude", "skills", "mcp"]);
 const KINDS = new Set(["bundle", "skill", "mcp"]);
-const PRIVATE = new BlockList();
+// Node maps IPv4 addresses into the IPv6 address space for a mixed-family BlockList.
+const PRIVATE_V4 = new BlockList();
+const PRIVATE_V6 = new BlockList();
 for (const [address, prefix] of [
   ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16],
   ["172.16.0.0", 12], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3],
-] as const) PRIVATE.addSubnet(address, prefix, "ipv4");
+] as const) PRIVATE_V4.addSubnet(address, prefix, "ipv4");
 for (const [address, prefix] of [
   ["::", 96], ["::ffff:0:0", 96], ["64:ff9b::", 96], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8],
-] as const) PRIVATE.addSubnet(address, prefix, "ipv6");
+] as const) PRIVATE_V6.addSubnet(address, prefix, "ipv6");
 
-async function publicEndpoint(raw: string | undefined) {
+async function publicEndpoint(raw: string | undefined, lookupAddresses: LookupAddresses) {
   if (!raw || raw.length > 2_048 || /[{}\\\s]/.test(raw)) throw new Error("This MCP server needs a public HTTPS endpoint.");
   const url = new URL(raw);
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
@@ -69,8 +73,9 @@ async function publicEndpoint(raw: string | undefined) {
       !host.includes(".") || isIP(host) || /\.(?:local|internal|localhost|test|invalid|onion)$/.test(host)) {
     throw new Error("This MCP server needs a public HTTPS endpoint without credentials or configuration values.");
   }
-  const addresses = await lookup(host, { all: true }).catch(() => []);
-  if (!addresses.length || addresses.some(({ address, family }) => PRIVATE.check(address, family === 6 ? "ipv6" : "ipv4"))) {
+  const addresses = await lookupAddresses(host).catch(() => []);
+  if (!addresses.length || addresses.some(({ address, family }) => family === 6
+    ? PRIVATE_V6.check(address, "ipv6") : PRIVATE_V4.check(address, "ipv4"))) {
     throw new Error("This MCP server’s address does not resolve to a public endpoint.");
   }
   return url.href;
@@ -102,6 +107,7 @@ export function createPlugins(options: Options) {
   const native = options.native ?? createNativePlugins(options.dataDir, options.settings);
   const catalog = options.catalog ?? createPluginCatalog({ listNative: native.listAvailable });
   const download = options.download ?? loadPluginSkill;
+  const lookupAddresses = options.lookupAddresses ?? ((host: string) => lookup(host, { all: true }));
   const db = options.db;
   // Serialize writes: a concurrent install cannot adopt a vendor plugin or a skill directory another request just wrote.
   let queue = Promise.resolve();
@@ -162,7 +168,7 @@ export function createPlugins(options: Options) {
     const plugin = record.plugin;
     if (plugin.source !== "mcp" || !plugin.transport) throw new Error("This MCP server needs compatible registry configuration.");
     const endpoint: ConnectorEndpoint = plugin.transport === "http"
-      ? { kind: "web", url: await publicEndpoint(plugin.remoteUrl) }
+      ? { kind: "web", url: await publicEndpoint(plugin.remoteUrl, lookupAddresses) }
       : { kind: "command", command: registryPackageCommand(plugin.packageType, plugin.packageName, plugin.packageVersion) };
     if (record.projectId) options.projectOf(record.projectId);
     const scope = record.projectId ?? "all";

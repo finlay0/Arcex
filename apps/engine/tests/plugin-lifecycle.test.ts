@@ -30,8 +30,8 @@ async function fixture(t: TestContext, entry: CatalogPlugin) {
   let current = entry;
   let contents = "initial";
   let connectors: Connector[] = [];
-  const make = (native?: Parameters<typeof createPlugins>[0]["native"]) => createPlugins({
-    dataDir, db, native,
+  const make = (overrides: Pick<Parameters<typeof createPlugins>[0], "native" | "lookupAddresses"> = {}) => createPlugins({
+    dataDir, db, ...overrides,
     settings: () => ({ ...db.settings(), connectors }),
     projectOf(id) {
       if (id !== project.id) throw new Error("Project not found");
@@ -129,7 +129,7 @@ test("native install recovery keeps profile scope and does not adopt a pre-exist
   const before = new Map([[entry.nativeId, "installed" as const]]);
   rows.set("codex", before);
   let fail = true;
-  const make = () => setup.make({
+  const make = () => setup.make({ native: {
     account: (_provider, selected) => ({ id: selected ?? "codex", current: setup.db.settings() }),
     listAvailable: async () => ({}),
     installed: async (_provider, id) => rows.get(id) ?? new Map(),
@@ -141,7 +141,7 @@ test("native install recovery keeps profile scope and does not adopt a pre-exist
       if (action === "remove") rows.delete(id);
       else rows.set(id, new Map([[entry.nativeId, "installed"]]));
     },
-  });
+  } });
 
   let plugins = make();
   await assert.rejects(() => plugins.install({ pluginId: entry.id, agentId: "codex" }), /already installed by the provider/);
@@ -154,4 +154,24 @@ test("native install recovery keeps profile scope and does not adopt a pre-exist
   assert.equal((await plugins.update(pending!.id)).status, "installed");
   assert.equal(await plugins.remove(pending!.id), true);
   assert.equal(rows.get("codex"), before);
+});
+
+test("an MCP endpoint can use public IPv4 and IPv6 together, but cannot resolve to a private address", async (t) => {
+  const entry: CatalogPlugin = {
+    id: "mcp:io.test/dual-stack", source: "mcp", name: "Dual Stack", description: "", installable: true,
+    transport: "http", remoteUrl: "https://docs.example.com/mcp",
+  };
+  const setup = await fixture(t, entry);
+  const addresses = [{ address: "23.192.53.218", family: 4 }, { address: "2600:141b:1c00:c9a::3544", family: 6 }];
+  const plugins = setup.make({ lookupAddresses: async () => addresses });
+  const installed = await plugins.install({ pluginId: entry.id });
+  assert.equal(installed.status, "installed");
+  assert.equal(setup.connectors()[0]?.url, entry.remoteUrl);
+
+  for (const address of [{ address: "127.0.0.1", family: 4 }, { address: "::ffff:127.0.0.1", family: 6 }]) {
+    addresses.push(address);
+    await assert.rejects(() => plugins.update(installed.id), /does not resolve to a public endpoint/);
+    addresses.pop();
+  }
+  assert.equal(setup.connectors()[0]?.url, entry.remoteUrl);
 });
