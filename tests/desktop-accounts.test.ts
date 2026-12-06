@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
-import { createAccountClient } from "../apps/engine/src/account";
 import { app } from "../src/index";
 import { randomToken, sha256 } from "../src/lib";
 import { later, type Bindings } from "../src/types";
@@ -14,7 +13,6 @@ test("desktop and browser share customers while account approval and owner contr
     d1Databases: ["DB"],
     compatibilityDate: "2026-11-03",
   }));
-  const originalFetch = globalThis.fetch;
   try {
     const DB = await mf.getD1Database("DB");
     for (const file of (await readdir("migrations")).filter((name) => name.endsWith(".sql")).sort()) {
@@ -50,41 +48,48 @@ test("desktop and browser share customers while account approval and owner contr
         },
         body: body && JSON.stringify(body),
       }, env);
-    let exchangedDevice: string | undefined;
-    globalThis.fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      if (url.origin !== origin) return originalFetch(input, init);
-      if (url.pathname.endsWith("/exchange")) exchangedDevice = JSON.parse(String(init?.body)).device;
-      return app.request(url.href, init, env);
+    const startLegacyLink = async () => {
+      const response = await request("POST", "/desktop/link");
+      assert.equal(response.status, 201);
+      return response.json() as Promise<{ device: string; code: string; verificationUrl: string; interval: number }>;
     };
-    let saved: string | null = null;
-    const vault = { read: async () => saved, write: async (token: string | null) => { saved = token; } };
-    const desktop = createAccountClient(vault, origin);
-    assert.equal((await desktop.status()).account, null);
-    const link = await desktop.start();
+    const exchange = (device: string) => request("POST", "/desktop/exchange", { device });
+    const profile = (token?: string) =>
+      app.request(origin + accounts + "/desktop/me", { headers: token ? { authorization: "Bearer " + token } : {} }, env);
+
+    assert.equal((await profile()).status, 401);
+    const link = await startLegacyLink();
     assert.equal(link.verificationUrl, origin + "/desktop/link");
-    assert.equal("device" in link, false);
-    assert.deepEqual((await desktop.status()).link, link);
-    assert.equal((await desktop.finish()).account, null);
-    assert.ok(exchangedDevice);
-    assert.equal((await request("POST", "/desktop/exchange", { device: exchangedDevice })).status, 429);
+    assert.match(link.device, /^[0-9a-f]{64}$/);
+    assert.match(link.code, /^[0-9A-F]{10}$/);
+    assert.equal(link.interval, 5);
+    const pending = await exchange(link.device);
+    assert.equal(pending.status, 200);
+    assert.deepEqual(await pending.json(), { status: "pending" });
+    assert.equal((await exchange(link.device)).status, 429);
     assert.equal((await request("POST", "/desktop/approve", { code: link.code })).status, 401);
     assert.equal((await request("POST", "/desktop/approve", { code: link.code }, browserToken, "https://elsewhere.test")).status, 403);
     assert.equal((await request("POST", "/desktop/approve", { code: link.code }, browserToken)).status, 200);
     assert.equal((await request("POST", "/desktop/approve", { code: link.code }, otherToken)).status, 404);
-    await DB.prepare("UPDATE desktop_links SET next_poll_at=? WHERE device_hash=?").bind(later(-1), await sha256(exchangedDevice)).run();
-    const [connected, replay] = await Promise.all([
-      desktop.finish(),
+    await DB.prepare("UPDATE desktop_links SET next_poll_at=? WHERE device_hash=?").bind(later(-1), await sha256(link.device)).run();
+    const [connected, visibleCode] = await Promise.all([
+      exchange(link.device),
       // The visible code is never an exchange credential.
-      request("POST", "/desktop/exchange", { device: link.code }),
+      exchange(link.code),
     ]);
-    assert.equal(replay.status, 422);
-    assert.equal(connected.account?.id, userId);
-    assert.equal(connected.account?.pro, true);
-    assert.ok(saved);
-    assert.equal((await request("POST", "/desktop/exchange", { device: exchangedDevice })).status, 404);
-    assert.equal((await createAccountClient(vault, origin).status()).account?.id, userId);
-    const wrongScope = await app.request(origin + "/api/v1/me", { headers: { authorization: "Bearer " + saved } }, env);
+    assert.equal(visibleCode.status, 422);
+    assert.equal(connected.status, 200);
+    const session = await connected.json() as { status: string; token: string };
+    assert.equal(session.status, "connected");
+    assert.match(session.token, /^[0-9a-f]{64}$/);
+    assert.equal((await exchange(link.device)).status, 404);
+    const verified = await profile(session.token);
+    assert.equal(verified.status, 200);
+    const { account } = await verified.json() as { account: { id: string; pro: boolean; devicesUrl: string } };
+    assert.equal(account.id, userId);
+    assert.equal(account.pro, true);
+    assert.equal(account.devicesUrl, origin + "/account/devices");
+    const wrongScope = await app.request(origin + "/api/v1/me", { headers: { authorization: "Bearer " + session.token } }, env);
     assert.equal(wrongScope.status, 401);
 
     const devices = await (await request("GET", "/devices", undefined, browserToken)).json() as { items: { id: string }[] };
@@ -99,15 +104,13 @@ test("desktop and browser share customers while account approval and owner contr
     assert.equal((await request("POST", revoke, undefined, otherToken)).status, 403);
     assert.equal((await request("POST", revoke, undefined, ownerToken)).status, 200);
     assert.equal((await request("GET", "/devices", undefined, browserToken)).status, 401);
-    assert.equal((await desktop.status()).account, null);
-    assert.equal(saved, null);
+    assert.equal((await profile(session.token)).status, 401);
     assert.equal((await DB.prepare("SELECT actor FROM audit_events WHERE action='account.sessions.revoke'").first())?.actor, "github:owner");
 
-    const expired = await desktop.start();
+    const expired = await startLegacyLink();
     await DB.prepare("UPDATE desktop_links SET expires_at=?").bind(later(-1)).run();
     assert.equal((await request("POST", "/desktop/approve", { code: expired.code }, otherToken)).status, 404);
   } finally {
-    globalThis.fetch = originalFetch;
     await mf.dispose();
   }
 });

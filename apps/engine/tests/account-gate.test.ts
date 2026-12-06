@@ -11,7 +11,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
-import type { DesktopAccountCallback, DesktopSignIn } from "@arcex/contracts";
+import type { DesktopAccount, DesktopAccountCallback, DesktopSignIn } from "@arcex/contracts";
+import { createAccountClient } from "../src/account.ts";
 
 const { listenForAccountCallback } = createRequire(import.meta.url)("../../desktop/src/account-callback.cjs") as {
   listenForAccountCallback(onCallback: (callback: DesktopAccountCallback) => void): Promise<{
@@ -24,7 +25,9 @@ const { listenForAccountCallback } = createRequire(import.meta.url)("../../deskt
 test("only the verified workspace owner can run the engine's workspace requests", { timeout: 25_000 }, async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "arcex-account-gate-"));
   let user = "alice";
-  let unavailable: "service" | "quota" | null = null;
+  let revoked = false;
+  let conflictingEmail = false;
+  let unavailable: "service" | "quota" | "email-delivery" | "email-disabled" | null = null;
   const attempts = new Map<string, { code: string; challenge: string; port: number }>();
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
   const token = "a".repeat(64);
@@ -34,7 +37,10 @@ test("only the verified workspace owner can run the engine's workspace requests"
     const reply = (status: number, data: object) => {
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
     };
-    if (unavailable) return reply(503, unavailable === "quota" ? { code: "sign_in_daily_limit" } : {});
+    if (unavailable === "service") return reply(503, {});
+    if (unavailable === "quota") return reply(503, { code: "sign_in_daily_limit" });
+    if (unavailable === "email-delivery") return reply(502, { error: "Arcex couldn't send the sign-in email. Try again later." });
+    if (unavailable === "email-disabled") return reply(503, { error: "Email sign-in is temporarily unavailable" });
     if (endpoint === "flow" || endpoint === "flow/exchange") {
       let raw = "";
       for await (const chunk of req) raw += chunk;
@@ -54,9 +60,10 @@ test("only the verified workspace owner can run the engine's workspace requests"
         return reply(404, {});
       }
       attempts.delete(body.flow);
+      if (conflictingEmail) return reply(409, {});
       return reply(200, { status: "connected", token, expiresAt });
     }
-    if (req.headers.authorization !== `Bearer ${token}`) return reply(401, {});
+    if (revoked || req.headers.authorization !== `Bearer ${token}`) return reply(401, {});
     if (endpoint === "session") return reply(200, { ok: true });
     if (endpoint === "me") return reply(200, {
       account: { id: user, name: user, handle: user, pro: false, expiresAt, devicesUrl: origin + "/account/devices" },
@@ -65,11 +72,22 @@ test("only the verified workspace owner can run the engine's workspace requests"
   });
   authority.listen(0, "127.0.0.1");
   await once(authority, "listening");
+  const accountOrigin = `http://127.0.0.1:${(authority.address() as AddressInfo).port}`;
+  let saved: string | null = null;
+  const vault = {
+    read: async () => saved,
+    write: async (value: string | null) => { saved = value; },
+  };
   const script = fileURLToPath(new URL("../src/main.ts", import.meta.url));
   const child = spawn(process.execPath, ["--import", "tsx", script, "--data-dir", dataDir], {
-    env: { ...process.env, ARCEX_ENGINE_PORT: "0", ARCEX_ACCOUNTS_API: `http://127.0.0.1:${(authority.address() as AddressInfo).port}` },
-    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, ARCEX_ENGINE_PORT: "0", ARCEX_ACCOUNTS_API: accountOrigin },
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
+  });
+  child.on("message", async (message: { channel?: string; id?: string; action?: string; token?: string | null }) => {
+    if (message.channel !== "account-vault") return;
+    if (message.action === "write") await vault.write(message.token ?? null);
+    child.send({ channel: message.channel, id: message.id, token: await vault.read() });
   });
   let socket: WebSocket | undefined;
   try {
@@ -144,11 +162,17 @@ test("only the verified workspace owner can run the engine's workspace requests"
     assert.deepEqual(await call("account.status"), { account: null });
     unavailable = "quota";
     await assert.rejects(call("account.start", { provider: "email", port: 43124, email: "alice@example.test" }), /daily service limit.*midnight UTC/);
+    unavailable = "email-delivery";
+    await assert.rejects(call("account.start", { provider: "email", port: 43124, email: "alice@example.test" }), /couldn't send the sign-in email/);
+    unavailable = "email-disabled";
+    await assert.rejects(call("account.start", { provider: "email", port: 43124, email: "alice@example.test" }), /Email sign-in is temporarily unavailable/);
     unavailable = null;
 
     let attempt = await call("account.start", { provider: "google", port: 43124 }) as DesktopSignIn;
     await assert.rejects(call("account.finish", { flow: attempt.flow, error: "cancelled" }), /Sign-in was cancelled/);
     assert.deepEqual(await call("account.status"), { account: null });
+    attempt = await call("account.start", { provider: "google", port: 43124 }) as DesktopSignIn;
+    await assert.rejects(call("account.finish", { flow: attempt.flow, error: "use-email" }), /Sign in by email first/);
     attempt = await call("account.start", { provider: "google", port: 43124 }) as DesktopSignIn;
     await call("account.cancel");
     await assert.rejects(call("account.finish", { flow: attempt.flow, code: attempts.get(attempt.flow)!.code }), /expired/);
@@ -158,20 +182,33 @@ test("only the verified workspace owner can run the engine's workspace requests"
     await assert.rejects(call("account.finish", { flow: attempt.flow, code: proof }), /expired/);
     assert.deepEqual(await call("account.status"), { account: null });
 
-    await signIn("email");
+    conflictingEmail = true;
+    await assert.rejects(signIn("email"), /Continue with the provider you originally used/);
+    assert.deepEqual(await call("account.status"), { account: null });
+    conflictingEmail = false;
+    const connected = await signIn("email") as { account: DesktopAccount };
+    assert.equal(connected.account.id, user);
+    assert.equal(saved, token);
+    assert.deepEqual(await createAccountClient(vault, accountOrigin).status(), connected);
     await call("project.create", { cwd: dataDir, goal: "" });
     assert.match(await schedule(), /schedule is gone/);
 
     await call("account.disconnect");
+    assert.equal(saved, null);
     await assert.rejects(call("state.get"), /Sign in to Arcex/);
     user = "bob";
     await assert.rejects(signIn(), /belongs to a different Arcex account/);
+    assert.equal(saved, null);
     await assert.rejects(call("state.get"), /Sign in to Arcex/);
 
     user = "alice";
     await signIn();
     const state = await call("state.get") as { projects: unknown[] };
     assert.equal(state.projects.length, 1);
+    revoked = true;
+    assert.deepEqual(await call("account.status"), { account: null });
+    assert.equal(saved, null);
+    await assert.rejects(call("state.get"), /Sign in to Arcex/);
   } finally {
     socket?.terminate();
     if (child.exitCode === null && child.signalCode === null) {

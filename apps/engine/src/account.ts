@@ -34,6 +34,12 @@ const VERIFY_FOR = 5 * 60_000;
 const EXPIRED = "This sign-in is unavailable or expired.";
 const UNAVAILABLE = "Arcex Accounts is temporarily unavailable.";
 const DAILY_LIMIT = "Arcex sign-in has reached its daily service limit. Try again after midnight UTC.";
+const ADDRESS_IN_USE = "An Arcex account already uses that address. Continue with the provider you originally used.";
+const EMAIL_NOT_SENT = "Arcex couldn't send the sign-in email. Try again later.";
+const START_UNAVAILABLE = new Set([
+  "Email sign-in is temporarily unavailable",
+  "This sign-in provider is temporarily unavailable",
+]);
 const callbackErrors = {
   cancelled: "Sign-in was cancelled. Try again when you’re ready.",
   "use-email": "This address already has an Arcex account. Sign in by email first.",
@@ -102,10 +108,13 @@ export function createAccountClient(
     if (!response.ok) {
       const isDailyLimit = response.status === 503 && !!body && typeof body === "object" &&
         "code" in body && body.code === "sign_in_daily_limit";
+      const error = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : "";
       const message = isDailyLimit ? DAILY_LIMIT
         : response.status === 429 ? "Wait a moment before trying again."
         : response.status === 404 || response.status === 410 ? EXPIRED
-        : response.status === 409 ? callbackErrors["use-email"]
+        : endpoint === "flow/exchange" && response.status === 409 ? ADDRESS_IN_USE
+        : endpoint === "flow" && response.status === 502 && error === EMAIL_NOT_SENT ? EMAIL_NOT_SENT
+        : endpoint === "flow" && response.status === 503 && START_UNAVAILABLE.has(error) ? error
         : response.status === 401 ? "Your Arcex session expired."
         : UNAVAILABLE;
       throw new AccountError(response.status, message);
