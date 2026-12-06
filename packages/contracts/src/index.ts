@@ -94,6 +94,33 @@ export type MemoryNote = { name: string; text: string; changed: number };
 /** A skill an agent can load: a folder with a SKILL.md. `relative` is set for skills inside the project. */
 export type SkillEntry = { path: string; relative: string | null; name: string; description: string; agent: string; scope: "project" | "personal"; enabled: boolean };
 
+export type PluginSource = "codex" | "claude" | "skills" | "mcp";
+export type PluginKind = "bundle" | "skill" | "mcp";
+export type PluginSkillTarget = "agents" | "claude" | "gemini" | "opencode";
+export type PluginEntry = {
+  id: string;
+  source: PluginSource;
+  name: string;
+  description: string;
+  url?: string;
+  publisher?: string;
+  installable: boolean;
+  unavailableReason?: string;
+  compatibility?: { target: string; status: "available" | "partial" | "unavailable" | "configurationRequired"; detail?: string }[];
+};
+export type PluginSearchInput = { source?: PluginSource; kind?: PluginKind; query?: string; cursor?: string; limit?: number; agentId?: string };
+export type PluginSearchResult = { entries: PluginEntry[]; nextCursor?: string; warnings?: string[] };
+export type PluginInstallInput = { pluginId: string; projectId?: string; agentId?: string; targets?: PluginSkillTarget[] };
+export type PluginInstallation = {
+  id: string;
+  entry: PluginEntry;
+  projectId?: string;
+  agentId?: string;
+  targets?: PluginSkillTarget[];
+  status: "installed" | "missing" | "unknown" | "disabled";
+  detail?: string;
+};
+
 /** One hook from an agent's settings file. `off` means that file turns all its hooks off. */
 /**
  * A Claude Code hook. `off`: the whole file has hooks turned off (disableAllHooks). `enabled`: false when the user turned
@@ -471,6 +498,11 @@ export type TimelinePage = {
 };
 
 export type Requests = {
+  "plugin.search": { params: PluginSearchInput; result: PluginSearchResult };
+  "plugin.installed": { params: { projectId?: string; agentId?: string }; result: PluginInstallation[] };
+  "plugin.install": { params: PluginInstallInput; result: PluginInstallation };
+  "plugin.update": { params: { installationId: string }; result: PluginInstallation };
+  "plugin.remove": { params: { installationId: string }; result: boolean };
   "account.status": { params: Record<string, never>; result: { account: DesktopAccount | null; link?: DesktopLink } };
   "account.start": { params: { provider?: DesktopProvider }; result: DesktopLink };
   "account.finish": { params: Record<string, never>; result: { account: DesktopAccount | null } };
