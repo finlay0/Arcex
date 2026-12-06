@@ -7,6 +7,7 @@ import { ZodError } from "zod";
 import type { AppEnv, Bindings } from "./types";
 import { auth } from "./auth";
 import { accounts } from "./accounts";
+import { errorMessageMatches } from "./lib";
 import { catalog, adminCatalog } from "./catalog";
 import { community, adminCommunity } from "./community";
 import { billing, adminBilling } from "./billing";
@@ -45,10 +46,11 @@ app.use("*", async (c, next) => {
   c.header("x-request-id", c.get("requestId"));
   c.header("x-content-type-options", "nosniff");
   c.header("referrer-policy", "no-referrer");
-  c.header(
-    "content-security-policy",
-    "default-src 'none'; frame-ancestors 'none'",
-  );
+  if (!c.res.headers.has("content-security-policy"))
+    c.header(
+      "content-security-policy",
+      "default-src 'none'; frame-ancestors 'none'",
+    );
   // Routes that choose their own caching (versioned icons) keep it; everything else is no-store.
   if (!c.res.headers.has("cache-control"))
     c.header("cache-control", "no-store");
@@ -137,6 +139,32 @@ app.onError((error, c) => {
       },
       422,
     );
+  if (
+    (c.req.path.startsWith("/auth/") ||
+      c.req.path.startsWith("/api/v1/accounts/") ||
+      c.req.path === "/api/v1/me") &&
+    errorMessageMatches(
+      error,
+      /D1.{0,30}free tier daily row (read|writ(?:e|ten)) limit/i,
+    )
+  ) {
+    const time = new Date();
+    const midnight = new Date(time);
+    midnight.setUTCHours(24, 0, 0, 0);
+    c.header(
+      "retry-after",
+      String(Math.ceil((midnight.getTime() - time.getTime()) / 1000)),
+    );
+    return c.json(
+      {
+        error:
+          "Arcex sign-in has reached its daily service limit. Try again after midnight UTC.",
+        code: "sign_in_daily_limit",
+        requestId: c.get("requestId"),
+      },
+      503,
+    );
+  }
   // Provider errors and SQL may contain sensitive payloads; logs use request IDs and error class only.
   console.error(
     JSON.stringify({
@@ -159,7 +187,7 @@ export default {
   ) {
     // Share one timer within the account's Free cron limit. Metrics run with collection off.
     // D1 counts each batch as one query. Collection and delivery alternate when both are enabled.
-    await expireAuthState(env.DB);
+    await expireAuthState(env.DB, event.scheduledTime);
     if (event.cron === METRICS_CRON) {
       const metrics = await refreshMetrics(env.DB);
       console.log(JSON.stringify({ event: "metrics.refreshed", ...metrics }));

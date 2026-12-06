@@ -8,6 +8,13 @@ import { BROWSER_SESSION_SECONDS, setBrowserSession } from "./browser-session";
 import { emailAuth, emailSignInEnabled } from "./email-auth";
 import { now, later } from "./types";
 import {
+  completeDesktopOAuth,
+  desktopAuthBrowser,
+  desktopAuthToken,
+  failDesktopOAuth,
+  pendingDesktopOAuth,
+} from "./desktop-auth";
+import {
   fail,
   parse,
   randomToken,
@@ -185,6 +192,7 @@ function providerConfig(
 }
 export const auth = new Hono<AppEnv>();
 auth.route("/email", emailAuth);
+auth.route("/desktop", desktopAuthBrowser);
 auth.get("/providers", (c) =>
   c.json({
     providers: [
@@ -222,20 +230,47 @@ auth.get("/:provider/start", async (c) => {
     "oauth:" + (c.req.header("cf-connecting-ip") ?? "local"),
     20,
   );
+  const flowParam = c.req.query("flow");
+  const desktopFlow =
+    flowParam === undefined ? null : desktopAuthToken.parse(flowParam);
+  if (
+    desktopFlow &&
+    !(await pendingDesktopOAuth(c.env.DB, desktopFlow, provider))
+  )
+    fail(404, "This sign-in expired. Start again in Arcex.");
   const state = randomToken(),
     verifier = randomToken();
-  await c.env.DB.prepare(
-    "INSERT INTO oauth_states(state_hash,provider,verifier,expires_at,return_to) VALUES (?,?,?,?,?)",
-  )
-    .bind(
-      await sha256(state),
-      provider,
-      verifier,
-      later(600),
-      safeReturnTo(c.req.query("returnTo"), c.env.APP_ORIGIN),
+  const browser = desktopFlow ? randomToken() : state;
+  if (desktopFlow) {
+    await c.env.DB.prepare(
+      "INSERT INTO desktop_oauth_states(state_hash,flow_id,provider,verifier,browser_hash,expires_at) VALUES (?,?,?,?,?,?)",
     )
-    .run();
-  setCookie(c, "arcex_oauth", state, {
+      .bind(
+        await sha256(state),
+        desktopFlow,
+        provider,
+        verifier,
+        await sha256(browser),
+        later(600),
+      )
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      "INSERT INTO oauth_states(state_hash,provider,verifier,expires_at,return_to) VALUES (?,?,?,?,?)",
+    )
+      .bind(
+        await sha256(state),
+        provider,
+        verifier,
+        later(600),
+        safeReturnTo(c.req.query("returnTo"), c.env.APP_ORIGIN),
+      )
+      .run();
+  }
+  const cookieName = desktopFlow
+    ? "arcex_desktop_oauth_" + state
+    : "arcex_oauth";
+  setCookie(c, cookieName, browser, {
     httpOnly: true,
     secure: c.env.API_ORIGIN.startsWith("https:"),
     sameSite: "Lax",
@@ -256,8 +291,10 @@ auth.get("/:provider/start", async (c) => {
     .replaceAll("/", "_")
     .replaceAll("=", "");
   const url = new URL(config.authorize);
-  if (provider === "google")
+  if (provider === "google") {
     url.searchParams.set("nonce", await googleNonce(verifier));
+    if (desktopFlow) url.searchParams.set("prompt", "select_account");
+  }
   for (const [key, value] of Object.entries({
     client_id: config.clientId,
     redirect_uri: config.callback,
@@ -278,23 +315,46 @@ auth.get("/:provider/callback", async (c) => {
     state = c.req.query("state"),
     code = c.req.query("code"),
     providerError = c.req.query("error");
-  const cookie = getCookie(c, "arcex_oauth");
+  const validState = desktopAuthToken.safeParse(state);
+  const desktopCookie = validState.success
+    ? "arcex_desktop_oauth_" + validState.data
+    : "";
+  const cookieName =
+    desktopCookie && getCookie(c, desktopCookie)
+      ? desktopCookie
+      : "arcex_oauth";
+  const cookie = getCookie(c, cookieName);
   if (
     !state ||
     !cookie ||
     (!code && !providerError) ||
     state.length > 200 ||
     (code && code.length > 2000) ||
-    !(await secretsEqual(state, cookie))
+    (cookieName === "arcex_oauth" && !(await secretsEqual(state, cookie)))
   )
     fail(400, "Invalid OAuth state");
-  const record = await c.env.DB.prepare(
-    "DELETE FROM oauth_states WHERE state_hash=? AND provider=? AND expires_at>? RETURNING verifier,return_to",
-  )
-    .bind(await sha256(state), provider, now())
-    .first<{ verifier: string; return_to: string }>();
-  deleteCookie(c, "arcex_oauth", { path: "/auth" });
+  const record =
+    cookieName === "arcex_oauth"
+      ? await c.env.DB.prepare(
+          "DELETE FROM oauth_states WHERE state_hash=? AND provider=? AND expires_at>? RETURNING verifier,return_to",
+        )
+          .bind(await sha256(state), provider, now())
+          .first<{ verifier: string; return_to: string; flow_id?: undefined }>()
+      : await c.env.DB.prepare(
+          "DELETE FROM desktop_oauth_states WHERE state_hash=? AND provider=? AND expires_at>? AND browser_hash=? RETURNING verifier,flow_id",
+        )
+          .bind(await sha256(state), provider, now(), await sha256(cookie))
+          .first<{
+            verifier: string;
+            flow_id: string;
+            return_to?: undefined;
+          }>();
+  deleteCookie(c, cookieName, { path: "/auth" });
   if (!record) fail(400, "OAuth state expired or already used");
+  const flow = record.flow_id;
+  const desktop = flow && (await pendingDesktopOAuth(c.env.DB, flow, provider));
+  if (flow && !desktop)
+    fail(404, "This sign-in expired. Start again in Arcex.");
   const destination = new URL(
     safeReturnTo(record.return_to, c.env.APP_ORIGIN),
     c.env.APP_ORIGIN,
@@ -305,15 +365,76 @@ auth.get("/:provider/callback", async (c) => {
     "/owner/customers",
   ].includes(destination.pathname);
   if (!code) {
+    if (flow && desktop)
+      return c.redirect(
+        await failDesktopOAuth(
+          c.env.DB,
+          flow,
+          desktop.port,
+          providerError === "access_denied" ? "cancelled" : "provider-error",
+        ),
+      );
     if (!accountPage) fail(400, "Sign-in was cancelled");
     destination.hash = "signInError=cancelled";
     return c.redirect(destination.toString());
   }
+  let profile: Awaited<ReturnType<typeof readOAuthIdentity>>;
+  try {
+    profile = await readOAuthIdentity(provider, config, code, record.verifier);
+  } catch (error) {
+    if (flow && desktop)
+      return c.redirect(
+        await failDesktopOAuth(c.env.DB, flow, desktop.port, "provider-error"),
+      );
+    throw error;
+  }
+  const { providerId, handle, name, email, avatar } = profile;
+  const existing = await c.env.DB.prepare(
+    "SELECT user_id FROM identities WHERE provider=? AND provider_id=?",
+  )
+    .bind(provider, providerId)
+    .first<{ user_id: string }>();
+  const userId = existing?.user_id ?? `${provider}:${providerId}`;
+  const [saved] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO users(id,handle,name,email,avatar_url)
+       SELECT ?,?,?,?,? WHERE ? OR ? IS NULL OR NOT EXISTS(SELECT 1 FROM email_identities WHERE email=lower(?))
+       ON CONFLICT(id) DO UPDATE SET handle=excluded.handle,name=excluded.name,email=COALESCE(excluded.email,users.email),avatar_url=excluded.avatar_url`,
+    ).bind(userId, handle, name, email, avatar, existing ? 1 : 0, email, email),
+    c.env.DB.prepare(
+      "INSERT INTO identities SELECT ?,?,? WHERE changes()>0 ON CONFLICT(provider,provider_id) DO NOTHING",
+    ).bind(provider, providerId, userId),
+  ]);
+  if (!saved?.meta.changes) {
+    if (flow && desktop)
+      return c.redirect(
+        await failDesktopOAuth(c.env.DB, flow, desktop.port, "use-email"),
+      );
+    if (!accountPage)
+      fail(409, "That address is registered on Arcex. Continue with email.");
+    destination.hash = "signInError=use-email";
+    return c.redirect(destination.toString());
+  }
+  // Provider tokens are discarded; only the Arcex account can be handed to desktop.
+  if (flow)
+    return c.redirect(
+      await completeDesktopOAuth(c.env.DB, flow, provider, userId),
+    );
+  const token = await createSession(c.env.DB, userId);
+  setBrowserSession(c, token);
+  return c.redirect(destination.toString());
+});
+async function readOAuthIdentity(
+  provider: keyof typeof providers,
+  config: ReturnType<typeof providerConfig>,
+  code: string,
+  verifier: string,
+) {
   const body = new URLSearchParams({
     client_id: config.clientId,
     code,
     redirect_uri: config.callback,
-    code_verifier: record.verifier,
+    code_verifier: verifier,
     grant_type: "authorization_code",
   });
   const headers: Record<string, string> = {
@@ -351,7 +472,7 @@ auth.get("/:provider/callback", async (c) => {
     const profile = await googleIdentity(
       tokens.data.id_token,
       config.clientId,
-      record.verifier,
+      verifier,
     );
     providerId = profile.sub;
     handle = "google_" + profile.sub.slice(-12);
@@ -424,33 +545,8 @@ auth.get("/:provider/callback", async (c) => {
       avatar = p.profile_image_url ?? null;
     }
   }
-  const existing = await c.env.DB.prepare(
-    "SELECT user_id FROM identities WHERE provider=? AND provider_id=?",
-  )
-    .bind(provider, providerId)
-    .first<{ user_id: string }>();
-  const userId = existing?.user_id ?? `${provider}:${providerId}`;
-  const [saved] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO users(id,handle,name,email,avatar_url)
-       SELECT ?,?,?,?,? WHERE ? OR ? IS NULL OR NOT EXISTS(SELECT 1 FROM email_identities WHERE email=lower(?))
-       ON CONFLICT(id) DO UPDATE SET handle=excluded.handle,name=excluded.name,email=COALESCE(excluded.email,users.email),avatar_url=excluded.avatar_url`,
-    ).bind(userId, handle, name, email, avatar, existing ? 1 : 0, email, email),
-    c.env.DB.prepare(
-      "INSERT INTO identities SELECT ?,?,? WHERE changes()>0 ON CONFLICT(provider,provider_id) DO NOTHING",
-    ).bind(provider, providerId, userId),
-  ]);
-  if (!saved?.meta.changes) {
-    if (!accountPage)
-      fail(409, "That address is registered on Arcex. Continue with email.");
-    destination.hash = "signInError=use-email";
-    return c.redirect(destination.toString());
-  }
-  // Provider tokens are deliberately discarded; only an opaque session is retained.
-  const token = await createSession(c.env.DB, userId);
-  setBrowserSession(c, token);
-  return c.redirect(destination.toString());
-});
+  return { providerId, handle, name, email, avatar };
+}
 auth.post("/dev/session", async (c) => {
   if (
     c.env.ENVIRONMENT !== "development" ||

@@ -5,6 +5,7 @@ import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { app } from "../src/index";
 import { googleIdentity, safeReturnTo } from "../src/google-identity";
+import { randomToken, sha256 } from "../src/lib";
 import type { Bindings } from "../src/types";
 
 test("Google sign-in verifies signature, audience, nonce and state; preserves identities and safe return paths", async () => {
@@ -137,12 +138,17 @@ test("Google sign-in verifies signature, audience, nonce and state; preserves id
     const token = await signed();
     let exchanges = 0,
       verifierFromExchange = "";
+    const desktopGoogleFixtures = new Map<
+      string,
+      { login: URL; token: string }
+    >();
     globalThis.fetch = async (input, init) => {
       const url = String(input);
       if (url === "https://www.googleapis.com/oauth2/v3/certs")
         return Response.json({ keys: [jwk] });
       assert.equal(url, "https://oauth2.googleapis.com/token");
       const body = new URLSearchParams(String(init?.body));
+      const desktop = desktopGoogleFixtures.get(body.get("code")!);
       verifierFromExchange = body.get("code_verifier")!;
       assert.equal(body.get("client_secret"), "fixture-secret");
       const challenge = Buffer.from(
@@ -151,11 +157,14 @@ test("Google sign-in verifies signature, audience, nonce and state; preserves id
           new TextEncoder().encode(body.get("code_verifier")!),
         ),
       ).toString("base64url");
-      assert.equal(challenge, login.searchParams.get("code_challenge"));
+      assert.equal(
+        challenge,
+        (desktop?.login ?? login).searchParams.get("code_challenge"),
+      );
       exchanges++;
       return Response.json({
         access_token: "unused-provider-token",
-        id_token: token,
+        id_token: desktop?.token ?? token,
       });
     };
     const callback =
@@ -216,6 +225,87 @@ test("Google sign-in verifies signature, audience, nonce and state; preserves id
     assert.equal(
       safeReturnTo("/app/fixture?step=2", origin),
       "/app/fixture?step=2",
+    );
+    const accounts = "/api/v1/accounts/desktop";
+    const post = (path: string, body: object) =>
+      app.request(
+        origin + accounts + path,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        env,
+      );
+    for (const code of ["first-desktop-login", "returning-desktop-login"]) {
+      const verifier = randomToken();
+      const flow = await post("/flow", {
+        provider: "google",
+        challenge: await sha256(verifier),
+        port: 49050,
+      });
+      assert.equal(flow.status, 201);
+      const { browserUrl, flow: flowId } = (await flow.json()) as {
+        browserUrl: string;
+        flow: string;
+      };
+      const start = await app.request(browserUrl, {}, env);
+      assert.equal(start.status, 302);
+      const chooser = new URL(start.headers.get("location")!);
+      assert.equal(chooser.origin, "https://accounts.google.com");
+      assert.equal(chooser.searchParams.get("prompt"), "select_account");
+      desktopGoogleFixtures.set(code, {
+        login: chooser,
+        token: await signed({
+          sub: "google-desktop-fixture",
+          email: "desktop@example.com",
+          nonce: chooser.searchParams.get("nonce"),
+        }),
+      });
+      const callback = new URL("/auth/google/callback", origin);
+      callback.search = new URLSearchParams({
+        code,
+        state: chooser.searchParams.get("state")!,
+      }).toString();
+      const completed = await app.request(
+        callback.href,
+        {
+          headers: { cookie: start.headers.get("set-cookie")!.split(";")[0]! },
+        },
+        env,
+      );
+      assert.equal(completed.status, 302);
+      assert.doesNotMatch(
+        completed.headers.get("set-cookie")!,
+        /arcex_session=/,
+      );
+      const returnTo = new URL(completed.headers.get("location")!);
+      assert.equal(returnTo.origin, "http://127.0.0.1:49050");
+      assert.equal(returnTo.pathname, "/arcex/account/callback");
+      assert.equal(returnTo.searchParams.get("flow"), flowId);
+      const exchanged = await post("/flow/exchange", {
+        flow: flowId,
+        code: returnTo.searchParams.get("code"),
+        verifier,
+      });
+      assert.equal(exchanged.status, 200);
+      const { token } = (await exchanged.json()) as { token: string };
+      const profile = await app.request(
+        origin + accounts + "/me",
+        {
+          headers: { authorization: "Bearer " + token },
+        },
+        env,
+      );
+      assert.equal(profile.status, 200);
+      const { account } = (await profile.json()) as { account: { id: string } };
+      assert.equal(account.id, "google:google-desktop-fixture");
+    }
+    assert.equal(
+      await DB.prepare(
+        "SELECT count(*) AS count FROM users WHERE email='desktop@example.com'",
+      ).first("count"),
+      1,
     );
   } finally {
     globalThis.fetch = originalFetch;

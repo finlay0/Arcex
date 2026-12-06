@@ -7,6 +7,7 @@ import { requireAdmin, requireCollector } from "./auth";
 import { sourceInput, evidenceInput, sourceCaptureMode } from "./contracts";
 import { collectionStatus } from "./collection-policy";
 import { productExists } from "./catalog";
+import { batchWithDesktopFlowCleanup } from "./desktop-auth";
 
 export async function enqueueDue(env: Bindings) {
   const time = now();
@@ -53,7 +54,14 @@ export async function enqueueDue(env: Bindings) {
       "UPDATE jobs SET status='failed',error='Lease expired after maximum attempts',lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE status='running' AND lease_expires_at<=? AND attempts>=max_attempts",
     ).bind(time, time),
     env.DB.prepare(
-      "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE status IN ('succeeded','failed') AND updated_at<? ORDER BY updated_at LIMIT 2000)",
+      // Until migration 0039 applies, a job deletion scans observations to clear its foreign key.
+      `DELETE FROM jobs WHERE id IN (
+        SELECT id FROM jobs WHERE status IN ('succeeded','failed') AND updated_at<?
+        ORDER BY updated_at
+        LIMIT CASE WHEN EXISTS(
+          SELECT 1 FROM sqlite_schema WHERE type='index' AND name='evidence_observations_job'
+        ) THEN 2000 ELSE 0 END
+      )`,
     ).bind(later(-30 * 86400)),
     env.DB.prepare("DELETE FROM collection_usage WHERE day<?").bind(
       later(-35 * 86400).slice(0, 10),
@@ -66,13 +74,15 @@ export async function enqueueDue(env: Bindings) {
   };
 }
 export const jobAdmin = new Hono<AppEnv>();
-export async function expireAuthState(db: D1Database) {
+export async function expireAuthState(
+  db: D1Database,
+  scheduledTime = Date.now(),
+) {
   const time = now();
-  await db.batch([
+  const common = [
     db.prepare("DELETE FROM rate_limits WHERE expires_at<?").bind(time),
     db.prepare("DELETE FROM sessions WHERE expires_at<?").bind(time),
     db.prepare("DELETE FROM desktop_sessions WHERE expires_at<?").bind(time),
-    db.prepare("DELETE FROM desktop_links WHERE expires_at<?").bind(time),
     db.prepare("DELETE FROM oauth_states WHERE expires_at<?").bind(time),
     db
       .prepare("DELETE FROM email_sign_in_challenges WHERE expires_at<=?")
@@ -80,7 +90,23 @@ export async function expireAuthState(db: D1Database) {
     db
       .prepare("DELETE FROM checkout_attempts WHERE bucket<?")
       .bind(Math.floor(Date.now() / 1800000) - 336),
-  ]);
+  ];
+  // The shared ten-minute cron alternates expired desktop requests to keep its D1 query budget.
+  // Both link endpoints check expiration at exchange time.
+  if (Math.floor(scheduledTime / 600_000) % 2 === 0) {
+    await db.batch([
+      ...common,
+      db.prepare("DELETE FROM desktop_links WHERE expires_at<?").bind(time),
+    ]);
+  } else {
+    await batchWithDesktopFlowCleanup(
+      db,
+      common,
+      db
+        .prepare("DELETE FROM desktop_auth_flows WHERE expires_at<=?")
+        .bind(time),
+    );
+  }
 }
 jobAdmin.use("*", requireAdmin);
 jobAdmin.post("/sources", async (c) => {
