@@ -41,6 +41,7 @@ import { openAccountTerminal, openTerminal, providerStatus } from "./providers.t
 import { isNamedProvider, providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
 import { TOOLBOX } from "./toolbox.ts";
 import { createAccountClient } from "./account.ts";
+import { createPlugins } from "./plugins.ts";
 
 /** The public Arcex research library. Search needs no key. */
 const RESEARCH_MCP = "https://api.arcex.dev/public/mcp";
@@ -1399,7 +1400,37 @@ export function createEngine(
     threads.delete(thread.id);
   }
 
+  const plugins = createPlugins({
+    dataDir: about.dataDir, db, settings: () => settings, projectOf,
+    withProject(project, action) {
+      return withFileOperation([project.cwd], () => {
+        projectOf(project.id);
+        return action();
+      });
+    },
+    saveConnector: (connector) => { handlers["connectors.save"]({ connector }); },
+    removeConnector: (id) => { handlers["connectors.remove"]({ id }); },
+  });
+
+  function requirePluginAccess() {
+    if (!canRun()) throw new Error("Sign in to Arcex to manage plugins.");
+  }
+
   const handlers: { [M in Exclude<Method, "storage.backups" | "storage.restore">]: (params: Requests[M]["params"]) => Promise<Requests[M]["result"]> | Requests[M]["result"] } = {
+    "plugin.search": (params) => plugins.search(params),
+    "plugin.installed": (params) => plugins.installed(params),
+    "plugin.install"(params) {
+      requirePluginAccess();
+      return plugins.install(params);
+    },
+    "plugin.update"(params) {
+      requirePluginAccess();
+      return plugins.update(params.installationId);
+    },
+    "plugin.remove"(params) {
+      requirePluginAccess();
+      return plugins.remove(params.installationId);
+    },
     "account.status": account.status,
     "account.start": account.start,
     "account.finish": account.finish,

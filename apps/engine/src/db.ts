@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Copy } from "./worktrees.ts";
 import path from "node:path";
+import type { ManagedPlugin } from "./plugins.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { Item, Project, ProjectCommand, QueuedMessage, Settings, Thread, Schedule, TimelinePage } from "@arcex/contracts";
 
@@ -52,6 +53,7 @@ export function openDb(dataDir: string) {
     );
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS managed_plugins (id TEXT PRIMARY KEY, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS usage (
       at INTEGER NOT NULL, provider TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL,
       seconds INTEGER NOT NULL, input INTEGER, output INTEGER, total INTEGER
@@ -144,6 +146,15 @@ export function openDb(dataDir: string) {
     },
     schedules(): Schedule[] {
       return db.prepare("SELECT json FROM schedules").all().map((row) => JSON.parse(row.json as string) as Schedule);
+    },
+    managedPlugins(): ManagedPlugin[] {
+      return db.prepare("SELECT json FROM managed_plugins ORDER BY rowid").all().map((row) => JSON.parse(row.json as string) as ManagedPlugin);
+    },
+    saveManagedPlugin(plugin: ManagedPlugin) {
+      db.prepare("INSERT INTO managed_plugins (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json").run(plugin.id, JSON.stringify(plugin));
+    },
+    removeManagedPlugin(id: string) {
+      db.prepare("DELETE FROM managed_plugins WHERE id = ?").run(id);
     },
     saveSchedule(schedule: Schedule) {
       db.prepare("INSERT INTO schedules (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json").run(schedule.id, JSON.stringify(schedule));
