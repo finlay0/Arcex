@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Schedule, ScheduleWhen } from "@arcex/contracts";
+import { isRecord } from "./steps.ts";
+import { runFile } from "./run.ts";
 
 /**
  * Prompts that run on a schedule. Finlay chose (November 22) to have them run even when Arcex is closed: each schedule
@@ -19,7 +20,7 @@ const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
 export function cleanWhen(raw: unknown): ScheduleWhen {
-  const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const input = isRecord(raw) ? raw : {};
   if (input.kind === "hourly") {
     const every = Number(input.every);
     if (!Number.isInteger(every) || every < 1 || every > 12) throw new Error("run it every 1 to 12 hours");
@@ -42,7 +43,7 @@ export function nextRun(when: ScheduleWhen, from: number, anchor: number): numbe
     const step = when.every * 3_600_000;
     return anchor + Math.max(1, Math.ceil((from - anchor + 1) / step)) * step;
   }
-  const [hours, minutes] = when.time.split(":").map(Number) as [number, number];
+  const [hours = 0, minutes = 0] = when.time.split(":").map(Number);
   const day = new Date(from);
   for (let offset = 0; offset < 8; offset++) {
     const at = new Date(day.getFullYear(), day.getMonth(), day.getDate() + offset, hours, minutes, 0, 0);
@@ -101,16 +102,7 @@ export function taskXml(schedule: Schedule, launch: Launch): string {
 `;
 }
 
-function schtasks(args: string[]): Promise<{ ok: boolean; output: string }> {
-  return new Promise((resolve) => {
-    const child = spawn("schtasks.exe", args, { windowsHide: true });
-    let output = "";
-    child.stdout.on("data", (chunk) => (output += chunk));
-    child.stderr.on("data", (chunk) => (output += chunk));
-    child.on("error", (error) => resolve({ ok: false, output: error.message }));
-    child.on("close", (code) => resolve({ ok: code === 0, output: output.trim() }));
-  });
-}
+const schtasks = (args: string[]) => runFile("schtasks.exe", args).then((ran) => ({ ok: ran.ok, output: `${ran.out}${ran.err}`.trim() }));
 
 /** Creates or replaces the schedule's task. Throws with the system's reason when it can't. */
 export async function saveTask(schedule: Schedule, launch: Launch): Promise<void> {
@@ -141,7 +133,7 @@ const plistDict = (entries: Record<string, number>) => `<dict>${Object.entries(e
 
 function calendar(when: ScheduleWhen): string {
   if (when.kind === "hourly") return `<key>StartInterval</key><integer>${when.every * 3600}</integer>`;
-  const [hours, minutes] = when.time.split(":").map(Number) as [number, number];
+  const [hours = 0, minutes = 0] = when.time.split(":").map(Number);
   const at = { Hour: hours, Minute: minutes };
   if (when.kind === "daily") return `<key>StartCalendarInterval</key>${plistDict(at)}`;
   const days = when.kind === "weekly" ? [when.day] : [1, 2, 3, 4, 5];
@@ -168,16 +160,7 @@ export function agentPlist(schedule: Schedule, launch: Launch): string {
 `;
 }
 
-function launchctl(args: string[]): Promise<{ ok: boolean; output: string }> {
-  return new Promise((resolve) => {
-    const child = spawn("launchctl", args);
-    let output = "";
-    child.stdout.on("data", (chunk) => (output += chunk));
-    child.stderr.on("data", (chunk) => (output += chunk));
-    child.on("error", (error) => resolve({ ok: false, output: error.message }));
-    child.on("close", (code) => resolve({ ok: code === 0, output: output.trim() }));
-  });
-}
+const launchctl = (args: string[]) => runFile("launchctl", args).then((ran) => ({ ok: ran.ok, output: `${ran.out}${ran.err}`.trim() }));
 
 const domain = () => `gui/${process.getuid?.() ?? 501}`;
 

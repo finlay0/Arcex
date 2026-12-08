@@ -94,9 +94,10 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
       try {
         await call("account.finish", callback);
       } catch (problem) {
-        if (callback.error === "use-email") setEmailEntry(true);
-        setFeedback({ text: message(problem), error: callback.error !== "cancelled" });
-        if (!callback.error) {
+        const error = "error" in callback ? callback.error : null;
+        if (error === "use-email") setEmailEntry(true);
+        setFeedback({ text: message(problem), error: error !== "cancelled" });
+        if (!error) {
           const current = await call("account.status", {}).catch(() => undefined);
           if (!current || current.signIn?.flow === signIn.flow) {
             setRetryFinish(true);

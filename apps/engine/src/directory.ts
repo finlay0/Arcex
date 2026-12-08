@@ -1,11 +1,14 @@
 // The agent directory: the official ACP registry, which lists the coding agents of every major model maker.
 // Adding one stores how to start it. npm agents run through npx at the pinned version. Binary agents are downloaded
 // over HTTPS, checked against the registry's checksum when it gives one, and unpacked into Arcex's data folder.
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { DirectoryAgent } from "@arcex/contracts";
+import { z } from "zod";
+import { listOf } from "./inputs.ts";
+import { isRecord } from "./steps.ts";
+import { runFile } from "./run.ts";
 
 const REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const FRESH_MS = 24 * 60 * 60 * 1000;
@@ -19,11 +22,19 @@ const FEATURED = [
 /** Already built into Arcex, so not offered again. */
 const BUILT_IN = new Set(["claude-acp", "codex-acp", "gemini", "opencode", "opencode-v2"]);
 
-type Target = { archive: string; cmd: string; args?: string[]; env?: Record<string, string>; sha256?: string };
-type Entry = {
-  id: string; name: string; version: string; description?: string; website?: string; repository?: string; icon?: string;
-  distribution: { npx?: { package: string; args?: string[]; env?: Record<string, string> }; uvx?: { package: string; args?: string[]; env?: Record<string, string> }; binary?: Record<string, Target> };
-};
+// The registry's entries, as far as Arcex reads them. An optional field in another form reads as missing.
+const optionalText = z.string().optional().catch(undefined);
+const Env = z.record(z.string(), z.string()).optional().catch(undefined);
+const Args = z.array(z.string()).optional().catch(undefined);
+const Package = z.object({ package: z.string(), args: Args, env: Env });
+const Target = z.object({ archive: z.string(), cmd: z.string(), args: Args, env: Env, sha256: optionalText });
+const Entry = z.object({
+  id: z.string().regex(/^[\w.-]{1,80}$/), name: z.string(), version: z.string(),
+  description: optionalText, website: optionalText, repository: optionalText, icon: optionalText,
+  distribution: z.object({ npx: Package.optional().catch(undefined), uvx: Package.optional().catch(undefined), binary: z.record(z.string(), Target).optional().catch(undefined) }),
+});
+type Target = z.output<typeof Target>;
+type Entry = z.output<typeof Entry>;
 
 /** How an added agent starts: a command line for the shell, plus extra environment. */
 export type Installed = { command: string; env: Record<string, string>; version: string };
@@ -40,10 +51,9 @@ function quote(value: string): string {
   return /[\s()]/.test(value) ? `"${value}"` : value;
 }
 
-function run(file: string, args: string[], cwd: string): Promise<void> {
-  return new Promise((resolve, reject) =>
-    execFile(file, args, { cwd, windowsHide: true, timeout: 180_000 }, (error) => (error ? reject(error) : resolve())),
-  );
+async function run(file: string, args: string[], cwd: string): Promise<void> {
+  const ran = await runFile(file, args, { cwd, timeout: 180_000 });
+  if (!ran.ok) throw new Error(ran.err || `${path.basename(file)} failed`);
 }
 
 export function createDirectory(dataDir: string) {
@@ -63,11 +73,11 @@ export function createDirectory(dataDir: string) {
         JSON.parse(body);
         writeFileSync(cacheFile, body);
       } catch (error) {
-        if (!existsSync(cacheFile)) throw new Error(`couldn't reach the agent directory: ${error instanceof Error ? error.message : String(error)}`);
+        if (!existsSync(cacheFile)) throw new Error(`couldn't reach the agent directory: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     }
-    const parsed = JSON.parse(readFileSync(cacheFile, "utf8")) as { agents?: Entry[] };
-    return (parsed.agents ?? []).filter((entry) => typeof entry?.id === "string" && /^[\w.-]{1,80}$/.test(entry.id) && entry.distribution);
+    const parsed: unknown = JSON.parse(readFileSync(cacheFile, "utf8"));
+    return listOf(isRecord(parsed) ? parsed.agents : undefined).flatMap((entry) => Entry.safeParse(entry).data ?? []);
   }
 
   /** What runs on this computer, preferring npx (the maker's own package manager install) over a download. */
@@ -88,7 +98,7 @@ export function createDirectory(dataDir: string) {
           name: String(entry.name).slice(0, 60),
           description: String(entry.description ?? "").slice(0, 200),
           version: String(entry.version).slice(0, 40),
-          website: typeof entry.website === "string" && /^https:\/\//.test(entry.website) ? entry.website : typeof entry.repository === "string" && /^https:\/\//.test(entry.repository) ? entry.repository : null,
+          website: typeof entry.website === "string" && entry.website.startsWith('https://') ? entry.website : typeof entry.repository === "string" && entry.repository.startsWith('https://') ? entry.repository : null,
           featured: FEATURED.includes(entry.id),
           runs: howToRun(entry),
         }))
@@ -101,13 +111,15 @@ export function createDirectory(dataDir: string) {
       if (!entry) throw new Error("that agent isn't in the directory");
       const kind = howToRun(entry);
       if (kind === "npx" || kind === "uvx") {
-        const spec = entry.distribution[kind]!;
+        const spec = entry.distribution[kind];
+        if (!spec) throw new Error(`${entry.name} has no build for this computer yet`);
         const runner = kind === "npx" ? "npx -y" : "uvx";
         return { name: entry.name, version: entry.version, env: spec.env ?? {}, command: [runner, quote(spec.package), ...(spec.args ?? []).map(quote)].join(" ") };
       }
       if (kind !== "binary") throw new Error(`${entry.name} has no build for this computer yet`);
-      const target = entry.distribution.binary![platformKey()]!;
-      if (!/^https:\/\//.test(target.archive)) throw new Error("the download isn't over HTTPS");
+      const target = entry.distribution.binary?.[platformKey()];
+      if (!target) throw new Error(`${entry.name} has no build for this computer yet`);
+      if (!target.archive.startsWith('https://')) throw new Error("the download isn't over HTTPS");
       const dir = path.join(agentsDir, entry.id, entry.version.replace(/[^\w.-]/g, "_"));
       const cmd = path.resolve(dir, target.cmd);
       if (!cmd.startsWith(dir + path.sep)) throw new Error("the directory entry points outside its folder");
@@ -144,7 +156,7 @@ export function createDirectory(dataDir: string) {
       const file = path.join(iconsDir, `${id}.svg`);
       if (!existsSync(file)) {
         const entry = (await entries()).find((candidate) => candidate.id === id);
-        if (!entry?.icon || !/^https:\/\/cdn\.agentclientprotocol\.com\//.test(entry.icon)) return null;
+        if (!entry?.icon || !entry.icon.startsWith('https://cdn.agentclientprotocol.com/')) return null;
         try {
           const response = await fetch(entry.icon, { signal: AbortSignal.timeout(10_000) });
           const body = response.ok ? await response.text() : "";

@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
 import type { PlanUsage, PlanUsageWindow, Settings, UsageLimit } from "@arcex/contracts";
 import { agentList, antigravityExecutable } from "./agents.ts";
-import { readCodexPlan } from "./codexLimits.ts";
+import { readCodexPlan, windowLabel } from "./codexLimits.ts";
 import { providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
 import { vendorCli } from "./vendorCli.ts";
+import { isRecord } from "./steps.ts";
+import { runFile } from "./run.ts";
 
 type Reading = Pick<PlanUsage, "status" | "windows" | "message" | "workspace" | "resets"> & { codexLimit?: UsageLimit };
 type Cache = { result?: PlanUsage; good?: PlanUsage; pending?: Promise<PlanUsage>; attemptedAt?: number; codexLimit?: UsageLimit };
@@ -13,13 +14,8 @@ const CLAUDE_FRESH_FOR = 4 * 60_000;
 const KEEP_LAST_FOR = 24 * 60 * 60_000;
 const nativeClaude = "Run /usage in Claude Code to see all current windows.";
 
-function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout = 10_000): Promise<{ output: string; ok: boolean }> {
-  return new Promise((resolve) => {
-    execFile(file, args, { cwd, env, windowsHide: true, timeout, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-      resolve({ output: stdout || stderr, ok: !error });
-    });
-  });
-}
+const run = (file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout = 10_000) =>
+  runFile(file, args, { cwd, env, timeout, maxBuffer: 1024 * 1024 }).then((ran) => ({ output: ran.out || ran.err, ok: ran.ok }));
 
 type AgBucket = { id?: string; name?: string; window?: string; remaining_fraction?: number; remaining_amount?: number; reset_time?: string; disabled?: boolean };
 type AgResult = {
@@ -46,7 +42,7 @@ export function antigravityWindows(result: AgResult): PlanUsageWindow[] {
       const remainingAmount = typeof amount === "number" && Number.isFinite(amount) && amount >= 0 ? amount : null;
       if (remainingPercent === null && resetsAt === null && remainingAmount === null) return [];
       const bucketName = typeof bucket.name === "string" && /^[\p{L}\p{N} ()._-]{1,80}$/u.test(bucket.name) ? bucket.name : "Quota";
-      const label = bucket.window === "5h" ? "5-hour" : bucket.window === "weekly" ? "Weekly" : bucketName;
+      const label = windowLabel(bucket.window, bucketName);
       const groupName = typeof name === "string" && /^[\p{L}\p{N} ()._-]{1,80}$/u.test(name) ? name : undefined;
       const detail = [groupName, remainingAmount === null ? undefined : `${remainingAmount} remaining`].filter(Boolean).join(" · ");
       return [{ label, remainingPercent, resetsAt, detail }];
@@ -65,7 +61,7 @@ async function readAntigravity(cwd: string, env: NodeJS.ProcessEnv): Promise<Rea
   }
   const windows = ok && result ? antigravityWindows(result) : [];
   const resets = mentionedResets(output);
-  if (windows.length) return { status: "available", windows, ...(resets ? { resets } : {}) };
+  if (windows.length > 0) return { status: "available", windows, ...(resets ? { resets } : {}) };
   if (/not (?:logged|signed) in|please (?:log|sign) in|authentication required|no credentials/i.test(typeof result?.error === "string" ? result.error : output)) {
     return { status: "signed-out", windows: [], message: "Sign in to Antigravity to check its plan limits." };
   }
@@ -80,7 +76,7 @@ export function claudeReset(text: string, now = Date.now()): number | null {
   if (!match) return null;
   const [, month, day, hour, minute, half] = match;
   const date = new Date(now);
-  let hours = Number(hour) % 12 + (half!.toLowerCase() === "pm" ? 12 : 0);
+  let hours = Number(hour) % 12 + (half?.toLowerCase() === "pm" ? 12 : 0);
   if (hours > 23) hours = 0;
   date.setHours(hours, Number(minute ?? 0), 0, 0);
   if (month) {
@@ -101,7 +97,7 @@ export function claudeWindows(report: string, now = Date.now()): PlanUsageWindow
     const [, kind, group, used, reset] = match;
     const usedPercent = Math.max(0, Math.min(100, Number(used)));
     windows.push({
-      label: kind!.toLowerCase() === "session" ? "5-hour" : "Weekly",
+      label: windowLabel(kind, "Weekly"),
       remainingPercent: 100 - usedPercent,
       resetsAt: reset ? claudeReset(reset, now) : null,
       ...(group && /^[\p{L}\p{N} ._-]+$/u.test(group) ? { detail: group.charAt(0).toUpperCase() + group.slice(1) } : {}),
@@ -128,11 +124,12 @@ async function readClaude(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading>
   const { output } = await run(cli, ["auth", "status"], cwd, env);
   let plan: string | null = null;
   try {
-    const auth = JSON.parse(output) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: unknown };
+    const parsed: unknown = JSON.parse(output);
+    const auth = isRecord(parsed) ? parsed : {};
     // The plan names the account (Max, Pro). The organisation name is left out, as it often holds an email address.
-    if (typeof auth?.subscriptionType === "string" && PLAN_WORD.test(auth.subscriptionType)) plan = auth.subscriptionType;
-    if (auth?.loggedIn === false) return { status: "signed-out", windows: [], message: "Sign in to this Claude account to check its plan limits." };
-    if (auth?.loggedIn === true && auth.authMethod && auth.authMethod !== "claude.ai") {
+    if (typeof auth.subscriptionType === "string" && PLAN_WORD.test(auth.subscriptionType)) plan = auth.subscriptionType;
+    if (auth.loggedIn === false) return { status: "signed-out", windows: [], message: "Sign in to this Claude account to check its plan limits." };
+    if (auth.loggedIn === true && typeof auth.authMethod === "string" && auth.authMethod !== "" && auth.authMethod !== "claude.ai") {
       return { status: "unsupported", windows: [], message: "This Claude sign-in does not report Claude subscription windows." };
     }
   } catch {
@@ -141,11 +138,12 @@ async function readClaude(cwd: string, env: NodeJS.ProcessEnv): Promise<Reading>
   // Claude Code's own /usage command, run on its own: it answers locally, without a model call or any tokens.
   const { output: usage } = await run(cli, ["-p", "/usage", "--output-format", "json"], cwd, env, 90_000);
   try {
-    const report = JSON.parse(usage.slice(usage.indexOf("{"))) as { local_command?: unknown; result?: unknown; num_turns?: unknown };
+    const parsed: unknown = JSON.parse(usage.slice(usage.indexOf("{")));
+    const report = isRecord(parsed) ? parsed : {};
     if (report.local_command === "usage" && typeof report.result === "string") {
       const windows = claudeWindows(report.result);
       const resets = mentionedResets(report.result);
-      if (windows.length) return { status: "available", windows, ...(plan ? { workspace: { name: null, plan } } : {}), ...(resets ? { resets } : {}) };
+      if (windows.length > 0) return { status: "available", windows, ...(plan ? { workspace: { name: null, plan } } : {}), ...(resets ? { resets } : {}) };
       if (/api key|console|pay as you go/i.test(report.result)) return { status: "unsupported", windows: [], message: "This Claude sign-in does not have subscription windows." };
     }
   } catch {
@@ -196,11 +194,11 @@ export function createPlanUsage(dataDir: string) {
       }
       if (reading.status === "unavailable" && entry.good && checkedAt - entry.good.checkedAt < KEEP_LAST_FOR) {
         const windows = entry.good.windows.filter((window) => window.resetsAt === null || window.resetsAt > checkedAt);
-        if (windows.length) result = { ...entry.good, status: "stale", windows, message: "The latest check failed. Showing the last reported limits." };
+        if (windows.length > 0) result = { ...entry.good, status: "stale", windows, message: "The latest check failed. Showing the last reported limits." };
       }
       if (provider === "claude" && result.status === "unavailable") {
         const windows = [...(claude.get(agentId)?.values() ?? [])].filter((window) => checkedAt - window.at < KEEP_LAST_FOR && (window.resetsAt === null || window.resetsAt > checkedAt));
-        if (windows.length) result = {
+        if (windows.length > 0) result = {
           ...result,
           status: "stale",
           checkedAt: Math.min(...windows.map((window) => window.at)),
@@ -229,7 +227,7 @@ export function createPlanUsage(dataDir: string) {
     observeClaude(agentId: string, kind: string, limit: UsageLimit) {
       if (!/^[a-z0-9_]{1,64}$/i.test(kind) || (limit.used === null && limit.resetsAt === null)) return;
       const windows = claude.get(agentId) ?? new Map();
-      const label = kind === "five_hour" ? "5-hour" : kind === "seven_day" ? "Weekly" : kind === "overage" ? "Extra usage" : kind.replaceAll("_", " ");
+      const label = kind === "overage" ? "Extra usage" : windowLabel(kind, kind.replaceAll("_", " "));
       windows.set(kind, { label, resetsAt: limit.resetsAt, remainingPercent: limit.used === null ? null : (1 - limit.used) * 100, at: limit.at });
       claude.set(agentId, windows);
       const entry = cache.get(agentId);

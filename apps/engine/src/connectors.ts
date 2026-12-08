@@ -2,56 +2,32 @@ import type * as acp from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Connector } from "@arcex/contracts";
+import type { Connector, Params } from "@arcex/contracts";
 
 /**
  * MCP servers the user added in Settings › Connectors. Arcex hands them to each agent when a session starts; the agent
  * runs or reaches them itself, as it would from its own settings.
  */
 
-const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
-const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
-const HEADER = /^[A-Za-z0-9-]{1,100}$/;
 const RESERVED = new Set(["arcex", "arcex-research"]);
 export const MAX_CONNECTORS = 30;
 
-type Pair = { name: string; value: string };
+/** A connector as the client sends it, or as an import found it: the id and switches may still be missing. */
+export type ConnectorDraft = Params<"connectors.save">["connector"];
+/** What a connector runs or reaches, without where it is used. */
+export type ConnectorSetup = Connector extends infer C ? (C extends unknown ? Omit<C, "id" | "scope" | "on"> : never) : never;
 
-function pairs(raw: unknown, pattern: RegExp, what: string): Pair[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > 20) throw new Error(`at most 20 ${what}`);
-  return raw.map((entry) => {
-    const name = String((entry as Pair)?.name ?? "").trim();
-    const value = String((entry as Pair)?.value ?? "");
-    if (!pattern.test(name)) throw new Error(`"${name.slice(0, 40)}" isn't a valid ${what.replace(/s$/, "")} name`);
-    if (value.length > 4000) throw new Error(`the value of ${name} is too long`);
-    return { name, value };
-  });
-}
-
-/** Checks a connector from the client and returns a clean copy. */
-export function cleanConnector(raw: unknown, others: Connector[], projectIds: Set<string>): Connector {
-  if (!raw || typeof raw !== "object") throw new Error("invalid connector");
-  const input = raw as Partial<Connector>;
-  const id = typeof input.id === "string" && /^[\w-]{1,60}$/.test(input.id) ? input.id : crypto.randomUUID();
-  const name = String(input.name ?? "").trim();
-  if (!NAME.test(name)) throw new Error("name it with letters, numbers, dashes or underscores, up to 40 characters");
+/** Checks what the schema can't: a free name for its scope, a real project, and a command that splits into words. */
+export function cleanConnector(input: ConnectorDraft, others: Connector[], projectIds: Set<string>): Connector {
+  const id = input.id ?? crypto.randomUUID();
+  const { name, scope } = input;
   if (RESERVED.has(name.toLowerCase())) throw new Error(`"${name}" is Arcex's own connector. Choose another name`);
-  const scope = input.scope === "all" || (typeof input.scope === "string" && projectIds.has(input.scope)) ? input.scope : null;
-  if (!scope) throw new Error("choose where to use it");
+  if (scope !== "all" && !projectIds.has(scope)) throw new Error("choose where to use it");
   const overlapping = others.find((other) => other.id !== id && other.name.toLowerCase() === name.toLowerCase() && (other.scope === "all" || scope === "all" || other.scope === scope));
   if (overlapping) throw new Error(`a connector named ${name} is already used there`);
-  const on = input.on !== false;
-  if (input.kind === "web") {
-    const url = new URL(String(input.url ?? "").trim());
-    if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("the address must start with https:// or http://");
-    return { id, name, scope, on, kind: "web", url: url.href, headers: pairs(input.headers, HEADER, "headers") };
-  }
-  if (input.kind !== "command") throw new Error("choose a command or a web address");
-  const line = String(input.command ?? "").trim();
-  if (!line || line.length > 2000) throw new Error("enter the command that starts the server");
-  if (!splitCommand(line).length) throw new Error("enter the command that starts the server");
-  return { id, name, scope, on, kind: "command", command: line, env: pairs(input.env, VARIABLE, "variables") };
+  if (input.kind === "web") return { ...input, id, url: new URL(input.url).href };
+  if (splitCommand(input.command).length === 0) throw new Error("enter the command that starts the server");
+  return { ...input, id };
 }
 
 /** Splits a command line into words, keeping "quoted parts" together. Backslashes stay as typed, for Windows paths. */
@@ -90,8 +66,8 @@ export function connectorServers(list: Connector[], projectId: string): acp.McpS
     .filter((connector) => connector.on && (connector.scope === "all" || connector.scope === projectId))
     .map((connector): acp.McpServer =>
       connector.kind === "web"
-        ? { type: "http", name: connector.name, url: connector.url!, headers: connector.headers ?? [] }
-        : { name: connector.name, ...launch(connector.command!), env: connector.env ?? [] },
+        ? { type: "http", name: connector.name, url: connector.url, headers: connector.headers }
+        : { name: connector.name, ...launch(connector.command), env: connector.env },
     );
 }
 
@@ -100,10 +76,11 @@ export function connectorClient(connector: Connector): { client: Client; transpo
   let stderr = "";
   const transport =
     connector.kind === "web"
-      ? new StreamableHTTPClientTransport(new URL(connector.url!), { requestInit: { headers: Object.fromEntries((connector.headers ?? []).map((h) => [h.name, h.value])) } })
+      ? new StreamableHTTPClientTransport(new URL(connector.url), { requestInit: { headers: Object.fromEntries(connector.headers.map((h) => [h.name, h.value])) } })
       : (() => {
-          const { command, args } = launch(connector.command!);
-          const env = { ...(process.env as Record<string, string>), ...Object.fromEntries((connector.env ?? []).map((v) => [v.name, v.value])) };
+          const { command, args } = launch(connector.command);
+          const inherited = Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined);
+          const env = Object.fromEntries([...inherited, ...connector.env.map((v) => [v.name, v.value] as const)]);
           const stdio = new StdioClientTransport({ command, args, env, stderr: "pipe" });
           stdio.stderr?.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2000)));
           return stdio;
@@ -124,7 +101,7 @@ export async function testConnector(connector: Connector): Promise<{ tools: stri
     return { tools: listed.tools.map((tool) => tool.name).slice(0, 200) };
   } catch (error) {
     const reason = errors().trim().split(/\r?\n/).filter(Boolean).pop() || (error instanceof Error ? error.message : String(error));
-    throw new Error(`${connector.name} didn't start: ${reason.slice(0, 300)}`);
+    throw new Error(`${connector.name} didn't start: ${reason.slice(0, 300)}`, { cause: error });
   } finally {
     clearTimeout(timer);
     await client.close().catch(() => {});

@@ -34,7 +34,8 @@ function gitGrep(cwd: string, query: string, matchCase: boolean): Promise<{ matc
           child.kill();
           return;
         }
-        matches.push({ path: found[1]!, line: Number(found[2]), text: clip(found[3]!) });
+        const [, file = "", lineNumber = "", text = ""] = found;
+        matches.push({ path: file, line: Number(lineNumber), text: clip(text) });
       }
     });
     child.on("error", () => {
@@ -44,7 +45,7 @@ function gitGrep(cwd: string, query: string, matchCase: boolean): Promise<{ matc
     child.on("close", (code) => {
       clearTimeout(timer);
       // 1 means nothing found; anything else (not a repository, Git missing) falls back to walking the folder.
-      resolve(code === 0 || code === 1 || truncated || matches.length ? { matches, truncated } : null);
+      resolve(code === 0 || code === 1 || truncated || matches.length > 0 ? { matches, truncated } : null);
     });
   });
 }
@@ -55,8 +56,7 @@ async function walk(root: string, query: string, matchCase: boolean): Promise<{ 
   const started = Date.now();
   let files = 0;
   const queue = [""];
-  while (queue.length) {
-    const dir = queue.shift()!;
+  for (const dir of queue) {
     const entries = await readdir(path.join(root, dir), { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       const relative = dir ? `${dir}/${entry.name}` : entry.name;
@@ -67,7 +67,7 @@ async function walk(root: string, query: string, matchCase: boolean): Promise<{ 
       if (!entry.isFile() || ++files > 20_000 || Date.now() - started > 10_000) return { matches, truncated: true };
       const full = path.join(root, relative);
       const size = (await stat(full).catch(() => null))?.size ?? 0;
-      if (!size || size > 1024 * 1024) continue;
+      if (size === 0 || size > 1024 * 1024) continue;
       const handle = await open(full, "r").catch(() => null);
       if (!handle) continue;
       try {
@@ -75,8 +75,7 @@ async function walk(root: string, query: string, matchCase: boolean): Promise<{ 
         await handle.read(buffer, 0, size, 0);
         if (buffer.subarray(0, 8000).includes(0)) continue;
         const lines = buffer.toString("utf8").split(/\r?\n/);
-        for (let index = 0; index < lines.length; index++) {
-          const line = lines[index]!;
+        for (const [index, line] of lines.entries()) {
           if (!(matchCase ? line : line.toLowerCase()).includes(needle)) continue;
           if (matches.length >= MAX) return { matches, truncated: true };
           matches.push({ path: relative, line: index + 1, text: clip(line) });

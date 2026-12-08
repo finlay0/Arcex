@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { frontMatter } from "./skills.ts";
 
 type TreeItem = { path: string; mode: string; type: string; sha: string; size?: number };
 type SkillTree = { commit: string; tree: TreeItem[] };
@@ -22,12 +23,13 @@ function safePath(path: string): boolean {
   return path.length <= 250 && path.split("/").every((piece) => piece && !/^[.]\.?$|[. ]$|[\x00-\x1f\x7f<>:"\\|?*]|^\.git$/i.test(piece) && !WINDOWS_RESERVED.test(piece));
 }
 
-async function boundedFetch(url: string, limit: number, fetcher: typeof fetch, accept?: string): Promise<Buffer> {
+/** A public download of at most `limit` bytes, without cookies or redirects. `what` names it in errors. */
+export async function fetchCapped(fetcher: typeof fetch, url: string | URL, limit: number, { accept, timeout = 12_000, what = "The skill source" }: { accept?: string; timeout?: number; what?: string } = {}): Promise<Buffer> {
   const response = await fetcher(url, {
     headers: accept ? { Accept: accept } : undefined, redirect: "error", credentials: "omit",
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(timeout),
   });
-  if (!response.ok || !response.body) throw new Error("GitHub could not provide the public skill files.");
+  if (!response.ok || !response.body) throw new Error(`${what} could not be downloaded.`);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -37,7 +39,7 @@ async function boundedFetch(url: string, limit: number, fetcher: typeof fetch, a
     size += value.byteLength;
     if (size > limit) {
       await reader.cancel();
-      throw new Error("The skill source exceeds the download limit.");
+      throw new Error(`${what} exceeds the download limit.`);
     }
     chunks.push(value);
   }
@@ -46,7 +48,7 @@ async function boundedFetch(url: string, limit: number, fetcher: typeof fetch, a
 async function readTree(repository: string, fetcher: typeof fetch, ref = "HEAD"): Promise<SkillTree> {
   if (!pluginSkillRepository(repository)) throw new Error("Invalid GitHub repository name.");
   const url = `https://api.github.com/repos/${repository}/git/trees/${encodeURIComponent(ref)}?recursive=1`;
-  const body = await boundedFetch(url, MAX_TREE, fetcher, "application/vnd.github+json");
+  const body = await fetchCapped(fetcher, url, MAX_TREE, { accept: "application/vnd.github+json" });
   const data = JSON.parse(body.toString("utf8"));
   if (data.truncated !== false || typeof data.sha !== "string" || !SHA.test(data.sha) || !Array.isArray(data.tree)) {
     throw new Error("GitHub did not return the complete public skill source.");
@@ -61,7 +63,7 @@ function skillCandidates(repository: string, tree: TreeItem[]) {
   for (const file of tree) {
     if (!normalFile(file) || !safePath(file.path) || !/(?:^|\/)SKILL\.md$/.test(file.path)) continue;
     const folder = file.path.slice(0, -"SKILL.md".length).replace(/\/$/, "");
-    const basename = folder.split("/").at(-1) || repository.split("/")[1]!;
+    const basename = folder.split("/").at(-1) || (repository.split("/")[1] ?? "");
     if (folder.split("/").some((part) => part.startsWith(".") &&
           ![".agent", ".agents", ".claude", ".codex", ".gemini", ".opencode", ".github", ".cursor"].includes(part)) ||
         !PLUGIN_SKILL_SLUG.test(basename)) continue;
@@ -71,9 +73,8 @@ function skillCandidates(repository: string, tree: TreeItem[]) {
 }
 
 function canonicalSkillName(text: string): string | undefined {
-  const frontMatter = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
-  const line = /^name:[ \t]*["']?([a-z\d][a-z\d_.-]{0,127})["']?[ \t]*(?:#.*)?\r?$/mi.exec(frontMatter ?? "");
-  return line?.[1];
+  const { name } = frontMatter(text);
+  return name !== undefined && PLUGIN_SKILL_SLUG.test(name) ? name : undefined;
 }
 
 async function readAsset(repository: string, commit: string, file: TreeItem, fetcher: typeof fetch) {
@@ -81,7 +82,7 @@ async function readAsset(repository: string, commit: string, file: TreeItem, fet
   if (typeof file.size !== "number" || file.size < 0 || !Number.isInteger(file.size) || !SHA.test(file.sha)) {
     throw new Error("GitHub did not provide a verifiable skill file.");
   }
-  const data = await boundedFetch(`https://raw.githubusercontent.com/${repository}/${commit}/${path}`, file.size, fetcher);
+  const data = await fetchCapped(fetcher, `https://raw.githubusercontent.com/${repository}/${commit}/${path}`, file.size);
   const sha = createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
   if (data.length !== file.size || sha !== file.sha) throw new Error("The skill source changed during download.");
   return data;
@@ -116,8 +117,9 @@ export async function loadPluginSkill(repository: string, slug: string, fetcher:
   const snapshot = await readTree(repository, fetcher);
   const { commit, tree } = snapshot;
   const match = (await readSkillNames(repository, snapshot, fetcher)).filter((item) => item.slug === slug);
-  if (match.length !== 1) throw new Error("The public repository does not contain a unique folder for this skill.");
-  const folder = match[0]!.path;
+  const [only] = match;
+  if (match.length !== 1 || !only) throw new Error("The public repository does not contain a unique folder for this skill.");
+  const folder = only.path;
   const prefix = folder ? `${folder}/` : "";
   const assets = tree.filter((file) => file.path.startsWith(prefix) && file.type !== "tree");
   if (assets.length > MAX_FILES) throw new Error("The skill contains too many files to install.");

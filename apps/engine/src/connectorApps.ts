@@ -4,6 +4,7 @@
 // browser sign-in keeps its token with the agent, so Arcex can't fetch its pages; its steps stay plain.
 import type { Connector, ConnectorAppPage } from "@arcex/contracts";
 import { connectorClient } from "./connectors.ts";
+import { isRecord } from "./steps.ts";
 
 type Open = { client: ReturnType<typeof connectorClient>["client"]; idle?: NodeJS.Timeout; ready: Promise<void> };
 type ToolInfo = { name: string; uri: string | null; app: boolean; inputSchema?: unknown; description?: string };
@@ -14,7 +15,7 @@ const MIME = "text/html;profile=mcp-app";
 const opens = new Map<string, Open>();
 const toolLists = new Map<string, { at: number; tools: ToolInfo[] }>();
 
-const keyOf = (connector: Connector) => JSON.stringify([connector.id, connector.kind, connector.url, connector.command, connector.headers, connector.env]);
+const keyOf = (connector: Connector) => JSON.stringify(connector);
 
 function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -43,15 +44,15 @@ async function clientFor(connector: Connector) {
 
 /** The page a tool names, current form (`_meta.ui.resourceUri`) or the older one (`_meta["ui/resourceUri"]`). */
 function pageOf(meta: unknown): string | null {
-  if (!meta || typeof meta !== "object") return null;
-  const record = meta as Record<string, unknown>;
-  const ui = record.ui && typeof record.ui === "object" ? (record.ui as Record<string, unknown>) : {};
-  const uri = typeof ui.resourceUri === "string" ? ui.resourceUri : typeof record["ui/resourceUri"] === "string" ? (record["ui/resourceUri"] as string) : null;
+  if (!isRecord(meta)) return null;
+  const ui = isRecord(meta.ui) ? meta.ui : {};
+  const older = meta["ui/resourceUri"];
+  const uri = typeof ui.resourceUri === "string" ? ui.resourceUri : typeof older === "string" ? older : null;
   return uri && uri.startsWith("ui://") && uri.length < 500 ? uri : null;
 }
 const appCallable = (meta: unknown) => {
-  const ui = meta && typeof meta === "object" ? (meta as { ui?: { visibility?: unknown } }).ui : undefined;
-  return !Array.isArray(ui?.visibility) || ui.visibility.includes("app");
+  const ui = isRecord(meta) && isRecord(meta.ui) ? meta.ui : {};
+  return !Array.isArray(ui.visibility) || ui.visibility.includes("app");
 };
 
 /** The connector's tools and the page each names. Remembered for ten minutes. */

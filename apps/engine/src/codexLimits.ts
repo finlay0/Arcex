@@ -1,11 +1,27 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import type { PlanUsage, PlanUsageWindow, ResetOutcome, UsageLimit } from "@arcex/contracts";
+import { z } from "zod";
+import { listOf } from "./inputs.ts";
+import { isRecord } from "./steps.ts";
 import { vendorCli } from "./vendorCli.ts";
+import { cliLaunch } from "./run.ts";
 
-type Window = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null };
-type Snapshot = { limitId?: string; limitName?: string | null; primary?: Window | null; secondary?: Window | null; rateLimitReachedType?: string | null };
-type Report = { rateLimits?: Snapshot; rateLimitsByLimitId?: Record<string, Snapshot> | null };
+// Codex's account replies. A field in an unexpected form reads as missing, so the rest still counts.
+const num = z.number().optional().catch(undefined);
+const str = z.string().optional().catch(undefined);
+const LimitWindow = z.object({ usedPercent: num, windowDurationMins: num, resetsAt: num }).optional().catch(undefined);
+const Snapshot = z.object({ limitId: str, limitName: str, primary: LimitWindow, secondary: LimitWindow, rateLimitReachedType: str });
+const Report = z.object({
+  rateLimits: Snapshot.optional().catch(undefined),
+  rateLimitsByLimitId: z.record(z.string(), Snapshot).optional().catch(undefined),
+  rateLimitResetCredits: z.unknown().optional(),
+});
+type Report = z.output<typeof Report>;
+const Account = z.object({
+  account: z.object({ type: str, workspaceName: z.unknown(), planType: z.unknown() }).nullable().optional().catch(undefined),
+  requiresOpenaiAuth: z.boolean().optional().catch(undefined),
+});
 type Reading = Pick<PlanUsage, "status" | "windows" | "message" | "workspace" | "resets"> & { codexLimit?: UsageLimit };
 
 /** The ChatGPT workspace and plan from Codex's account/read, kept short and plain. */
@@ -31,13 +47,21 @@ function codexScript(): string | null {
   }
 }
 
-function windowLabel(minutes: number | null | undefined, fallback: string): string {
-  if (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes <= 0) return fallback;
-  if (minutes === 7 * 24 * 60) return "Weekly";
-  if (minutes % 1440 === 0) return `${minutes / 1440}-day`;
-  if (minutes % 60 === 0) return `${minutes / 60}-hour`;
-  return `${minutes}-minute`;
+/**
+ * A plan window's name, from its length in minutes (Codex) or the name its maker gives it: "5h", "session" or
+ * "five_hour" for the 5-hour window, "weekly", "week" or "seven_day" for the weekly one.
+ */
+export function windowLabel(kind: unknown, fallback: string): string {
+  if (typeof kind === "string") return /^(?:5h|session|five_hour)$/i.test(kind) ? "5-hour" : /^(?:weekly|week|seven_day)$/i.test(kind) ? "Weekly" : fallback;
+  if (typeof kind !== "number" || !Number.isSafeInteger(kind) || kind <= 0) return fallback;
+  if (kind === 7 * 24 * 60) return "Weekly";
+  if (kind % 1440 === 0) return `${kind / 1440}-day`;
+  if (kind % 60 === 0) return `${kind / 60}-hour`;
+  return `${kind}-minute`;
 }
+
+/** The limit badge's window for a plan window's name. */
+export const limitWindow = (label: string): UsageLimit["window"] => (label === "5-hour" ? "five_hour" : label === "Weekly" ? "weekly" : "other");
 
 export function codexWindows(report: Report | undefined): PlanUsageWindow[] {
   const snapshots = Object.entries(report?.rateLimitsByLimitId ?? {});
@@ -75,7 +99,7 @@ function codexLimit(report: Report | undefined): UsageLimit | undefined {
   const used = (100 - tightest.remainingPercent) / 100;
   return {
     status: main.rateLimitReachedType || used >= 1 ? "reached" : used >= 0.8 ? "warning" : "ok",
-    window: tightest.window.label === "5-hour" ? "five_hour" : tightest.window.label === "Weekly" ? "weekly" : "other",
+    window: limitWindow(tightest.window.label),
     used,
     resetsAt: tightest.window.resetsAt,
     at: Date.now(),
@@ -92,16 +116,11 @@ function withCodex<T>(env: NodeJS.ProcessEnv, cwd: string, named: boolean, fallb
   return (async () => {
     const script = named ? null : codexScript();
     const own = script ? null : await vendorCli("codex");
-    if (!script && !own) return null;
+    const program = script ? process.execPath : own;
+    if (program === null) return null;
+    const launch = script ? { file: program, args: [script, "app-server"], options: { env, windowsVerbatimArguments: false } } : cliLaunch(program, ["app-server"], env);
     return new Promise<T>((resolve) => {
-      const shim = own && process.platform === "win32" && /\.cmd$/i.test(own) ? own : null;
-      const command = script ? process.execPath : shim ? "cmd.exe" : own!;
-      const args = script ? [script, "app-server"] : shim
-        ? ["/d", "/s", "/v:off", "/c", '""%ARCEX_CODEX_EXECUTABLE%" app-server"'] : ["app-server"];
-      const child = spawn(command, args, {
-        cwd, env: shim ? { ...env, ARCEX_CODEX_EXECUTABLE: shim } : env,
-        windowsVerbatimArguments: shim !== null, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
-      });
+      const child = spawn(launch.file, launch.args, { ...launch.options, cwd, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
       let buffer = "";
       let done = false;
       let cleanup: ReturnType<typeof setTimeout> | undefined;
@@ -150,17 +169,13 @@ function withCodex<T>(env: NodeJS.ProcessEnv, cwd: string, named: boolean, fallb
   })().then((value) => value ?? fallback);
 }
 
-type Account = { account?: { type?: string; workspaceName?: unknown; planType?: unknown } | null; requiresOpenaiAuth?: boolean } | undefined;
-
 /** The account's earned limit resets, as Codex lists them. */
 export function codexResets(raw: unknown): PlanUsage["resets"] {
-  if (!raw || typeof raw !== "object") return undefined;
-  const summary = raw as { availableCount?: unknown; credits?: unknown };
-  const available = typeof summary.availableCount === "number" && Number.isSafeInteger(summary.availableCount) && summary.availableCount >= 0 ? Math.min(summary.availableCount, 999) : null;
+  if (!isRecord(raw)) return undefined;
+  const { availableCount } = raw;
+  const available = typeof availableCount === "number" && Number.isSafeInteger(availableCount) && availableCount >= 0 ? Math.min(availableCount, 999) : null;
   if (available === null) return undefined;
-  const credits = (Array.isArray(summary.credits) ? summary.credits : []).slice(0, 20).flatMap((credit) => {
-    if (!credit || typeof credit !== "object") return [];
-    const { title, expiresAt, status } = credit as { title?: unknown; expiresAt?: unknown; status?: unknown };
+  const credits = listOf(raw.credits).slice(0, 20).filter(isRecord).flatMap(({ title, expiresAt, status }) => {
     if (status !== undefined && status !== "available") return [];
     return [{
       title: typeof title === "string" && title.trim() ? title.trim().replace(/[<>]/g, "").slice(0, 80) : null,
@@ -175,7 +190,7 @@ export function readCodexPlan(env: NodeJS.ProcessEnv, cwd: string, named: boolea
   let workspace: PlanUsage["workspace"];
   return withCodex<Reading>(env, cwd, named, unavailable, (reply, send, finish) => {
     if (reply.id === 2) {
-      const account = reply.result as Account;
+      const account = Account.safeParse(reply.result).data;
       workspace = codexWorkspace(account?.account);
       if (account?.account === null && account.requiresOpenaiAuth === true) {
         finish({ status: "signed-out", windows: [], message: "Sign in to this Codex account to check its plan limits." });
@@ -185,10 +200,10 @@ export function readCodexPlan(env: NodeJS.ProcessEnv, cwd: string, named: boolea
         send({ id: 3, method: "account/rateLimits/read" });
       }
     } else if (reply.id === 3) {
-      const report = reply.result as (Report & { rateLimitResetCredits?: unknown }) | undefined;
+      const report = Report.safeParse(reply.result).data;
       const windows = codexWindows(report);
       const resets = codexResets(report?.rateLimitResetCredits);
-      finish(windows.length ? { status: "available", windows, codexLimit: codexLimit(report), ...(workspace ? { workspace } : {}), ...(resets ? { resets } : {}) } : unavailable);
+      finish(windows.length > 0 ? { status: "available", windows, codexLimit: codexLimit(report), ...(workspace ? { workspace } : {}), ...(resets ? { resets } : {}) } : unavailable);
     }
   });
 }
@@ -197,11 +212,11 @@ export function readCodexPlan(env: NodeJS.ProcessEnv, cwd: string, named: boolea
 export function consumeCodexReset(env: NodeJS.ProcessEnv, cwd: string, named: boolean, idempotencyKey: string): Promise<ResetOutcome | null> {
   return withCodex<ResetOutcome | null>(env, cwd, named, null, (reply, send, finish) => {
     if (reply.id === 2) {
-      const account = reply.result as Account;
+      const account = Account.safeParse(reply.result).data;
       if (!account?.account || account.account.type === "apiKey") return finish(null);
       send({ id: 3, method: "account/rateLimitResetCredit/consume", params: { idempotencyKey } });
     } else if (reply.id === 3) {
-      const outcome = (reply.result as { outcome?: unknown } | undefined)?.outcome;
+      const outcome = isRecord(reply.result) ? reply.result.outcome : undefined;
       finish(outcome === "reset" || outcome === "nothingToReset" || outcome === "noCredit" || outcome === "alreadyRedeemed" ? outcome : null);
     }
   }, 30_000);

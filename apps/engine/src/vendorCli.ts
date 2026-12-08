@@ -1,22 +1,21 @@
 // The installed app doesn't carry its own copies of Claude Code and Codex (together over 800 MB, and minutes to unpack).
 // Their adapters run the copies the user installed and signed in to, which is the vendor's own CLI as Arcex intends.
 // From source, the adapters' bundled copies are still there and are used as before.
-import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { runFile } from "./run.ts";
 
 const found = new Map<string, { path: string | null; at: number }>();
 
 /** Every match for a command on PATH, in order (Windows `where`, elsewhere `which -a`). */
-function onPath(command: string): Promise<string[]> {
-  return new Promise((resolve) => {
-    // Restrict Windows lookup to PATH. A same-named file in the current project isn't a vendor installation.
-    const [tool, args] = process.platform === "win32"
-      ? [path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), [`$PATH:${command}`]]
-      : ["which", ["-a", command]];
-    execFile(tool, args, { windowsHide: true, timeout: 5000 }, (error, stdout) => resolve(error ? [] : stdout.split(/\r?\n/).map((line) => line.trim()).filter(path.isAbsolute)));
-  });
+async function onPath(command: string): Promise<string[]> {
+  // Restrict Windows lookup to PATH. A same-named file in the current project isn't a vendor installation.
+  const [tool, args] = process.platform === "win32"
+    ? [path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), [`$PATH:${command}`]]
+    : ["which", ["-a", command]];
+  const ran = await runFile(tool, args, { timeout: 5000 });
+  return ran.ok ? ran.out.split(/\r?\n/).map((line) => line.trim()).filter(path.isAbsolute) : [];
 }
 
 /** An npm shim (`claude.cmd`) names the real program it runs; this reads it out. */
@@ -25,7 +24,7 @@ function behindShim(shim: string, program: string): string | null {
     const text = readFileSync(shim, "utf8");
     const match = text.match(new RegExp(`"%(?:dp0|~dp0)%\\\\?([^"]*\\\\${program})"`, "i"));
     if (!match) return null;
-    const target = path.join(path.dirname(shim), match[1]!);
+    const target = path.join(path.dirname(shim), match[1] ?? "");
     return existsSync(target) ? target : null;
   } catch {
     return null;

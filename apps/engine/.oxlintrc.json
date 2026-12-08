@@ -1,0 +1,43 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "import", "node", "promise"],
+  "categories": { "correctness": "error", "suspicious": "error" },
+  "options": { "typeAware": true, "denyWarnings": true, "reportUnusedDisableDirectives": "error" },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/strict-boolean-expressions": ["error", { "allowString": true, "allowNumber": false, "allowNullableObject": true, "allowNullableString": true, "allowNullableBoolean": true }],
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/consistent-type-imports": "error",
+    "typescript/prefer-nullish-coalescing": "error",
+    "typescript/no-unnecessary-condition": "error",
+    "eslint/no-nested-ternary": "error",
+    "eslint/complexity": ["error", 15],
+    "eslint/max-depth": ["error", 3],
+    "eslint/max-lines-per-function": ["error", { "max": 60, "skipBlankLines": true, "skipComments": true }],
+    "eslint/max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }],
+    "eslint/max-params": ["error", 3],
+    "unicorn/require-post-message-target-origin": "off",
+    "typescript/consistent-return": "off",
+    "eslint/no-underscore-dangle": ["error", { "allow": ["_meta"] }]
+  },
+  "overrides": [
+    {
+      "files": ["src/engine.ts", "src/agentAccounts.ts", "src/projectFiles.ts", "src/projectTools.ts", "src/workspaceHandlers.ts", "src/scheduleHandlers.ts", "src/db.ts"],
+      "rules": { "eslint/max-lines-per-function": "off" }
+    },
+    {
+      "files": ["tests/**"],
+      "rules": { "eslint/max-lines-per-function": "off", "eslint/max-lines": "off", "typescript/no-non-null-assertion": "off" }
+    }
+  ]
+}

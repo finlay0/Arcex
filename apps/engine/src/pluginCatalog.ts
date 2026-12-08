@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import type { PluginEntry, PluginSearchInput, PluginSearchResult, PluginSource } from "@arcex/contracts";
 
-import { listPluginSkillFolders, PLUGIN_SKILL_SLUG, pluginSkillRepository } from "./pluginSkillSource.ts";
+import { makeRoom } from "./inputs.ts";
+import { isRecord } from "./steps.ts";
+import { fetchCapped, listPluginSkillFolders, PLUGIN_SKILL_SLUG, pluginSkillRepository } from "./pluginSkillSource.ts";
 
 type NativeProvider = "codex" | "claude";
 type AgentId = PluginSearchInput["agentId"];
@@ -44,7 +46,8 @@ const MANIFESTS = {
 } as const;
 
 type JsonObject = Record<string, unknown>;
-const object = (value: unknown): JsonObject => value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
+const object = (value: unknown): JsonObject => (isRecord(value) ? value : {});
+const isSource = (value: string): value is PluginSource => SOURCES.some((source) => source === value);
 const string = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
 function rows(value: unknown): unknown[] {
   if (!Array.isArray(value)) throw new Error("Unexpected catalog response.");
@@ -71,27 +74,8 @@ function publisherFor(link: string | undefined): string | undefined {
 }
 
 async function requestJson(fetcher: typeof fetch, url: string | URL): Promise<JsonObject> {
-  const response = await fetcher(url, {
-    headers: { Accept: "application/json" }, credentials: "omit", redirect: "error",
-    signal: AbortSignal.timeout(8500),
-  });
-  if (!response.ok) throw new Error("Catalog request failed.");
-  if (!response.body) throw new Error("Catalog sent an empty response.");
-  const reader = response.body.getReader();
-  const body = new TextDecoder();
-  let json = "";
-  let bytes = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > MAX_RESPONSE_BYTES) {
-      await reader.cancel();
-      throw new Error("Catalog response is too large.");
-    }
-    json += body.decode(value, { stream: true });
-  }
-  return object(JSON.parse(json + body.decode()));
+  const body = await fetchCapped(fetcher, url, MAX_RESPONSE_BYTES, { accept: "application/json", timeout: 8500, what: "The catalog" });
+  return object(JSON.parse(body.toString("utf8")));
 }
 
 function nativeSetupReason(value: unknown): string | undefined {
@@ -105,7 +89,7 @@ function nativePlugin(provider: NativeProvider, value: unknown): CatalogPlugin |
   const plugin = object(value);
   const nativeId = string(plugin.pluginId ?? plugin.id);
   if (!nativeId || !NATIVE_ID.test(nativeId)) return undefined;
-  const [slug, marketplace] = nativeId.split("@") as [string, string];
+  const [slug = "", marketplace = ""] = nativeId.split("@");
   if (marketplace === "builtin" || marketplace === "skills-dir") return undefined;
   const ui = object(plugin.interface);
   const location = object(plugin.source);
@@ -201,13 +185,24 @@ function skillLookup(query: string): SkillLookup | undefined {
   return undefined;
 }
 
-function remoteEndpoint(value: unknown): string | undefined {
+/** A public HTTPS address on a named host, without credentials, query, fragment or template. */
+export function publicHttpsUrl(value: unknown): string | undefined {
   const url = webLink(value);
-  if (!url || typeof value !== "string" || /[{}<>\s]/.test(value) || /%(?:7b|7d|3c|3e)/i.test(url)) return undefined;
-  const endpoint = new URL(url);
-  const host = endpoint.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
-  if (endpoint.hash || isIP(host) || !host.includes(".") || /\.(?:test|localhost|local|internal|invalid)$/i.test(host)) return undefined;
-  return url;
+  if (!url || typeof value !== "string" || /[{}<>\\\s]/.test(value) || /%(?:7b|7d|3c|3e)/i.test(url)) return undefined;
+  const { hostname, hash, search } = new URL(url);
+  const host = hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  return hash || search || isIP(host) !== 0 || !host.includes(".") || /\.(?:test|localhost|local|internal|invalid|onion)$/.test(host) ? undefined : url;
+}
+
+const PACKAGE_RULES = {
+  npm: { name: /^(?:@[a-z0-9][a-z0-9_-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/, version: /^\d+\.\d+\.\d+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?(?:\+[a-z0-9]+(?:[.-][a-z0-9]+)*)?$/i, run: (name: string, version: string) => `npx --yes ${name}@${version}` },
+  pypi: { name: /^[a-z0-9][a-z0-9._-]{0,127}$/i, version: /^\d+(?:\.\d+){0,5}(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?$/i, run: (name: string, version: string) => `uvx ${name}==${version}` },
+};
+
+/** The pinned command that runs a registry package, or undefined for a name or version Arcex won't hand to a runner. */
+export function packageCommand(type: unknown, name: string, version: string): string | undefined {
+  const rules = type === "npm" || type === "pypi" ? PACKAGE_RULES[type] : undefined;
+  return rules && version.length <= 80 && rules.name.test(name) && rules.version.test(version) ? rules.run(name, version) : undefined;
 }
 
 function registryPackage(value: unknown): Extract<CatalogMetadata, { transport: "stdio" }> | undefined {
@@ -221,17 +216,9 @@ function registryPackage(value: unknown): Extract<CatalogMetadata, { transport: 
     .some((key) => record[key] !== undefined && !(Array.isArray(record[key]) && record[key].length === 0))) return undefined;
   const hint = record.runtimeHint;
   const baseUrl = string(record.registryBaseUrl)?.replace(/\/$/, "");
-  if (type === "npm") {
-    if (baseUrl && baseUrl !== "https://registry.npmjs.org" || hint && hint !== "npx" && hint !== "npm" ||
-        !/^(?:@[a-z0-9][a-z0-9_-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/.test(name) ||
-        !/^\d+\.\d+\.\d+(?:-[a-z0-9.\-]+)?(?:\+[a-z0-9.\-]+)?$/i.test(version)) return undefined;
-  } else if (type === "pypi") {
-    if (baseUrl && baseUrl !== "https://pypi.org" && baseUrl !== "https://pypi.org/simple" || hint && hint !== "uvx" ||
-        !/^[a-z0-9][a-z0-9._-]*[a-z0-9]$|^[a-z0-9]$/i.test(name) ||
-        !/^\d+(?:\.\d+)+(?:[a-z0-9.\-]*)$/i.test(version)) return undefined;
-  } else {
-    return undefined;
-  }
+  if (type !== "npm" && type !== "pypi" || packageCommand(type, name, version) === undefined) return undefined;
+  if (type === "npm" && (baseUrl && baseUrl !== "https://registry.npmjs.org" || hint && hint !== "npx" && hint !== "npm")) return undefined;
+  if (type === "pypi" && (baseUrl && baseUrl !== "https://pypi.org" && baseUrl !== "https://pypi.org/simple" || hint && hint !== "uvx")) return undefined;
   return { source: "mcp", transport: "stdio", packageType: type, packageName: name, packageVersion: version };
 }
 
@@ -246,7 +233,7 @@ function registryPlugin(value: unknown): CatalogPlugin | undefined {
   for (const remote of remotes) {
     if (remote.type !== "streamable-http" || (Array.isArray(remote.headers) && remote.headers.length > 0)
       || Object.keys(object(remote.variables)).length > 0) continue;
-    remoteUrl = remoteEndpoint(remote.url);
+    remoteUrl = publicHttpsUrl(remote.url);
     if (remoteUrl) break;
   }
   const retired = status === "deprecated" || status === "deleted";
@@ -293,8 +280,8 @@ function decodeCursor(value: string | undefined, filter: string): Cursor {
     if (raw.filter !== filter || typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= SOURCES.length) throw new Error();
     const positions: Position = {};
     for (const [source, position] of Object.entries(object(raw.positions))) {
-      if (!SOURCES.includes(source as PluginSource) || !(position === null || typeof position === "string" && position.length <= 600)) throw new Error();
-      positions[source as PluginSource] = position;
+      if (!isSource(source) || !(position === null || typeof position === "string" && position.length <= 600)) throw new Error();
+      positions[source] = position;
     }
     return { filter, index, positions };
   } catch {
@@ -318,7 +305,7 @@ export function createPluginCatalog({ listNative, fetch: fetcher = fetch }: Opti
     const key = String(url);
     const stored = publicCache.get(key);
     if (stored && stored.expires > Date.now()) return stored.result;
-    if (publicCache.size >= 24) publicCache.delete(publicCache.keys().next().value!);
+    makeRoom(publicCache, 24);
     const result = requestJson(fetcher, url).catch((error: unknown) => {
       if (publicCache.get(key)?.result === result) publicCache.delete(key);
       throw error;
@@ -399,7 +386,7 @@ export function createPluginCatalog({ listNative, fetch: fetcher = fetch }: Opti
         const cached = skillLookups.get(key);
         let entries = cached && cached.expires > Date.now() ? cached.entries : undefined;
         if (!entries) {
-          if (skillLookups.size >= 12) skillLookups.delete(skillLookups.keys().next().value!);
+          makeRoom(skillLookups, 12);
           entries = listPluginSkillFolders(lookup.repository, fetcher, lookup.ref, lookup.path).then((folders) => folders
             .filter((folder) => !lookup.slug || folder.slug === lookup.slug)
             .flatMap((folder) => {
@@ -413,7 +400,7 @@ export function createPluginCatalog({ listNative, fetch: fetcher = fetch }: Opti
         }
         const matches = await entries;
         return { ...localPage(matches, pageNumber(position), limit),
-          warnings: matches.length ? undefined : ["No unique SKILL.md folders matched that GitHub source."] };
+          warnings: matches.length > 0 ? undefined : ["No unique SKILL.md folders matched that GitHub source."] };
       }
       if (query.length === 1) return { entries: [], warnings: ["Use at least two characters to search skills.sh."] };
       if (query) {
@@ -427,7 +414,7 @@ export function createPluginCatalog({ listNative, fetch: fetcher = fetch }: Opti
           warnings: raw.length >= SKILL_SEARCH_LIMIT ? ["skills.sh returns up to 200 matches. Refine your search for more specific results."] : undefined,
         };
       }
-      const [page, start] = (position ?? "0:0").split(":").map(pageNumber) as [number, number];
+      const [page = 0, start = 0] = (position ?? "0:0").split(":").map(pageNumber);
       const data = await upstream(`${SKILLS}/api/skills/all-time/${page}`);
       const entries = rows(data.skills).map(skillPlugin).filter((item) => item !== undefined);
       const result = localPage(entries, start, limit);
@@ -464,7 +451,8 @@ export function createPluginCatalog({ listNative, fetch: fetcher = fetch }: Opti
       const entries: PluginEntry[] = [];
       const warnings = new Set<string>();
       for (const [index, result] of pages.entries()) {
-        const source = selected[index]!;
+        const source = selected[index];
+        if (source === undefined) continue;
         cursor.positions[source] = result.status === "fulfilled" ? result.value.next ?? null : null;
         if (result.status === "rejected") {
           warnings.add(`${LABELS[source]} could not load. Try a new search to retry.`);
@@ -474,7 +462,7 @@ export function createPluginCatalog({ listNative, fetch: fetcher = fetch }: Opti
         for (const entry of result.value.entries) {
           if (entry.source === "skills") {
             discovered.delete(entry.id);
-            if (discovered.size >= DISCOVERED_LIMIT) discovered.delete(discovered.keys().next().value!);
+            makeRoom(discovered, DISCOVERED_LIMIT);
             discovered.set(entry.id, entry);
           }
           entries.push(publicEntry(entry));
@@ -486,7 +474,7 @@ export function createPluginCatalog({ listNative, fetch: fetcher = fetch }: Opti
         entries,
         nextCursor: sources.some((source) => cursor.positions[source] !== null)
           ? Buffer.from(JSON.stringify(cursor)).toString("base64url") : undefined,
-        warnings: warnings.size ? [...warnings] : undefined,
+        warnings: warnings.size > 0 ? [...warnings] : undefined,
       };
     },
     async resolve(id: string, agentId?: AgentId): Promise<CatalogPlugin | undefined> {

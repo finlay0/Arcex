@@ -8,6 +8,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isRecord } from "./steps.ts";
+import { errorCode } from "./inputs.ts";
 
 /**
  * The Windows app package whose sandbox this process runs in, found by writing a marker file into `dir` and looking
@@ -26,7 +28,7 @@ export function foreignPackage(dir: string, env: NodeJS.ProcessEnv = process.env
     }
   }
   // Only AppData is redirected. A folder inside a package's own storage is that package's to begin with.
-  if (!inside || (inside.base === "Local" && /^(packages|temp)$/i.test(inside.rel.split(path.sep)[0]!))) return null;
+  if (!inside || (inside.base === "Local" && /^(packages|temp)$/i.test(inside.rel.split(path.sep)[0] ?? ""))) return null;
   const packages = path.join(env.LOCALAPPDATA, "Packages");
   if (!existsSync(packages)) return null;
   mkdirSync(dir, { recursive: true });
@@ -58,7 +60,7 @@ export function tryWorkspaceLock(dir: string): DatabaseSync | null {
     return lock;
   } catch (error) {
     lock.close();
-    if ((error as { errcode?: number }).errcode === 5) return null; // SQLITE_BUSY
+    if (isRecord(error) && error.errcode === 5) return null; // SQLITE_BUSY
     throw error;
   }
 }
@@ -69,8 +71,8 @@ export async function otherEngine(handoffFile: string, waitMs = 6000): Promise<{
   for (;;) {
     let open: { pid: number; port: number } | null = null;
     try {
-      const parsed = JSON.parse(readFileSync(handoffFile, "utf8")) as { pid?: unknown; port?: unknown };
-      if (typeof parsed.pid === "number" && typeof parsed.port === "number" && parsed.pid !== process.pid) open = { pid: parsed.pid, port: parsed.port };
+      const parsed: unknown = JSON.parse(readFileSync(handoffFile, "utf8"));
+      if (isRecord(parsed) && typeof parsed.pid === "number" && typeof parsed.port === "number" && parsed.pid !== process.pid) open = { pid: parsed.pid, port: parsed.port };
     } catch {
       return null;
     }
@@ -79,7 +81,7 @@ export async function otherEngine(handoffFile: string, waitMs = 6000): Promise<{
     try {
       process.kill(open.pid, 0);
     } catch (error) {
-      alive = (error as NodeJS.ErrnoException).code === "EPERM";
+      alive = errorCode(error) === "EPERM";
     }
     // A live process with that number could be anything; only an engine answering on its port counts.
     const answers = alive && await fetch(`http://127.0.0.1:${open.port}/`, { redirect: "error", signal: AbortSignal.timeout(1500) }).then(() => true, () => false);

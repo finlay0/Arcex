@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { BlockList } from "node:net";
 import path from "node:path";
 import type { Connector, PluginEntry, PluginInstallation, PluginInstallInput, PluginSearchInput, PluginSkillTarget, Project, Settings } from "@arcex/contracts";
 import type { Db } from "./db.ts";
-import { createPluginCatalog, type CatalogPlugin } from "./pluginCatalog.ts";
+import { createPluginCatalog, packageCommand, publicHttpsUrl, type CatalogPlugin } from "./pluginCatalog.ts";
 import { createNativePlugins } from "./pluginNative.ts";
 import { loadPluginSkill } from "./pluginSkillSource.ts";
-import { deleteSkill, placeSkill, readSkill, recoverSkill, skillFolder, skillHash, SKILL_PLACES, statIfPresent, type SkillVersion } from "./pluginSkills.ts";
+import { deleteSkill, placeSkill, readSkill, recoverSkill, skillFolder, skillHash, SKILL_PLACES, type SkillVersion } from "./pluginSkills.ts";
+import { lstatOrNull } from "./inputs.ts";
 
 export type ManagedPlugin = {
   id: string;
@@ -22,16 +23,6 @@ export type ManagedPlugin = {
 
 type ConnectorEndpoint = { kind: "web"; url: string } | { kind: "command"; command: string };
 type LookupAddresses = (hostname: string) => Promise<{ address: string; family: number }[]>;
-const NPM_PACKAGE = /^(?:@[a-z0-9][a-z0-9_-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
-const NPM_VERSION = /^\d+\.\d+\.\d+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?(?:\+[a-z0-9]+(?:[.-][a-z0-9]+)*)?$/i;
-const PYPI_PACKAGE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
-const PYPI_VERSION = /^\d+(?:\.\d+){0,5}(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?$/i;
-
-export function registryPackageCommand(type: string, name: string, version: string) {
-  if (version.length <= 80 && type === "npm" && NPM_PACKAGE.test(name) && NPM_VERSION.test(version)) return `npx --yes ${name}@${version}`;
-  if (version.length <= 80 && type === "pypi" && PYPI_PACKAGE.test(name) && PYPI_VERSION.test(version)) return `uvx ${name}==${version}`;
-  throw new Error("This registry package needs a supported package name and a fixed version.");
-}
 
 function sameEndpoint(connector: Connector, endpoint: ConnectorEndpoint | undefined) {
   return endpoint?.kind === "web" ? connector.kind === "web" && connector.url === endpoint.url
@@ -66,19 +57,22 @@ for (const [address, prefix] of [
 ] as const) PRIVATE_V6.addSubnet(address, prefix, "ipv6");
 
 async function publicEndpoint(raw: string | undefined, lookupAddresses: LookupAddresses) {
-  if (!raw || raw.length > 2_048 || /[{}\\\s]/.test(raw)) throw new Error("This MCP server needs a public HTTPS endpoint.");
-  const url = new URL(raw);
-  const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  if (url.protocol !== "https:" || url.username || url.password || url.hash || url.search ||
-      !host.includes(".") || isIP(host) || /\.(?:local|internal|localhost|test|invalid|onion)$/.test(host)) {
-    throw new Error("This MCP server needs a public HTTPS endpoint without credentials or configuration values.");
-  }
+  const href = publicHttpsUrl(raw);
+  if (!href) throw new Error("This MCP server needs a public HTTPS endpoint without credentials or configuration values.");
+  const host = new URL(href).hostname.replace(/\.$/, "");
   const addresses = await lookupAddresses(host).catch(() => []);
-  if (!addresses.length || addresses.some(({ address, family }) => family === 6
+  if (addresses.length === 0 || addresses.some(({ address, family }) => family === 6
     ? PRIVATE_V6.check(address, "ipv6") : PRIVATE_V4.check(address, "ipv4"))) {
     throw new Error("This MCP server’s address does not resolve to a public endpoint.");
   }
-  return url.href;
+  return href;
+}
+
+/** The pinned command for a registry package. A name or version Arcex won't hand to a runner is refused. */
+function pinned(plugin: Extract<CatalogPlugin, { transport: "stdio" }>) {
+  const command = packageCommand(plugin.packageType, plugin.packageName, plugin.packageVersion);
+  if (command === undefined) throw new Error("This registry package needs a supported package name and a fixed version.");
+  return command;
 }
 
 function bounded(value: unknown, label: string, limit: number) {
@@ -87,7 +81,7 @@ function bounded(value: unknown, label: string, limit: number) {
 }
 
 function projectTargets(value: unknown): PluginSkillTarget[] {
-  if (!Array.isArray(value) || !value.length || value.length > Object.keys(SKILL_PLACES).length ||
+  if (!Array.isArray(value) || value.length === 0 || value.length > Object.keys(SKILL_PLACES).length ||
       value.some((target) => typeof target !== "string" || !Object.hasOwn(SKILL_PLACES, target))) {
     throw new Error("Choose one or more agents for the project skill.");
   }
@@ -146,7 +140,7 @@ export function createPlugins(options: Options) {
         const folder = await skillFolder(record.projectRoot, target, slug, true);
         const old = versions.find((version) => version.target === target);
         if (old) await recoverSkill(folder, record.id, old);
-        if (!old && await statIfPresent(folder)) throw new Error(`A skill folder named ${slug} already exists for this agent.`);
+        if (!old && await lstatOrNull(folder)) throw new Error(`A skill folder named ${slug} already exists for this agent.`);
         const current = await readSkill(folder);
         if (current && current.hash !== old?.hash && current.hash !== old?.prior) throw new Error("The installed skill was edited locally. Save those changes before updating.");
         apply.push({ folder, target, current });
@@ -169,7 +163,7 @@ export function createPlugins(options: Options) {
     if (plugin.source !== "mcp" || !plugin.transport) throw new Error("This MCP server needs compatible registry configuration.");
     const endpoint: ConnectorEndpoint = plugin.transport === "http"
       ? { kind: "web", url: await publicEndpoint(plugin.remoteUrl, lookupAddresses) }
-      : { kind: "command", command: registryPackageCommand(plugin.packageType, plugin.packageName, plugin.packageVersion) };
+      : { kind: "command", command: pinned(plugin) };
     if (record.projectId) options.projectOf(record.projectId);
     const scope = record.projectId ?? "all";
     const current = connectors().find((connector) => connector.id === record.id);
@@ -179,17 +173,17 @@ export function createPlugins(options: Options) {
     }
     const slug = plugin.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const name = record.connector?.name ?? `mcp-${slug.slice(0, 22)}-${createHash("sha256").update(plugin.id).digest("hex").slice(0, 8)}`;
-    const previous = current?.kind === "web" && current.url ? { kind: "web" as const, url: current.url }
-      : current?.kind === "command" && current.command ? { kind: "command" as const, command: current.command } : undefined;
-    if (current && current.kind !== endpoint.kind && ((current.env?.length ?? 0) > 0 || (current.headers?.length ?? 0) > 0)) {
+    const previous: ConnectorEndpoint | undefined = current?.kind === "web" ? { kind: "web", url: current.url } : current && { kind: "command", command: current.command };
+    const custom = current?.kind === "web" ? current.headers : current?.env ?? [];
+    if (current && current.kind !== endpoint.kind && custom.length > 0) {
       throw new Error("The updated server uses a different transport. Review your custom configuration in Settings › Connectors.");
     }
     record.connector = { name, endpoint, previous };
     db.saveManagedPlugin(record);
-    options.saveConnector({
-      id: record.id, name, scope, on: current?.on ?? true, ...endpoint,
-      ...(endpoint.kind === "web" ? { headers: current?.headers ?? [] } : { env: current?.env ?? [] }),
-    });
+    const base = { id: record.id, name, scope, on: current?.on ?? true };
+    options.saveConnector(endpoint.kind === "web"
+      ? { ...base, ...endpoint, headers: current?.kind === "web" ? current.headers : [] }
+      : { ...base, ...endpoint, env: current?.kind === "command" ? current.env : [] });
     delete record.connector.previous;
     db.saveManagedPlugin(record);
   }
@@ -260,7 +254,7 @@ export function createPlugins(options: Options) {
         const agentInput = input.agentId === undefined ? undefined : bounded(input.agentId, "agent ID", 80);
         const plugin = await resolve(input.pluginId, agentInput);
         const isNative = plugin.source === "codex" || plugin.source === "claude";
-        const agentId = isNative ? native.account(plugin.source as "codex" | "claude", agentInput).id : undefined;
+        const agentId = isNative ? native.account(plugin.source, agentInput).id : undefined;
         if ((isNative && project) || (!isNative && agentInput) || (plugin.source !== "skills" && input.targets !== undefined)) throw new Error("Invalid installation location for this plugin.");
         const old = db.managedPlugins().find((record) => record.plugin.id === plugin.id && record.projectId === project?.id && record.agentId === agentId);
         const record: ManagedPlugin = old ?? { id: randomUUID(), plugin, agentId, projectId: project?.id };

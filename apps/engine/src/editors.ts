@@ -1,6 +1,7 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { runFile } from "./run.ts";
 
 /** An app the user can open a project in: their code editor or the system's file manager. */
 export type Editor = { id: string; name: string };
@@ -15,10 +16,7 @@ const KNOWN: Known[] = [
 ];
 const FILES: Editor = { id: "files", name: process.platform === "win32" ? "File Explorer" : process.platform === "darwin" ? "Finder" : "Files" };
 
-const run = (command: string, args: string[]) =>
-  new Promise<string | null>((resolve) => {
-    execFile(command, args, { timeout: 5000, windowsHide: true }, (error, stdout) => resolve(error ? null : String(stdout)));
-  });
+const run = (command: string, args: string[]) => runFile(command, args, { timeout: 5000 }).then((ran) => (ran.ok ? ran.out : null));
 
 /** Where each editor's launcher is, found once per engine run. */
 let found: Promise<Map<string, string>> | null = null;

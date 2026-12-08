@@ -1,21 +1,60 @@
-import { execFile } from "node:child_process";
 import { copyFileSync, existsSync } from "node:fs";
 import { lstat, open, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Change } from "@arcex/contracts";
+import { lstatOrNull, numberOf } from "./inputs.ts";
+import { runBytes, runFile, type Ran } from "./run.ts";
 
 const MAX_DIFF = 200_000;
+const SNAPSHOT_LIMIT = 50 * 1024 * 1024;
+const TREE = /^[0-9a-f]{40,64}$/;
 
-function git(cwd: string, args: string[], allowMissing = false): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile("git", ["--literal-pathspecs", ...args], { cwd, maxBuffer: 8_000_000, windowsHide: true }, (error, stdout, stderr) => {
-      if (!error || (allowMissing && error.code === 1)) resolve(stdout);
-      else if (error.code === "ENOENT") reject(new Error("Install Git to see uncommitted changes."));
-      else if (/not a git repository/i.test(stderr)) reject(new Error("This folder has no Git repository yet."));
-      else reject(new Error(stderr.trim().slice(0, 250) || "Git couldn't read the changes."));
-    });
+/** `index` stands in for the staging area. Paths are literal unless `literal` is false: check-ignore takes no pathspec magic. */
+type GitOptions = { index?: string; literal?: boolean; maxBuffer?: number };
+
+/** Runs git in `cwd` and reports how it went. Never throws. */
+export function runGit(cwd: string, args: string[], { index, literal = true, maxBuffer }: GitOptions = {}): Promise<Ran> {
+  return runFile("git", literal ? ["--literal-pathspecs", ...args] : args, {
+    cwd, maxBuffer, env: index ? { ...process.env, GIT_INDEX_FILE: index } : undefined, timeout: index ? 30_000 : undefined,
   });
+}
+
+/** Runs git for output that may not be text, such as a file's bytes. Never throws. */
+export const gitBytes = (cwd: string, args: string[], maxBuffer: number) => runBytes("git", args, { cwd, maxBuffer, timeout: 30_000 });
+
+/** Runs git and returns its output; a failure becomes a plain message. `allowExit1` takes exit code 1 as an empty answer. */
+export async function git(cwd: string, args: string[], options: GitOptions & { allowExit1?: boolean } = {}): Promise<string> {
+  const ran = await runGit(cwd, args, options);
+  if (ran.ok || (options.allowExit1 && ran.code === 1)) return ran.out;
+  if (ran.missing) throw new Error("Install Git to see uncommitted changes.");
+  throw new Error(/not a git repository/i.test(ran.err) ? "This folder has no Git repository yet." : ran.err.slice(0, 250) || "Git couldn't read the changes.");
+}
+
+/** `git diff --numstat -z` as lines added and removed by path. Binary files count 0. */
+export function lineCounts(numstat: string): Map<string, [number, number]> {
+  const counts = new Map<string, [number, number]>();
+  for (const line of numstat.split("\0")) {
+    const [, added, removed, file] = /^([^\t]+)\t([^\t]+)\t([\s\S]+)$/.exec(line) ?? [];
+    if (file !== undefined) counts.set(file, [numberOf(added), numberOf(removed)]);
+  }
+  return counts;
+}
+
+/** What a `git status` or `--name-status` code says happened to a file. */
+const statusOf = (code: string): Change["status"] => (code.includes("?") || code.includes("A") ? "added" : code.includes("D") ? "removed" : "changed");
+
+/** `file` inside `root`, refusing a path that leaves it, enters `.git`, or passes through a link or a file. */
+export async function fileInside(root: string, file: string): Promise<string> {
+  const base = path.resolve(root);
+  const target = path.resolve(base, file);
+  const relative = path.relative(base, target);
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)
+      || relative.split(path.sep).some((part) => part.toLowerCase() === ".git")) throw new Error(`Unsafe file path: ${file}`);
+  for (let dir = path.dirname(target); dir !== base; dir = path.dirname(dir)) {
+    if ((await lstatOrNull(dir))?.isDirectory() === false) throw new Error(`A folder above ${file} is a link or a file.`);
+  }
+  return target;
 }
 
 export async function initRepo(cwd: string) {
@@ -26,22 +65,17 @@ export async function initRepo(cwd: string) {
 export async function changes(cwd: string): Promise<Change[]> {
   const prefix = (await git(cwd, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, "");
   const status = await git(cwd, ["status", "--porcelain=v1", "-z", "-uall", "--no-renames", "--", "."]);
-  const counts = new Map<string, [number, number]>();
   const base = await diffBase(cwd);
   const stats = await git(cwd, ["diff", ...base, "--numstat", "-z", "--no-renames", "--relative", "--", "."]);
-  for (const line of stats.split("\0")) {
-    const match = /^([^\t]+)\t([^\t]+)\t([\s\S]+)$/.exec(line);
-    if (match) counts.set(match[3]!, [Number(match[1]) || 0, Number(match[2]) || 0]);
-  }
+  const counts = lineCounts(stats);
   const result: Change[] = [];
   for (const line of status.split("\0")) {
     if (line.length < 4) continue;
     const code = line.slice(0, 2);
     const file = line.slice(3 + prefix.length);
-    const kind: Change["status"] = code.includes("?") || code.includes("A") ? "added" : code.includes("D") ? "removed" : "changed";
     // Git doesn't count lines in files it isn't tracking yet, so count a new file's lines here.
     const [added, removed] = counts.get(file) ?? (code === "??" && result.length < 200 ? [await lineCount(path.join(cwd, file)), 0] : [0, 0]);
-    result.push({ path: file, status: kind, added, removed });
+    result.push({ path: file, status: statusOf(code), added, removed });
   }
   return result.slice(0, 500);
 }
@@ -54,7 +88,7 @@ async function lineCount(file: string): Promise<number> {
     try {
       const { buffer, bytesRead } = await handle.read({ buffer: Buffer.alloc(MAX_DIFF), length: MAX_DIFF });
       const content = buffer.subarray(0, bytesRead);
-      if (!bytesRead || content.includes(0)) return 0;
+      if (bytesRead === 0 || content.includes(0)) return 0;
       let lines = 0;
       for (const byte of content) if (byte === 10) lines += 1;
       return content[bytesRead - 1] === 10 ? lines : lines + 1;
@@ -68,15 +102,15 @@ async function lineCount(file: string): Promise<number> {
 
 // On a new repository, show staged changes against the empty tree.
 async function diffBase(cwd: string): Promise<string[]> {
-  return (await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], true)).trim() ? ["HEAD"] : ["--cached"];
+  return (await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowExit1: true })).trim() ? ["HEAD"] : ["--cached"];
 }
 
 /** Diff for one changed file. The path must be one that `changes` reported, so this cannot read arbitrary files. */
 export async function diff(cwd: string, file: string): Promise<string> {
   const known = (await changes(cwd)).find((change) => change.path === file);
   if (!known) throw new Error("that file has no changes");
-  const tracked = await git(cwd, ["diff", ...(await diffBase(cwd)), "--relative", "--", file]);
-  if (tracked || known.status !== "added") return tracked.slice(0, MAX_DIFF);
+  const tracked = await diffBetween(cwd, await diffBase(cwd), file);
+  if (tracked || known.status !== "added") return tracked;
   const absolute = path.join(cwd, file);
   if (!(await lstat(absolute)).isFile()) return "";
   const handle = await open(absolute, "r");
@@ -90,53 +124,50 @@ export async function diff(cwd: string, file: string): Promise<string> {
   }
 }
 
-/**
- * Files the current branch changed since it grew from `base`, counted from where the two split, so work that landed on
- * the base since doesn't show. Saved versions only; unsaved changes have their own list. `base` must be a checked name.
- */
-export async function branchChanges(cwd: string, base: string): Promise<Change[]> {
-  const range = `refs/heads/${base}...HEAD`;
-  const names = await git(cwd, ["diff", "--name-status", "-z", "--no-renames", "--relative", range, "--", "."]);
-  const stats = await git(cwd, ["diff", "--numstat", "-z", "--no-renames", "--relative", range, "--", "."]);
-  const counts = new Map<string, [number, number]>();
-  for (const line of stats.split("\0")) {
-    const match = /^([^\t]+)\t([^\t]+)\t([\s\S]+)$/.exec(line);
-    if (match) counts.set(match[3]!, [Number(match[1]) || 0, Number(match[2]) || 0]);
-  }
+/** Files that differ between two versions (commits, snapshots, or one `a...b` range), relative to `cwd`. */
+export async function changesBetween(cwd: string, ...range: string[]): Promise<Change[]> {
+  const between = ["--no-renames", "--relative", ...range, "--", "."];
+  const [names, stats] = await Promise.all([git(cwd, ["diff", "--name-status", "-z", ...between]), git(cwd, ["diff", "--numstat", "-z", ...between])]);
+  const counts = lineCounts(stats);
   const parts = names.split("\0");
   const result: Change[] = [];
   for (let at = 0; at + 1 < parts.length && result.length < 500; at += 2) {
-    const code = parts[at]!;
-    const file = parts[at + 1]!;
+    const code = parts[at] ?? "";
+    const file = parts[at + 1] ?? "";
     if (!code || !file) continue;
     const [added, removed] = counts.get(file) ?? [0, 0];
-    result.push({ path: file, status: code.startsWith("A") ? "added" : code.startsWith("D") ? "removed" : "changed", added, removed });
+    result.push({ path: file, status: statusOf(code), added, removed });
   }
   return result;
 }
 
-/** One file's diff across the branch. The path must be one `branchChanges` reported. */
-export async function branchDiff(cwd: string, base: string, file: string): Promise<string> {
-  if (!(await branchChanges(cwd, base)).some((change) => change.path === file)) throw new Error("that file has no changes on this branch");
-  return (await git(cwd, ["diff", "--no-renames", "--relative", `refs/heads/${base}...HEAD`, "--", file])).slice(0, MAX_DIFF);
-}
-
-const SNAPSHOT_LIMIT = 50 * 1024 * 1024;
-const TREE = /^[0-9a-f]{40,64}$/;
-
-function gitWith(cwd: string, args: string[], env: Record<string, string>): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile("git", ["--literal-pathspecs", ...args], { cwd, env: { ...process.env, ...env }, maxBuffer: 8_000_000, windowsHide: true, timeout: 30_000 }, (error, stdout, stderr) =>
-      error ? reject(new Error(stderr.trim().slice(0, 250) || "Git couldn't take a snapshot.")) : resolve(stdout),
-    );
-  });
+/** One file's diff between two versions. Diff tools and text conversions from Git's settings don't run. */
+export async function diffBetween(cwd: string, range: string[], file: string): Promise<string> {
+  const text = await git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative", ...range, "--", file]);
+  return text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n[Diff truncated]` : text;
 }
 
 /**
- * A snapshot of the project folder as a Git tree, so a turn's changes can be shown on their own. It uses a separate
- * index file kept by Arcex, so the user's staging area, branch and history are untouched. Null when the folder isn't
- * a Git repository or holds more new, untracked data than is sensible to copy into Git's object store.
+ * Files the current branch changed since it grew from `base`, counted from where the two split, so work that landed on
+ * the base since doesn't show. Saved versions only; unsaved changes have their own list. `base` must be a checked name.
  */
+const branchRange = (base: string) => `refs/heads/${base}...HEAD`;
+export const branchChanges = (cwd: string, base: string) => changesBetween(cwd, branchRange(base));
+
+/** One file's diff across the branch. The path must be one `branchChanges` reported. */
+export async function branchDiff(cwd: string, base: string, file: string): Promise<string> {
+  if (!(await branchChanges(cwd, base)).some((change) => change.path === file)) throw new Error("that file has no changes on this branch");
+  return diffBetween(cwd, [branchRange(base)], file);
+}
+
+/** Everything in the folder as Git would save it, with `index` as the staging area. */
+export async function treeOf(cwd: string, index: string): Promise<string> {
+  await git(cwd, ["add", "-A", "--", "."], { index });
+  const tree = (await git(cwd, ["write-tree"], { index })).trim();
+  if (!TREE.test(tree)) throw new Error("Git couldn't take a snapshot.");
+  return tree;
+}
+
 export async function snapshot(cwd: string, indexFile: string): Promise<string | null> {
   try {
     const gitDir = (await git(cwd, ["rev-parse", "--absolute-git-dir"])).trim();
@@ -149,10 +180,7 @@ export async function snapshot(cwd: string, indexFile: string): Promise<string |
     if (untracked.length > 5000) return null;
     // Start from the user's index the first time, so tracked files needn't all be read again.
     if (!existsSync(indexFile) && existsSync(path.join(gitDir, "index"))) copyFileSync(path.join(gitDir, "index"), indexFile);
-    const env = { GIT_INDEX_FILE: indexFile };
-    await gitWith(cwd, ["add", "-A", "--", "."], env);
-    const tree = (await gitWith(cwd, ["write-tree"], env)).trim();
-    return TREE.test(tree) ? tree : null;
+    return await treeOf(cwd, indexFile);
   } catch {
     return null;
   }
@@ -161,74 +189,37 @@ export async function snapshot(cwd: string, indexFile: string): Promise<string |
 /** Files that differ between two snapshots, relative to the project folder. */
 export async function turnChanges(cwd: string, before: string, after: string): Promise<Change[]> {
   if (!TREE.test(before) || !TREE.test(after)) throw new Error("invalid snapshot");
-  if (before === after) return [];
-  const [names, stats] = await Promise.all([
-    git(cwd, ["diff", "--name-status", "-z", "--no-renames", "--relative", before, after, "--", "."]),
-    git(cwd, ["diff", "--numstat", "-z", "--no-renames", "--relative", before, after, "--", "."]),
-  ]);
-  const counts = new Map<string, [number, number]>();
-  for (const line of stats.split("\0")) {
-    const match = /^([^\t]+)\t([^\t]+)\t([\s\S]+)$/.exec(line);
-    if (match) counts.set(match[3]!, [Number(match[1]) || 0, Number(match[2]) || 0]);
-  }
-  const parts = names.split("\0");
-  const result: Change[] = [];
-  for (let index = 0; index + 1 < parts.length; index += 2) {
-    const code = parts[index]!;
-    const file = parts[index + 1]!;
-    const [added, removed] = counts.get(file) ?? [0, 0];
-    result.push({ path: file, status: code === "A" ? "added" : code === "D" ? "removed" : "changed", added, removed });
-  }
-  return result.slice(0, 500);
+  return before === after ? [] : changesBetween(cwd, before, after);
 }
 
 /** One approved path's diff between two snapshots. */
 export async function snapshotDiff(cwd: string, before: string, after: string, file: string): Promise<string> {
   if (!TREE.test(before) || !TREE.test(after)) throw new Error("invalid snapshot");
-  const diff = await git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative", before, after, "--", file]);
-  return diff.length > MAX_DIFF ? diff.slice(0, MAX_DIFF) + "\n[Diff truncated]" : diff;
+  return diffBetween(cwd, [before, after], file);
 }
 
 /** A regular file in a snapshot. Refuse to treat errors, links, and submodules as missing files. */
 async function blobIn(cwd: string, tree: string, file: string): Promise<string | null> {
   const listed = await git(cwd, ["ls-tree", "-z", tree, "--", `./${file}`]);
   if (!listed) return null;
-  if (listed.includes("\uFFFD")) throw new Error("Git couldn\x27t read the complete file path.");
-  const match = /^(100644|100755) blob ([0-9a-f]{40,64})\t/.exec(listed);
-  if (!match) throw new Error(`Can't restore ${file} because its snapshot isn't a regular file.`);
-  return process.platform === "win32" ? match[2]! : `${match[1]} ${match[2]}`;
-}
-
-async function fileStat(file: string) {
-  return lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+  if (listed.includes("�")) throw new Error("Git couldn\x27t read the complete file path.");
+  const [, mode, blob] = /^(100644|100755) blob ([0-9a-f]{40,64})\t/.exec(listed) ?? [];
+  if (mode === undefined || blob === undefined) throw new Error(`Can't restore ${file} because its snapshot isn't a regular file.`);
+  return process.platform === "win32" ? blob : `${mode} ${blob}`;
 }
 
 /** Compare the current regular file byte for byte, without following links in its path. */
 async function matchesSnapshot(cwd: string, file: string, tree: string, expected: string | null): Promise<boolean> {
-  const root = path.resolve(cwd);
-  const absolute = path.resolve(root, file);
-  const relative = path.relative(root, absolute);
-  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)
-      || relative.split(path.sep).some((part) => part.toLowerCase() === ".git")) throw new Error("Unsafe snapshot path.");
-  for (let dir = path.dirname(absolute); dir !== root; dir = path.dirname(dir)) {
-    const info = await fileStat(dir);
-    if (info && !info.isDirectory()) throw new Error(`Can't restore ${file} because a parent path is a link or a file.`);
-  }
-  const stats = await fileStat(absolute);
+  const absolute = await fileInside(cwd, file);
+  const stats = await lstatOrNull(absolute);
   if (!stats) return expected === null;
   if (!stats.isFile()) throw new Error("Can't restore " + file + " because it isn't a regular file.");
   if (expected === null || (process.platform !== "win32" && expected.startsWith("100755") !== ((stats.mode & 0o100) !== 0))) return false;
   // A clean filter can hide local byte changes from Git's usual hash comparison.
   const prefix = (await git(cwd, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, "");
-  const expectedBytes = await new Promise<Buffer>((resolve, reject) => {
-    execFile("git", ["cat-file", "--filters", tree + ":" + prefix + file], {
-      cwd, encoding: "buffer", maxBuffer: SNAPSHOT_LIMIT, windowsHide: true, timeout: 30_000,
-    }, (error, stdout) => error ? reject(new Error("Git couldn't read the expected version of " + file + ".")) : resolve(stdout));
-  });
-  return stats.size === expectedBytes.length && expectedBytes.equals(await readFile(absolute));
+  const blob = await gitBytes(cwd, ["cat-file", "--filters", tree + ":" + prefix + file], SNAPSHOT_LIMIT);
+  if (!blob.ok) throw new Error("Git couldn't read the expected version of " + file + ".");
+  return stats.size === blob.out.length && blob.out.equals(await readFile(absolute));
 }
 
 export type SnapshotRestore = { path: string; from: string; expect: string };
@@ -245,28 +236,27 @@ export async function rewindFiles(cwd: string, files: SnapshotRestore[], scratch
     if (!await matchesSnapshot(cwd, file.path, file.expect, expected)) changedSince.push(file.path);
     prepared.push({ file, expected, restore });
   }
-  if (changedSince.length) return { restored: [], changedSince };
+  if (changedSince.length > 0) return { restored: [], changedSince };
 
   const restored: string[] = [];
-  const env = { GIT_INDEX_FILE: scratchIndex };
   let loaded: string | undefined;
   try {
     for (const { file, expected, restore } of prepared) {
       if (expected === restore) continue;
       if (restore && file.from !== loaded) {
-        await gitWith(cwd, ["read-tree", file.from], env);
+        await git(cwd, ["read-tree", file.from], { index: scratchIndex });
         loaded = file.from;
       }
       if (!await matchesSnapshot(cwd, file.path, file.expect, expected)) {
-        if (restored.length) throw new Error(`Restored ${restored.length} files before ${file.path} changed. The conversation was kept.`);
+        if (restored.length > 0) throw new Error(`Restored ${restored.length} files before ${file.path} changed. The conversation was kept.`);
         return { restored, changedSince: [file.path] };
       }
       try {
-        if (restore) await gitWith(cwd, ["checkout-index", "-f", "--", file.path], env);
+        if (restore) await git(cwd, ["checkout-index", "-f", "--", file.path], { index: scratchIndex });
         else await rm(path.join(cwd, file.path));
         restored.push(file.path);
       } catch (error) {
-        if (restored.length) throw new Error("Restored " + restored.length + " files before failing on " + file.path + ". The conversation was kept.", { cause: error });
+        if (restored.length > 0) throw new Error("Restored " + restored.length + " files before failing on " + file.path + ". The conversation was kept.", { cause: error });
         throw error;
       }
     }
@@ -296,7 +286,7 @@ export async function saveVersion(cwd: string, message: string | (() => string),
     return { path: name, how: code.includes("?") || code.includes("A") ? "added" : code.includes("D") ? "removed" : "changed" };
   });
   const details = body?.(files).trim();
-  const configured = (await git(cwd, ["config", "user.email"], true)).trim();
+  const configured = (await git(cwd, ["config", "user.email"], { allowExit1: true })).trim();
   const name = (() => {
     try {
       return os.userInfo().username.replace(/[^\w .-]/g, "").slice(0, 60) || "Arcex user";
@@ -314,12 +304,12 @@ export type Version = { id: string; message: string; time: number };
 export type SavedFile = { path: string; how: "added" | "changed" | "removed" };
 /** When the last version was saved, or 0 before the first. */
 export async function lastSaved(cwd: string): Promise<number> {
-  return Number((await git(cwd, ["log", "-1", "--format=%ct"], true)).trim() || 0) * 1000;
+  return Number((await git(cwd, ["log", "-1", "--format=%ct"], { allowExit1: true })).trim() || 0) * 1000;
 }
 
 /** The project's saved versions, newest first. Empty for a folder with none yet. */
 export async function versions(cwd: string): Promise<Version[]> {
-  const head = (await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], true)).trim();
+  const head = (await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowExit1: true })).trim();
   if (!head) return [];
   const log = await git(cwd, ["log", "-n", "30", "--format=%H%x1f%s%x1f%ct%x1e", "--", "."]);
   return log.split("\x1e").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
@@ -336,12 +326,11 @@ export async function versions(cwd: string): Promise<Version[]> {
 export async function restoreVersion(cwd: string, id: string, scratchIndex: string): Promise<{ files: number }> {
   if (!TREE.test(id) || (await git(cwd, ["cat-file", "-t", id])).trim() !== "commit") throw new Error("that version doesn't exist");
   const added = (await git(cwd, ["diff", "--name-only", "-z", "--no-renames", "--relative", "--diff-filter=A", id, "HEAD", "--", "."])).split("\0").filter(Boolean);
-  const env = { GIT_INDEX_FILE: scratchIndex };
   try {
-    await gitWith(cwd, ["read-tree", id], env);
+    await git(cwd, ["read-tree", id], { index: scratchIndex });
     const files = (await git(cwd, ["ls-tree", "-r", "-z", "--name-only", id, "--", "."])).split("\0").filter(Boolean);
     for (let index = 0; index < files.length; index += 200) {
-      await gitWith(cwd, ["checkout-index", "-f", "--", ...files.slice(index, index + 200)], env);
+      await git(cwd, ["checkout-index", "-f", "--", ...files.slice(index, index + 200)], { index: scratchIndex });
     }
     for (const file of added) {
       const absolute = path.join(cwd, file);

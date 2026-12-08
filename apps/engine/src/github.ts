@@ -1,20 +1,40 @@
-import { execFile } from "node:child_process";
+import { numberOf } from "./inputs.ts";
 import type { IssueDetail, IssueEntry, PublishState, PullRequestDetail, PullRequestEntry, ThreadNote } from "@arcex/contracts";
+import { z } from "zod";
+import { runFile } from "./run.ts";
+
+// What the GitHub CLI's --json answers hold, as far as Arcex reads them.
+const text = z.string().nullish();
+const Author = z.object({ login: text }).nullish();
+const Comment = z.object({ author: Author, body: text, createdAt: text, submittedAt: text, state: text });
+const Check = z.object({ name: text, context: text, conclusion: text, state: text, status: text, detailsUrl: text, targetUrl: text, workflowName: text });
+const Labels = z.array(z.object({ name: text })).nullish();
+const PrState = z.object({ number: z.number(), url: z.string(), state: z.string(), title: z.string(), statusCheckRollup: z.array(Check).nullish() });
+const PrRows = z.array(z.object({ number: z.number(), title: z.string(), headRefName: z.string(), author: Author, updatedAt: z.string(), isDraft: z.boolean().nullish() }));
+const PrView = z.object({ number: z.number(), title: z.string(), body: text, headRefName: z.string(), baseRefName: z.string(), author: Author, url: z.string() });
+const PrDetail = PrView.extend({
+  state: z.string(), isDraft: z.boolean().nullish(), additions: z.number().nullish(), deletions: z.number().nullish(), createdAt: text, mergeable: text,
+  files: z.array(z.object({ path: z.string(), additions: z.number().nullish(), deletions: z.number().nullish() })).nullish(),
+  comments: z.array(Comment).nullish(), reviews: z.array(Comment).nullish(), statusCheckRollup: z.array(Check).nullish(),
+});
+const IssueRows = z.array(z.object({ number: z.number(), title: z.string(), author: Author, updatedAt: z.string(), labels: Labels, comments: z.array(z.unknown()).nullish() }));
+const IssueView = z.object({ number: z.number(), title: z.string(), body: text, author: Author, state: z.string(), url: z.string(), createdAt: text, labels: Labels, comments: z.array(Comment).nullish() });
+type RawComment = z.infer<typeof Comment>;
+type RawCheck = z.infer<typeof Check>;
+
+/** The CLI's JSON answer read with its schema. */
+function answer<T>(schema: z.ZodType<T>, out: string, what: string): T {
+  const parsed = schema.safeParse(JSON.parse(out));
+  if (!parsed.success) throw new Error(`the GitHub CLI's answer about ${what} wasn't in the form Arcex reads`);
+  return parsed.data;
+}
 
 /**
  * Pushing and pull requests, for people whose project already has a remote. Git and the GitHub CLI use the user's own
  * sign-in; Arcex never sees a token. Prompts are off, so a missing sign-in fails with a message instead of waiting.
  */
-function run(file: string, cwd: string, args: string[], timeout = 20_000): Promise<{ ok: boolean; out: string; err: string; missing: boolean }> {
-  return new Promise((resolve) => {
-    execFile(
-      file,
-      args,
-      { cwd, timeout, maxBuffer: 2_000_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" } },
-      (error, stdout, stderr) => resolve({ ok: !error, out: String(stdout), err: String(stderr).trim(), missing: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" }),
-    );
-  });
-}
+const run = (file: string, cwd: string, args: string[], timeout = 20_000) =>
+  runFile(file, args, { cwd, timeout, maxBuffer: 2_000_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" } });
 
 const BRANCH = /^[\w./-]{1,200}$/;
 
@@ -25,12 +45,12 @@ export async function publishState(cwd: string): Promise<PublishState> {
   if (!remote || !BRANCH.test(branch) || branch === "HEAD") return { remote: null, branch: BRANCH.test(branch) ? branch : null, ahead: 0, upstream: false, main: null, pr: null, gh: false, github: false };
   const url = (await run("git", cwd, ["remote", "get-url", remote])).out.trim();
   const upstream = (await run("git", cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])).ok;
-  const ahead = Number(
+  const ahead = numberOf(
     (upstream
       ? await run("git", cwd, ["rev-list", "--count", "@{u}..HEAD"])
       : await run("git", cwd, ["rev-list", "--count", "HEAD", "--not", `--remotes=${remote}`])
     ).out.trim(),
-  ) || 0;
+  );
   const head = (await run("git", cwd, ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`])).out.trim();
   const main = head.startsWith(`${remote}/`) ? head.slice(remote.length + 1) : null;
   const onGitHub = /github\.com[:/]/i.test(url);
@@ -41,16 +61,16 @@ export async function publishState(cwd: string): Promise<PublishState> {
     gh = !view.missing;
     if (view.ok) {
       try {
-        const data = JSON.parse(view.out) as { number: number; url: string; state: string; title: string; statusCheckRollup?: { conclusion?: string; state?: string; status?: string }[] };
+        const data = answer(PrState, view.out, "the pull request");
         const checks = data.statusCheckRollup ?? [];
-        const outcome = (check: { conclusion?: string; state?: string; status?: string }) => (check.conclusion || check.state || check.status || "").toUpperCase();
-        const failing = checks.filter((check) => ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"].includes(outcome(check))).length;
-        const pending = checks.filter((check) => ["", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING"].includes(outcome(check))).length;
+        const outcome = (check: RawCheck) => (check.conclusion || check.state || check.status || "").toUpperCase();
+        const failing = checks.some((check) => ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"].includes(outcome(check)));
+        const pending = checks.some((check) => ["", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING"].includes(outcome(check)));
         pr = {
           number: data.number,
-          url: /^https:\/\/github\.com\//.test(data.url) ? data.url : "",
+          url: data.url.startsWith('https://github.com/') ? data.url : "",
           state: data.state === "MERGED" ? "merged" : data.state === "CLOSED" ? "closed" : "open",
-          title: String(data.title).slice(0, 200),
+          title: data.title.slice(0, 200),
           checks: checks.length === 0 ? "none" : failing ? "failing" : pending ? "running" : "passing",
         };
       } catch {
@@ -100,13 +120,12 @@ export async function listPullRequests(cwd: string): Promise<PullRequestEntry[]>
     throw new Error(result.err.split(/\r?\n/).slice(-1)[0]?.slice(0, 300) || "the GitHub CLI couldn't list pull requests");
   }
   try {
-    const rows = JSON.parse(result.out) as { number: number; title: string; headRefName: string; author?: { login?: string }; updatedAt: string; isDraft?: boolean }[];
-    return rows.map((row) => ({
-      number: Number(row.number),
-      title: String(row.title).slice(0, 200),
-      branch: String(row.headRefName).slice(0, 200),
-      author: String(row.author?.login ?? "").slice(0, 100),
-      updatedAt: Date.parse(row.updatedAt) || 0,
+    return answer(PrRows, result.out, "pull requests").map((row) => ({
+      number: row.number,
+      title: row.title.slice(0, 200),
+      branch: row.headRefName.slice(0, 200),
+      author: login(row.author),
+      updatedAt: numberOf(Date.parse(row.updatedAt)),
       draft: row.isDraft === true,
     }));
   } catch {
@@ -124,18 +143,18 @@ export async function checkoutPullRequest(cwd: string, number: number): Promise<
   if (dirty.out.trim()) throw new Error("save or undo the unsaved changes first. Switching to a pull request changes the project's files");
   const view = await run("gh", cwd, ["pr", "view", String(number), "--json", "number,title,body,headRefName,baseRefName,author,url"]);
   if (!view.ok) throw new Error(view.err.split(/\r?\n/).slice(-1)[0]?.slice(0, 300) || "the GitHub CLI couldn't read that pull request");
-  const data = JSON.parse(view.out) as { number: number; title: string; body: string; headRefName: string; baseRefName: string; author?: { login?: string }; url: string };
+  const data = answer(PrView, view.out, "that pull request");
   const checkout = await run("gh", cwd, ["pr", "checkout", String(number)], 120_000);
   if (!checkout.ok && /couldn't find remote ref/i.test(checkout.err)) throw new Error("that pull request's branch is no longer on GitHub, so there's nothing to switch to");
   if (!checkout.ok) throw new Error(checkout.err.split(/\r?\n/).slice(-2).join(" ").slice(0, 300) || "the GitHub CLI couldn't switch to that pull request");
   return {
     number: data.number,
-    title: String(data.title).slice(0, 200),
-    body: String(data.body ?? "").slice(0, 6_000),
-    branch: String(data.headRefName).slice(0, 200),
-    base: String(data.baseRefName).slice(0, 200),
-    author: String(data.author?.login ?? "").slice(0, 100),
-    url: /^https:\/\/github\.com\//.test(data.url) ? data.url : "",
+    title: data.title.slice(0, 200),
+    body: (data.body ?? "").slice(0, 6_000),
+    branch: data.headRefName.slice(0, 200),
+    base: data.baseRefName.slice(0, 200),
+    author: login(data.author),
+    url: data.url.startsWith('https://github.com/') ? data.url : "",
   };
 }
 
@@ -154,7 +173,7 @@ export async function branchInfo(cwd: string): Promise<{ branch: string | null; 
     }
   }
   if (!base || base === branch) return { branch, base: null, ahead: 0 };
-  const ahead = Number((await run("git", cwd, ["rev-list", "--count", `refs/heads/${base}..HEAD`])).out.trim()) || 0;
+  const ahead = numberOf((await run("git", cwd, ["rev-list", "--count", `refs/heads/${base}..HEAD`])).out.trim());
   return { branch, base, ahead };
 }
 
@@ -187,36 +206,34 @@ function numberArg(number: number): string {
   if (!Number.isInteger(number) || number < 1 || number > 10_000_000) throw new Error("that isn't a valid number");
   return String(number);
 }
-const login = (author?: { login?: string } | null) => String(author?.login ?? "").slice(0, 100);
-const time = (value?: string) => Date.parse(value ?? "") || 0;
+const login = (author: z.infer<typeof Author>) => (author?.login ?? "").slice(0, 100);
+const time = (value: string | null | undefined) => numberOf(Date.parse(value ?? ""));
 /** Text as GitHub shows it: without the hidden <!-- --> notes that templates and bots leave. */
-const shown = (text: unknown, max: number) => String(text ?? "").replace(/<!--[\s\S]*?-->/g, "").trim().slice(0, max);
-const githubUrl = (url: unknown) => (typeof url === "string" && /^https:\/\/github\.com\//.test(url) ? url : "");
+const shown = (body: string | null | undefined, max: number) => (body ?? "").replace(/<!--[\s\S]*?-->/g, "").trim().slice(0, max);
+const githubUrl = (url: unknown) => (typeof url === "string" && url.startsWith('https://github.com/') ? url : "");
 
-async function ghJson<T>(cwd: string, args: string[], what: string, timeout = 30_000): Promise<T> {
+async function ghJson<T>(schema: z.ZodType<T>, cwd: string, args: string[], what: string, timeout = 30_000): Promise<T> {
   const result = await run("gh", cwd, args, timeout);
   if (result.missing) throw new Error(`install the GitHub CLI (gh) and sign in with it to see ${what}`);
   if (!result.ok) {
     if (/auth login|not logged/i.test(result.err)) throw new Error("the GitHub CLI isn't signed in. Run gh auth login in a terminal, then try again.");
     throw new Error(result.err.split(/\r?\n/).filter(Boolean).slice(-1)[0]?.slice(0, 300) || `the GitHub CLI couldn't read ${what}`);
   }
-  return JSON.parse(result.out) as T;
+  return answer(schema, result.out, what);
 }
 
-type RawComment = { author?: { login?: string }; body?: string; createdAt?: string; submittedAt?: string; state?: string };
-function notesOf(comments: RawComment[] = [], reviews: RawComment[] = []): ThreadNote[] {
-  const review = (state?: string): ThreadNote["review"] => (state === "APPROVED" ? "approved" : state === "CHANGES_REQUESTED" ? "changes" : "commented");
+function notesOf(comments: RawComment[] | null | undefined, reviews: RawComment[] | null | undefined = []): ThreadNote[] {
+  const review = (state: string | null | undefined): ThreadNote["review"] => (state === "APPROVED" ? "approved" : state === "CHANGES_REQUESTED" ? "changes" : "commented");
   return [
-    ...comments.map((c) => ({ author: login(c.author), body: shown(c.body, 20_000), at: time(c.createdAt), review: null })),
-    ...reviews
-      .filter((r) => shown(r.body, 20_000) || r.state === "APPROVED" || r.state === "CHANGES_REQUESTED")
+    ...(comments ?? []).map((c) => ({ author: login(c.author), body: shown(c.body, 20_000), at: time(c.createdAt), review: null })),
+    ...(reviews ?? [])
+      .filter((r) => shown(r.body, 20_000) !== "" || r.state === "APPROVED" || r.state === "CHANGES_REQUESTED")
       .map((r) => ({ author: login(r.author), body: shown(r.body, 20_000), at: time(r.submittedAt ?? r.createdAt), review: review(r.state) })),
   ]
     .sort((a, b) => a.at - b.at)
     .slice(-200);
 }
 
-type RawCheck = { name?: string; context?: string; conclusion?: string; state?: string; status?: string; detailsUrl?: string; targetUrl?: string; workflowName?: string };
 function checkOf(check: RawCheck): PullRequestDetail["checks"][number] {
   const outcome = (check.conclusion || check.state || check.status || "").toUpperCase();
   const state: PullRequestDetail["checks"][number]["state"] = ["SUCCESS", "NEUTRAL"].includes(outcome) ? "passing" : ["SKIPPED", "STALE"].includes(outcome) ? "skipped"
@@ -226,26 +243,22 @@ function checkOf(check: RawCheck): PullRequestDetail["checks"][number] {
 }
 
 export async function readPullRequest(cwd: string, number: number): Promise<PullRequestDetail> {
-  const data = await ghJson<{
-    number: number; title: string; body?: string; author?: { login?: string }; state: string; isDraft?: boolean; url: string; headRefName: string; baseRefName: string;
-    additions?: number; deletions?: number; createdAt?: string; files?: { path: string; additions?: number; deletions?: number }[];
-    comments?: RawComment[]; reviews?: RawComment[]; statusCheckRollup?: RawCheck[]; mergeable?: string;
-  }>(cwd, ["pr", "view", numberArg(number), "--json", "number,title,body,author,state,isDraft,url,headRefName,baseRefName,additions,deletions,createdAt,files,comments,reviews,statusCheckRollup,mergeable"], "that pull request");
+  const data = await ghJson(PrDetail, cwd, ["pr", "view", numberArg(number), "--json", "number,title,body,author,state,isDraft,url,headRefName,baseRefName,additions,deletions,createdAt,files,comments,reviews,statusCheckRollup,mergeable"], "that pull request");
   return {
-    number: Number(data.number),
-    title: String(data.title).slice(0, 300),
+    number: data.number,
+    title: data.title.slice(0, 300),
     body: shown(data.body, 60_000),
     author: login(data.author),
     state: data.state === "MERGED" ? "merged" : data.state === "CLOSED" ? "closed" : "open",
     draft: data.isDraft === true,
     url: githubUrl(data.url),
-    branch: String(data.headRefName).slice(0, 200),
-    base: String(data.baseRefName).slice(0, 200),
-    additions: Number(data.additions) || 0,
-    deletions: Number(data.deletions) || 0,
+    branch: data.headRefName.slice(0, 200),
+    base: data.baseRefName.slice(0, 200),
+    additions: numberOf(data.additions),
+    deletions: numberOf(data.deletions),
     createdAt: time(data.createdAt),
     conflicts: data.mergeable === "CONFLICTING",
-    files: (data.files ?? []).slice(0, 300).map((file) => ({ path: String(file.path).slice(0, 500), additions: Number(file.additions) || 0, deletions: Number(file.deletions) || 0 })),
+    files: (data.files ?? []).slice(0, 300).map((file) => ({ path: file.path.slice(0, 500), additions: numberOf(file.additions), deletions: numberOf(file.deletions) })),
     notes: notesOf(data.comments, data.reviews),
     checks: (data.statusCheckRollup ?? []).slice(0, 100).map(checkOf),
   };
@@ -260,30 +273,30 @@ export async function pullRequestDiff(cwd: string, number: number): Promise<{ te
 }
 
 export async function listIssues(cwd: string): Promise<IssueEntry[]> {
-  const rows = await ghJson<{ number: number; title: string; author?: { login?: string }; updatedAt: string; labels?: { name?: string }[]; comments?: unknown[] }[]>(
+  const rows = await ghJson(IssueRows,
     cwd, ["issue", "list", "--state", "open", "--limit", "50", "--json", "number,title,author,updatedAt,labels,comments"], "issues");
   return rows.map((row) => ({
-    number: Number(row.number),
-    title: String(row.title).slice(0, 300),
+    number: row.number,
+    title: row.title.slice(0, 300),
     author: login(row.author),
     updatedAt: time(row.updatedAt),
-    labels: (row.labels ?? []).map((label) => String(label.name ?? "").slice(0, 50)).filter(Boolean).slice(0, 6),
-    comments: Array.isArray(row.comments) ? row.comments.length : 0,
+    labels: (row.labels ?? []).map((label) => (label.name ?? "").slice(0, 50)).filter(Boolean).slice(0, 6),
+    comments: row.comments?.length ?? 0,
   }));
 }
 
 export async function readIssue(cwd: string, number: number): Promise<IssueDetail> {
-  const data = await ghJson<{ number: number; title: string; body?: string; author?: { login?: string }; state: string; url: string; createdAt?: string; labels?: { name?: string }[]; comments?: RawComment[] }>(
+  const data = await ghJson(IssueView,
     cwd, ["issue", "view", numberArg(number), "--json", "number,title,body,author,state,url,createdAt,labels,comments"], "that issue");
   return {
-    number: Number(data.number),
-    title: String(data.title).slice(0, 300),
+    number: data.number,
+    title: data.title.slice(0, 300),
     body: shown(data.body, 60_000),
     author: login(data.author),
     state: data.state === "CLOSED" ? "closed" : "open",
     url: githubUrl(data.url),
     createdAt: time(data.createdAt),
-    labels: (data.labels ?? []).map((label) => String(label.name ?? "").slice(0, 50)).filter(Boolean).slice(0, 10),
+    labels: (data.labels ?? []).map((label) => (label.name ?? "").slice(0, 50)).filter(Boolean).slice(0, 10),
     notes: notesOf(data.comments),
   };
 }
