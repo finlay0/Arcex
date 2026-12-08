@@ -48,7 +48,7 @@ collectorCaptures.get("/pending", async (c) => {
     .default(20)
     .parse(c.req.query("limit"));
   const used = await c.env.DB.prepare(
-    "SELECT COALESCE(sum(size+thumbnail_size),0) bytes FROM assets",
+    "SELECT bytes FROM evidence_storage_usage WHERE id=1",
   ).first<{ bytes: number }>();
   if ((used?.bytes ?? 0) > MEDIA_LIMIT_BYTES * STORAGE_STOP)
     return c.json({ items: [], viewports: VIEWPORTS, paused: "storage" });

@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -96,9 +97,7 @@ test("desktop sign-in combines the local verifier and browser proof before grant
         assert.match(body.error, /Try again shortly/);
       }
     }
-    for (const sql of (await readFile("migrations/" + file, "utf8")).split(
-      ";",
-    )) {
+    for (const sql of unstable_splitSqlQuery(await readFile("migrations/" + file, "utf8"))) {
       if (sql.trim()) await DB.prepare(sql.trim()).run();
     }
     if (file.startsWith("0039")) {

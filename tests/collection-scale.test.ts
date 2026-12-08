@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -22,10 +23,7 @@ test("10,000 sources: bounded fair scheduling, atomic budgets, conditional compl
     for (const file of (await readdir("migrations"))
       .filter((f) => f.endsWith(".sql"))
       .sort())
-      for (const sql of (await readFile("migrations/" + file, "utf8"))
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean))
+      for (const sql of unstable_splitSqlQuery(await readFile("migrations/" + file, "utf8")))
         await db.prepare(sql).run();
     const env = {
       DB: db,
@@ -460,6 +458,38 @@ test("10,000 sources: bounded fair scheduling, atomic budgets, conditional compl
         .first<{ n: number }>())!.n,
       30,
     );
+
+    // Old jobs can have hundreds of linked sightings. Pruning them must make
+    // progress without cascading a large write or deleting evidence history.
+    const oldStamp = "2020-01-01T00:00:00.000Z";
+    await db.batch([
+      db.prepare("UPDATE sources SET next_run_at='2099-01-01T00:00:00.000Z'"),
+      db.prepare(
+        `INSERT INTO jobs(id,source_id,status,dedupe_key,available_at,created_at,updated_at)
+         VALUES ('old-fanout','feed','failed','prune-old',?1,?1,?1),
+                ('fresh-fanout','feed','failed','prune-fresh',?1,?1,?2)`,
+      ).bind(oldStamp, stamp),
+      db.prepare(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<600)
+         INSERT INTO evidence_observations(evidence_id,observed_at,job_id)
+         SELECT (SELECT id FROM evidence LIMIT 1),printf('2020-01-01T00:00:%03dZ',x),'old-fanout' FROM n`,
+      ),
+      db.prepare(
+        `INSERT INTO evidence_observations(evidence_id,observed_at,job_id)
+         SELECT id,?,'fresh-fanout' FROM evidence LIMIT 1`,
+      ).bind(oldStamp),
+    ]);
+    const oldSightings = async () => (await db.prepare(
+      "SELECT count(*) total,count(job_id) linked FROM evidence_observations WHERE observed_at LIKE '2020-01-01T00:00:%' AND observed_at!=?",
+    ).bind(oldStamp).first<{ total: number; linked: number }>())!;
+    const prune = await enqueueDue(env);
+    assert.equal(prune.enqueued, 0);
+    assert.ok(prune.rowsWritten < 1000, `first prune wrote ${prune.rowsWritten} D1 rows`);
+    assert.deepEqual(await oldSightings(), { total: 600, linked: 408 });
+    for (let i = 0; i < 3; i++) await enqueueDue(env);
+    assert.deepEqual(await oldSightings(), { total: 600, linked: 0 });
+    assert.equal(await db.prepare("SELECT id FROM jobs WHERE id='old-fanout'").first(), null);
+    assert.ok(await db.prepare("SELECT job_id FROM evidence_observations WHERE job_id='fresh-fanout'").first());
   } finally {
     await mf.dispose();
   }

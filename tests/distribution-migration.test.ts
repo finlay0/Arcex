@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -15,10 +16,7 @@ test("source table rebuild preserves jobs, watches, scans and evidence relations
   try {
     const db = await mf.getD1Database("DB");
     const apply = async (file: string) => {
-      for (const sql of (await readFile("migrations/" + file, "utf8"))
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean))
+      for (const sql of unstable_splitSqlQuery(await readFile("migrations/" + file, "utf8")))
         await db.prepare(sql).run();
     };
     const files = (await readdir("migrations"))

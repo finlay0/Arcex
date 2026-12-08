@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -17,7 +18,7 @@ test("desktop and browser share customers while account approval and owner contr
     const DB = await mf.getD1Database("DB");
     for (const file of (await readdir("migrations")).filter((name) => name.endsWith(".sql")).sort()) {
       const sql = await readFile("migrations/" + file, "utf8");
-      for (const statement of sql.split(";").map((part) => part.trim()).filter(Boolean))
+      for (const statement of unstable_splitSqlQuery(sql))
         await DB.prepare(statement).run();
     }
     const origin = "http://localhost:8791";

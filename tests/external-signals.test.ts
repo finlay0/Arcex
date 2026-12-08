@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -24,10 +25,7 @@ test("official YouTube collection filters outbound domains, caches results and s
     for (const file of (await readdir("migrations"))
       .filter((f) => f.endsWith(".sql"))
       .sort())
-      for (const sql of (await readFile("migrations/" + file, "utf8"))
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean))
+      for (const sql of unstable_splitSqlQuery(await readFile("migrations/" + file, "utf8")))
         await db.prepare(sql).run();
     await db
       .prepare(

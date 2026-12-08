@@ -56,7 +56,7 @@ export async function storeCapture(
   const assetId = crypto.randomUUID(),
     objectKey = "evidence/" + assetId;
   const reservation = await env.DB.prepare(
-    "INSERT INTO assets(id,evidence_id,object_key,content_type,size,sha256,created_at) SELECT ?,?,?,?,?,?,? WHERE (SELECT COALESCE(sum(size+thumbnail_size),0) FROM assets)+?<=?",
+    "INSERT INTO assets(id,evidence_id,object_key,content_type,size,sha256,created_at) SELECT ?,?,?,?,?,?,? FROM evidence_storage_usage WHERE id=1 AND bytes+?<=?",
   )
     .bind(
       assetId,
@@ -281,7 +281,7 @@ media.get("/storage/status", requireAdmin, async (c) => {
   );
   if (error) fail(502, "Evidence storage is not ready");
   const used = await c.env.DB.prepare(
-    "SELECT COALESCE(sum(size+thumbnail_size),0) bytes,count(*) objects,sum(thumbnail_key IS NOT NULL) thumbnails FROM assets",
+    "SELECT bytes,objects,CASE WHEN objects>0 THEN thumbnails END thumbnails FROM evidence_storage_usage WHERE id=1",
   ).first();
   return c.json({
     provider: "supabase",
@@ -329,7 +329,7 @@ media.post("/:id/thumbnail", requireAdmin, async (c) => {
   }
   const key = "thumbnails/" + assetId + ".webp";
   const result = await c.env.DB.prepare(
-    "UPDATE assets SET thumbnail_key=?,thumbnail_size=?,thumbnail_sha256=? WHERE id=? AND thumbnail_key IS NULL AND (SELECT COALESCE(sum(size+thumbnail_size),0) FROM assets)+?<=?",
+    "UPDATE assets SET thumbnail_key=?,thumbnail_size=?,thumbnail_sha256=? WHERE id=? AND thumbnail_key IS NULL AND (SELECT bytes FROM evidence_storage_usage WHERE id=1)+?<=?",
   )
     .bind(
       key,
