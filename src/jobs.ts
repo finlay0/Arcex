@@ -9,66 +9,99 @@ import { collectionStatus } from "./collection-policy";
 import { productExists } from "./catalog";
 import { batchWithDesktopFlowCleanup } from "./desktop-auth";
 
+const JOB_PRUNE_LIMIT = 64;
+const OBSERVATION_DETACH_LIMIT = 192;
+const OLD_TERMINAL_JOBS = `WITH oldest AS MATERIALIZED (
+  SELECT id,updated_at,job_rowid FROM (
+    SELECT * FROM (
+      SELECT id,updated_at,rowid AS job_rowid FROM jobs
+      WHERE status='succeeded' AND updated_at<?1
+      ORDER BY updated_at,rowid LIMIT ?2
+    )
+    UNION ALL
+    SELECT * FROM (
+      SELECT id,updated_at,rowid AS job_rowid FROM jobs
+      WHERE status='failed' AND updated_at<?1
+      ORDER BY updated_at,rowid LIMIT ?2
+    )
+  )
+  ORDER BY updated_at,job_rowid LIMIT ?2
+)`;
+
 export async function enqueueDue(env: Bindings) {
   const time = now();
+  const retainAfter = later(-30 * 86400);
   // Selection and schedule advancement share one transaction. Sources
   // with an unfinished job keep their place without creating a second backlog.
   // Code-only HTTP checks also build history for pending candidates (not excluded ones);
   // model and browser monitoring stays limited to owner-accepted products.
-  const due = `SELECT s.id FROM sources s
-    WHERE s.enabled=1 AND s.next_run_at<=? AND s.lane=?
+  const due = (lane: string, limit: number, queueCap: number) => `SELECT s.id FROM sources s
+    WHERE s.enabled=1 AND s.next_run_at<=?1 AND s.lane='${lane}'
       AND (s.lane='discovery' OR NOT EXISTS(SELECT 1 FROM research_profiles r WHERE r.product_id=s.product_id AND r.status!='accepted') OR (s.lane='http' AND NOT EXISTS(SELECT 1 FROM research_profiles r WHERE r.product_id=s.product_id AND r.status='excluded')))
       AND NOT EXISTS(SELECT 1 FROM products p WHERE p.id=s.product_id AND p.status='archived')
       AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.source_id=s.id AND j.status IN ('queued','running'))
-    ORDER BY s.next_run_at,s.id LIMIT min(?,max(0,?-(SELECT COUNT(*) FROM jobs j JOIN sources q ON q.id=j.source_id WHERE j.status IN ('queued','running') AND q.lane=?)))`;
-  const statements: D1PreparedStatement[] = [];
-  for (const [lane, batch] of [
-    ["http", 200],
-    ["browser", 12],
-    ["discovery", 3],
-  ] as const) {
-    const queueCap = lane === "http" ? 900 : lane === "browser" ? 80 : 20;
-    statements.push(
-      env.DB.prepare(
-        `INSERT INTO jobs(id,source_id,dedupe_key,available_at,created_at,updated_at)
-      SELECT lower(hex(randomblob(16))),id,id||':'||next_run_at,?,?,? FROM sources
-      WHERE id IN (${due})
-      ON CONFLICT(dedupe_key) DO NOTHING`,
-      ).bind(time, time, time, time, lane, batch, queueCap, lane),
-    );
-    // Only inserted jobs advance the schedule, including when the backlog is full.
-    statements.push(
-      env.DB.prepare(
-        `UPDATE sources SET next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ', ?, '+'||interval_hours||' hours')
-      WHERE id IN (SELECT j.source_id FROM jobs j JOIN sources s ON s.id=j.source_id WHERE j.created_at=? AND j.status='queued' AND s.lane=? AND j.dedupe_key=s.id||':'||s.next_run_at)`,
-      ).bind(time, time, lane),
-    );
-  }
+    ORDER BY s.next_run_at,s.id LIMIT CASE WHEN EXISTS (
+      SELECT 1 FROM sources WHERE lane='${lane}' AND enabled=1 AND next_run_at<=?1
+    ) THEN min(${limit},max(0,${queueCap}-COALESCE((SELECT count FROM active WHERE lane='${lane}'),0))) ELSE 0 END`;
   const results = await env.DB.batch([
-    ...statements,
+    env.DB.prepare(
+      `WITH active AS MATERIALIZED (
+        SELECT q.lane,COUNT(*) count FROM jobs j CROSS JOIN sources q ON q.id=j.source_id
+        WHERE j.status IN ('queued','running') GROUP BY q.lane
+      )
+      INSERT INTO jobs(id,source_id,dedupe_key,available_at,created_at,updated_at)
+      SELECT lower(hex(randomblob(16))),id,id||':'||next_run_at,?1,?1,?1 FROM sources
+      WHERE id IN (
+        SELECT id FROM (${due("http", 200, 900)})
+        UNION ALL SELECT id FROM (${due("browser", 12, 80)})
+        UNION ALL SELECT id FROM (${due("discovery", 3, 20)})
+      )
+      ON CONFLICT(dedupe_key) DO NOTHING`,
+    ).bind(time),
+    // Only inserted jobs advance the schedule, including when the backlog is full.
+    env.DB.prepare(
+      `UPDATE sources SET next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ', ?, '+'||interval_hours||' hours')
+       WHERE id IN (SELECT j.source_id FROM jobs j JOIN sources s ON s.id=j.source_id
+         WHERE j.created_at=? AND j.status='queued' AND j.dedupe_key=s.id||':'||s.next_run_at)`,
+    ).bind(time, time),
     // Work for a disabled source or archived product is closed rather than left queued.
     env.DB.prepare(
-      "UPDATE jobs SET status='failed',error='Source disabled or product archived',updated_at=? WHERE status='queued' AND source_id IN (SELECT s.id FROM sources s LEFT JOIN products p ON p.id=s.product_id WHERE s.enabled=0 OR p.status='archived')",
+      `UPDATE jobs SET status='failed',error='Source disabled or product archived',updated_at=?
+       WHERE status='queued' AND EXISTS(SELECT 1 FROM sources s LEFT JOIN products p ON p.id=s.product_id
+         WHERE s.id=jobs.source_id AND (s.enabled=0 OR p.status='archived'))`,
     ).bind(time),
     env.DB.prepare(
       "UPDATE jobs SET status='failed',error='Lease expired after maximum attempts',lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE status='running' AND lease_expires_at<=? AND attempts>=max_attempts",
     ).bind(time, time),
+    // Keep observations and clear their foreign keys in bounded batches. A job with
+    // more than one batch of observations drains over consecutive runs.
     env.DB.prepare(
-      // Until migration 0039 applies, a job deletion scans observations to clear its foreign key.
-      `DELETE FROM jobs WHERE id IN (
-        SELECT id FROM jobs WHERE status IN ('succeeded','failed') AND updated_at<?
-        ORDER BY updated_at
-        LIMIT CASE WHEN EXISTS(
+      `${OLD_TERMINAL_JOBS}
+      UPDATE evidence_observations SET job_id=NULL WHERE rowid IN (
+        SELECT o.rowid FROM oldest CROSS JOIN evidence_observations o ON o.job_id=oldest.id
+        LIMIT CASE WHEN EXISTS (
           SELECT 1 FROM sqlite_schema WHERE type='index' AND name='evidence_observations_job'
-        ) THEN 2000 ELSE 0 END
+        ) THEN ?3 ELSE 0 END
       )`,
-    ).bind(later(-30 * 86400)),
+    ).bind(retainAfter, JOB_PRUNE_LIMIT, OBSERVATION_DETACH_LIMIT),
+    // A parent deletion can only run when the indexed foreign key has no children.
+    env.DB.prepare(
+      `${OLD_TERMINAL_JOBS}
+      DELETE FROM jobs WHERE rowid IN (
+        SELECT job_rowid FROM oldest WHERE NOT EXISTS (
+          SELECT 1 FROM evidence_observations o WHERE o.job_id=oldest.id
+        )
+        LIMIT CASE WHEN EXISTS (
+          SELECT 1 FROM sqlite_schema WHERE type='index' AND name='evidence_observations_job'
+        ) THEN ?2 ELSE 0 END
+      )`,
+    ).bind(retainAfter, JOB_PRUNE_LIMIT),
     env.DB.prepare("DELETE FROM collection_usage WHERE day<?").bind(
       later(-35 * 86400).slice(0, 10),
     ),
   ]);
   return {
-    enqueued: [0, 2, 4].reduce((n, i) => n + results[i].meta.changes, 0),
+    enqueued: results[0].meta.changes,
     rowsRead: results.reduce((n, r) => n + r.meta.rows_read, 0),
     rowsWritten: results.reduce((n, r) => n + r.meta.rows_written, 0),
   };
@@ -288,44 +321,42 @@ collector.post("/claim", async (c) => {
     fail(422, "Claim one resource lane at a time");
   const token = randomToken(),
     time = now(),
-    day = time.slice(0, 10);
+    day = time.slice(0, 10),
+    leaseExpiry = later(600);
+  // Reuse the numbered bindings in the two candidate queries.
+  const kinds = input.kinds.map((_, i) => `?${i + 6}`).join(",");
+  const nextJob = (condition: string) => `SELECT j.id,j.available_at FROM jobs j
+    CROSS JOIN sources s ON s.id=j.source_id
+    WHERE ${condition} AND j.attempts<j.max_attempts
+      AND s.enabled=1 AND s.lane=?1 AND s.kind IN (${kinds})
+      AND (s.lane='discovery' OR NOT EXISTS(SELECT 1 FROM research_profiles r WHERE r.product_id=s.product_id AND r.status!='accepted') OR (s.lane='http' AND NOT EXISTS(SELECT 1 FROM research_profiles r WHERE r.product_id=s.product_id AND r.status='excluded')))
+      AND NOT EXISTS(SELECT 1 FROM products p WHERE p.id=s.product_id AND p.status='archived')
+    ORDER BY j.available_at,j.id LIMIT 1`;
   // Allocation and budget debit are one transaction, including reclaimed leases.
   const results = await c.env.DB.batch([
     c.env.DB.prepare(
-      "INSERT INTO collection_usage(lane,day) VALUES (?,?) ON CONFLICT DO NOTHING",
-    ).bind(lane, day),
-    c.env.DB.prepare(
-      `UPDATE jobs SET status='running',attempts=attempts+1,claimed_lane=?,lease_token=?,lease_expires_at=?,updated_at=?
-      WHERE id=(SELECT j.id FROM jobs j JOIN sources s ON s.id=j.source_id
-        WHERE s.enabled=1 AND s.lane=? AND s.kind IN (${input.kinds.map(() => "?").join(",")})
-          AND (s.lane='discovery' OR NOT EXISTS(SELECT 1 FROM research_profiles r WHERE r.product_id=s.product_id AND r.status!='accepted') OR (s.lane='http' AND NOT EXISTS(SELECT 1 FROM research_profiles r WHERE r.product_id=s.product_id AND r.status='excluded')))
-          AND NOT EXISTS(SELECT 1 FROM products p WHERE p.id=s.product_id AND p.status='archived')
-          AND j.attempts<j.max_attempts AND ((j.status='queued' AND j.available_at<=?) OR (j.status='running' AND j.lease_expires_at<=?))
-          AND (SELECT claims FROM collection_usage WHERE lane=? AND day=?) < (SELECT daily_limit FROM collection_policy WHERE lane=?)
-          AND (SELECT COUNT(*) FROM jobs WHERE claimed_lane=? AND status='running' AND lease_expires_at>?) < (SELECT concurrency_limit FROM collection_policy WHERE lane=?)
-        ORDER BY j.available_at,j.id LIMIT 1)
+      `UPDATE jobs SET status='running',attempts=attempts+1,claimed_lane=?1,lease_token=?2,lease_expires_at=?3,updated_at=?4
+      WHERE id=CASE WHEN EXISTS (
+        SELECT 1 FROM collection_policy p LEFT JOIN collection_usage u ON u.lane=p.lane AND u.day=?5
+        WHERE p.lane=?1 AND COALESCE(u.claims,0)<p.daily_limit
+          AND (SELECT COUNT(*) FROM jobs WHERE claimed_lane=?1 AND status='running' AND lease_expires_at>?4)<p.concurrency_limit
+      ) THEN (
+        SELECT id FROM (
+          SELECT * FROM (${nextJob("j.status='queued' AND j.available_at<=?4")})
+          UNION ALL
+          SELECT * FROM (${nextJob("j.status='running' AND j.lease_expires_at<=?4")})
+        ) ORDER BY available_at,id LIMIT 1
+      ) END
       RETURNING id,source_id,attempts,lease_expires_at`,
-    ).bind(
-      lane,
-      token,
-      later(600),
-      time,
-      lane,
-      ...input.kinds,
-      time,
-      time,
-      lane,
-      day,
-      lane,
-      lane,
-      time,
-      lane,
-    ),
+    ).bind(lane, token, leaseExpiry, time, day, ...input.kinds),
     c.env.DB.prepare(
-      "UPDATE collection_usage SET claims=claims+1 WHERE lane=? AND day=? AND EXISTS(SELECT 1 FROM jobs WHERE lease_token=?)",
-    ).bind(lane, day, token),
+      `INSERT INTO collection_usage(lane,day,claims)
+       SELECT ?1,?2,1 WHERE EXISTS(SELECT 1 FROM jobs
+         WHERE claimed_lane=?1 AND status='running' AND lease_expires_at=?3 AND lease_token=?4)
+       ON CONFLICT(lane,day) DO UPDATE SET claims=claims+1`,
+    ).bind(lane, day, leaseExpiry, token),
   ]);
-  const job = results[1].results[0] as
+  const job = results[0].results[0] as
     { id: string; source_id: string } | undefined;
   if (!job)
     return c.json({

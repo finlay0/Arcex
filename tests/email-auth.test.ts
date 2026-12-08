@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -26,10 +27,7 @@ test("email signup verifies the browser challenge, protects existing identities,
     for (const file of (await readdir("migrations"))
       .filter((name) => name.endsWith(".sql"))
       .sort()) {
-      for (const sql of (await readFile("migrations/" + file, "utf8"))
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean))
+      for (const sql of unstable_splitSqlQuery(await readFile("migrations/" + file, "utf8")))
         await DB.prepare(sql).run();
     }
     const site = "https://arcex.example.test";

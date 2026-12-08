@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -36,11 +37,7 @@ test("coverage, gating, limits, metrics, tracking and publication", async (t) =>
     for (const file of (await readdir("migrations"))
       .filter((f) => f.endsWith(".sql"))
       .sort())
-      for (const sql of (await readFile("migrations/" + file, "utf8"))
-        .replace(/^--.*$/gm, "")
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean))
+      for (const sql of unstable_splitSqlQuery(await readFile("migrations/" + file, "utf8")))
         await DB.prepare(sql).run();
     const env = {
       DB,

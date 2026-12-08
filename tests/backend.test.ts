@@ -1,3 +1,4 @@
+import { unstable_splitSqlQuery } from "wrangler";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -175,10 +176,7 @@ test("Arcex backend: permissions, publication, community, jobs and billing", asy
       .filter((f) => f.endsWith(".sql"))
       .sort()) {
       const sql = await readFile("migrations/" + file, "utf8");
-      for (const statement of sql
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean))
+      for (const statement of unstable_splitSqlQuery(sql))
         await db.prepare(statement).run();
     }
     const bindings =
