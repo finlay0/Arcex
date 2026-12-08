@@ -1,22 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { DesktopAccount, DesktopSignIn } from "@arcex/contracts";
+import type { DesktopAccount, DesktopSignIn, Params } from "@arcex/contracts";
 import { z } from "zod";
 
 const tokenFormat = z.string().regex(/^[0-9a-f]{64}$/);
 const accountFormat = z.object({
   id: z.string().min(1).max(128), name: z.string(), handle: z.string(), pro: z.boolean(), expiresAt: z.iso.datetime(), devicesUrl: z.url(),
 });
-const provider = z.enum(["google", "github", "email"]);
-const startFormat = z.object({
-  provider, port: z.number().int().min(1024).max(65535), email: z.email().max(254).optional(),
-});
 const flowFormat = z.object({
   flow: tokenFormat, expiresAt: z.iso.datetime(), browserUrl: z.url().optional(),
 });
-const callbackFormat = z.union([
-  z.object({ flow: tokenFormat, code: tokenFormat, error: z.undefined().optional() }),
-  z.object({ flow: tokenFormat, code: z.undefined().optional(), error: z.enum(["cancelled", "use-email", "provider-error"]) }),
-]);
 const exchangeFormat = z.object({ status: z.literal("connected"), token: tokenFormat });
 
 type Vault = {
@@ -211,10 +203,7 @@ export function createAccountClient(
         retryLeaseAt = Date.now() + VERIFY_FOR;
       }
     }),
-    start: (params: unknown) => serialize(async (): Promise<DesktopSignIn> => {
-      const inputs = startFormat.safeParse(params);
-      if (!inputs.success) throw new Error("Enter a valid email address or choose a sign-in provider.");
-      const { provider, port, email } = inputs.data;
+    start: ({ provider, port, email }: Params<"account.start">) => serialize(async (): Promise<DesktopSignIn> => {
       if (provider === "email" && !email) throw new Error("Enter your email address.");
       await loadToken();
       if (token) throw new Error("Your account is already connected. Check your connection and try again.");
@@ -234,15 +223,14 @@ export function createAccountClient(
       pending = { signIn, verifier };
       return signIn;
     }),
-    finish: (params: unknown) => serialize(async () => {
-      const callback = callbackFormat.safeParse(params);
+    finish: (callback: Params<"account.finish">) => serialize(async () => {
       const attempt = signInAttempt();
-      if (!callback.success || !attempt || callback.data.flow !== attempt.signIn.flow) throw new Error(EXPIRED);
-      const { flow, code, error } = callback.data;
-      if (error) {
+      if (!attempt || callback.flow !== attempt.signIn.flow) throw new Error(EXPIRED);
+      if ("error" in callback) {
         pending = null;
-        throw new Error(callbackErrors[error]);
+        throw new Error(callbackErrors[callback.error]);
       }
+      const { flow, code } = callback;
       let result: ReturnType<typeof exchangeFormat.safeParse>;
       try {
         result = exchangeFormat.safeParse(await request("flow/exchange", {

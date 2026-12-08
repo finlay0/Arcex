@@ -2,12 +2,58 @@ import { mkdirSync } from "node:fs";
 import type { Copy } from "./worktrees.ts";
 import path from "node:path";
 import type { ManagedPlugin } from "./plugins.ts";
-import { DatabaseSync } from "node:sqlite";
-import type { Item, Project, ProjectCommand, QueuedMessage, Settings, Thread, Schedule, TimelinePage } from "@arcex/contracts";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import type { Item, Project, ProjectCommand, QueuedMessage, Settings, Thread, ThreadState, Schedule, TimelinePage } from "@arcex/contracts";
 
 /** `carry`: a recap for the agent's next fresh session (after a rewind or leaving a separate copy), kept until sent. */
 /** `named`: the user renamed the thread, so its agent no longer titles it. */
 export type ThreadRow = Thread & { sessionId: string | null; worktree: Copy | null; carry: string | null; named?: boolean; handoffContext?: string | null };
+
+type Row = Record<string, SQLOutputValue>;
+const asText = (value: SQLOutputValue | undefined) => (typeof value === "string" ? value : "");
+const asTextOrNull = (value: SQLOutputValue | undefined) => (typeof value === "string" ? value : null);
+/** JSON this engine wrote from the same types. The one unchecked read in this file; a row without it is damaged. */
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- T names what the caller stored
+function parsed<T>(value: SQLOutputValue | undefined): T {
+  if (typeof value !== "string") throw new Error("A saved record is damaged.");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- written by this engine from the same types
+  return JSON.parse(value) as T;
+}
+/** An optional JSON column: empty or NULL reads as the fallback. */
+const stored = <T>(value: SQLOutputValue | undefined, fallback: T): T => (typeof value === "string" && value !== "" ? parsed<T>(value) : fallback);
+const THREAD_STATES: ThreadState[] = ["idle", "starting", "working", "needs_you", "stopping", "stopped", "interrupted", "failed"];
+
+const project = (row: Row): Project => ({
+  id: asText(row.id),
+  name: asText(row.name),
+  goal: asText(row.goal),
+  cwd: asText(row.cwd),
+  previewUrl: asTextOrNull(row.preview_url),
+  createdAt: Number(row.created_at),
+});
+const thread = (row: Row): ThreadRow => ({
+  id: asText(row.id),
+  projectId: asText(row.project_id),
+  provider: asText(row.provider),
+  model: stored<Thread["model"]>(row.model, null),
+  // Older builds queued plain text.
+  queued: stored<(string | QueuedMessage)[]>(row.queued, []).map((entry) => (typeof entry === "string" ? { text: entry, attachments: [] } : entry)),
+  choices: stored<Thread["choices"]>(row.choices, {}),
+  title: asText(row.title),
+  state: THREAD_STATES.find((state) => state === row.state) ?? "idle",
+  archived: row.archived === 1,
+  pinned: row.pinned === 1,
+  folders: stored<string[]>(row.folders, []),
+  worktree: stored<Copy | null>(row.copy, null),
+  carry: asTextOrNull(row.carry),
+  handoffContext: asTextOrNull(row.handoff_context),
+  parentId: asTextOrNull(row.parent),
+  named: row.named === 1,
+  goal: stored<Thread["goal"]>(row.goal, null),
+  sessionId: asTextOrNull(row.session_id),
+  createdAt: Number(row.created_at),
+  updatedAt: Number(row.updated_at),
+});
 
 export const DEFAULT_SETTINGS: Settings = { name: "", theme: "dark", defaultProvider: "claude", sendWith: "enter", defaultModel: null, agents: [], showDetails: true, notify: true, research: false, terminal: false, connectors: [], wrapUp: true, keepAwake: true, background: false, goals: true, goalTurns: 10, zoom: 100, textSize: "default", codeFont: "", welcomed: false, resume: true, updateTrack: "stable" };
 
@@ -81,40 +127,8 @@ export function openDb(dataDir: string) {
   if (!columns.includes("handoff_context")) db.exec("ALTER TABLE threads ADD COLUMN handoff_context TEXT");
   // Threads that were mid-turn when the engine stopped (a crash, or Arcex closed), from the last day. The engine can pick
   // them up again (C23). One waiting on the user's answer, or being stopped, is left for the user.
-  const resumable = (db.prepare("SELECT id FROM threads WHERE state IN ('starting', 'working') AND archived = 0 AND handoff_context IS NULL AND updated_at > ?").all(Date.now() - 24 * 3600_000) as { id: string }[]).map((row) => row.id);
+  const resumable = db.prepare("SELECT id FROM threads WHERE state IN ('starting', 'working') AND archived = 0 AND handoff_context IS NULL AND updated_at > ?").all(Date.now() - 24 * 3600_000).map((row) => asText(row.id));
   db.exec("UPDATE threads SET state = 'interrupted' WHERE state IN ('starting', 'working', 'needs_you', 'stopping')");
-
-  const project = (row: Record<string, unknown>): Project => ({
-    id: row.id as string,
-    name: row.name as string,
-    goal: row.goal as string,
-    cwd: row.cwd as string,
-    previewUrl: (row.preview_url as string | null) ?? null,
-    createdAt: row.created_at as number,
-  });
-  const thread = (row: Record<string, unknown>): ThreadRow => ({
-    id: row.id as string,
-    projectId: row.project_id as string,
-    provider: row.provider as Thread["provider"],
-    model: row.model ? (JSON.parse(row.model as string) as Thread["model"]) : null,
-    // Older builds queued plain text.
-    queued: row.queued ? (JSON.parse(row.queued as string) as (string | QueuedMessage)[]).map((entry) => (typeof entry === "string" ? { text: entry, attachments: [] } : entry)) : [],
-    choices: row.choices ? (JSON.parse(row.choices as string) as Thread["choices"]) : {},
-    title: row.title as string,
-    state: row.state as Thread["state"],
-    archived: row.archived === 1,
-    pinned: row.pinned === 1,
-    folders: row.folders ? (JSON.parse(row.folders as string) as string[]) : [],
-    worktree: row.copy ? (JSON.parse(row.copy as string) as Copy) : null,
-    carry: (row.carry as string | null) ?? null,
-    handoffContext: (row.handoff_context as string | null) ?? null,
-    parentId: (row.parent as string | null) ?? null,
-    named: row.named === 1,
-    goal: row.goal ? (JSON.parse(row.goal as string) as Thread["goal"]) : null,
-    sessionId: (row.session_id as string | null) ?? null,
-    createdAt: row.created_at as number,
-    updatedAt: row.updated_at as number,
-  });
 
   const nextSeq = db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE thread_id = ?");
   const upsertItem = db.prepare(
@@ -132,7 +146,7 @@ export function openDb(dataDir: string) {
   return {
     resumable,
     close: () => db.close(),
-    drafts: () => Object.fromEntries(db.prepare("SELECT * FROM drafts").all().map((row) => [row.thread_id || row.project_id, row.text as string])),
+    drafts: () => Object.fromEntries(db.prepare("SELECT * FROM drafts").all().map((row) => [asText(row.thread_id) || asText(row.project_id), asText(row.text)])),
     saveDraft(projectId: string, threadId: string, text: string) {
       if (text) db.prepare("INSERT INTO drafts VALUES (?, ?, ?) ON CONFLICT(project_id, thread_id) DO UPDATE SET text = excluded.text").run(projectId, threadId, text);
       else db.prepare("DELETE FROM drafts WHERE project_id = ? AND thread_id = ?").run(projectId, threadId);
@@ -142,13 +156,13 @@ export function openDb(dataDir: string) {
     },
     settings(): Settings {
       const row = db.prepare("SELECT json FROM settings WHERE id = 1").get();
-      return { ...DEFAULT_SETTINGS, ...(row ? (JSON.parse(row.json as string) as Partial<Settings>) : {}) };
+      return { ...DEFAULT_SETTINGS, ...stored<Partial<Settings>>(row?.json, {}) };
     },
     schedules(): Schedule[] {
-      return db.prepare("SELECT json FROM schedules").all().map((row) => JSON.parse(row.json as string) as Schedule);
+      return db.prepare("SELECT json FROM schedules").all().map((row) => parsed<Schedule>(row.json));
     },
     managedPlugins(): ManagedPlugin[] {
-      return db.prepare("SELECT json FROM managed_plugins ORDER BY rowid").all().map((row) => JSON.parse(row.json as string) as ManagedPlugin);
+      return db.prepare("SELECT json FROM managed_plugins ORDER BY rowid").all().map((row) => parsed<ManagedPlugin>(row.json));
     },
     saveManagedPlugin(plugin: ManagedPlugin) {
       db.prepare("INSERT INTO managed_plugins (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json").run(plugin.id, JSON.stringify(plugin));
@@ -176,7 +190,7 @@ export function openDb(dataDir: string) {
     updateProjectCommand(projectId: string, command: ProjectCommand) {
       const result = db.prepare("UPDATE project_commands SET name = ?, command = ? WHERE project_id = ? AND id = ?")
         .run(command.name, command.command, projectId, command.id);
-      if (!result.changes) throw new Error("That command has gone.");
+      if (Number(result.changes) === 0) throw new Error("That command has gone.");
     },
     removeProjectCommand(projectId: string, commandId: string) {
       db.prepare("DELETE FROM project_commands WHERE project_id = ? AND id = ?").run(projectId, commandId);
@@ -203,10 +217,10 @@ export function openDb(dataDir: string) {
     },
     saveThread(t: ThreadRow) {
       db.prepare("UPDATE threads SET title = ?, archived = ?, pinned = ?, folders = ?, copy = ?, carry = ?, parent = ?, named = ?, goal = ?, model = ?, choices = ?, queued = ?, session_id = ?, updated_at = ?, state = ?, provider = ?, handoff_context = ? WHERE id = ?").run(
-        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.goal ? JSON.stringify(t.goal) : null, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.provider, t.handoffContext ?? null, t.id,
+        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length > 0 ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.goal ? JSON.stringify(t.goal) : null, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.provider, t.handoffContext ?? null, t.id,
       );
     },
-    startHandoff(t: ThreadRow, note: Item, user: Item, draft: string) {
+    startHandoff(t: ThreadRow, { note, user, draft }: { note: Item; user: Item; draft: string }) {
       db.exec("BEGIN IMMEDIATE");
       try {
         this.saveThread(t);
@@ -223,7 +237,7 @@ export function openDb(dataDir: string) {
     handoffHistory(threadId: string) {
       const first = db.prepare("SELECT id, substr(json_extract(json, '$.text'), 1, 8000) AS text FROM items WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq LIMIT 1").get(threadId);
       const messages = db.prepare(`SELECT id, json_extract(json, '$.kind') AS kind, substr(json_extract(json, '$.text'), 1, 8000) AS text
-        FROM items WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'say') ORDER BY seq DESC LIMIT 8`).all(threadId).reverse();
+        FROM items WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'say') ORDER BY seq DESC LIMIT 8`).all(threadId).toReversed();
       const activity = db.prepare(`SELECT json_extract(json, '$.kind') AS kind, json_extract(json, '$.tool') AS tool,
           json_extract(json, '$.status') AS status, json_extract(json, '$.outcome') AS outcome, json_extract(json, '$.files') AS files
         FROM items WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('result', 'step', 'end') ORDER BY seq DESC LIMIT 30`).all(threadId);
@@ -236,26 +250,26 @@ export function openDb(dataDir: string) {
     },
     items: (threadId: string) =>
       db.prepare("SELECT json FROM items WHERE thread_id = ? ORDER BY seq").all(threadId)
-        .map((row) => JSON.parse(row.json as string) as Item),
+        .map((row) => parsed<Item>(row.json)),
     itemPage(threadId: string, before = endOfTimeline): TimelinePage {
       const items: Item[] = [];
       let oldest = before;
       let bytes = 0;
       let more = false;
       for (const row of recentItems.iterate(threadId, before, PAGE_ITEMS + 1)) {
-        const json = row.json as string;
+        const json = asText(row.json);
         bytes += Buffer.byteLength(json);
         // A single large entry remains readable and still advances the cursor.
-        if (items.length && (items.length >= PAGE_ITEMS || bytes > PAGE_BYTES)) {
+        if (items.length > 0 && (items.length >= PAGE_ITEMS || bytes > PAGE_BYTES)) {
           more = true;
           break;
         }
-        items.push(JSON.parse(json) as Item);
-        oldest = row.seq as number;
+        items.push(parsed<Item>(json));
+        oldest = Number(row.seq);
       }
       items.reverse();
       const head = more && items[0]?.kind !== "user" ? previousUser.get(threadId, oldest) : undefined;
-      const leadingUser = head ? JSON.parse(head.json as string) as TimelinePage["leadingUser"] : null;
+      const leadingUser = stored<TimelinePage["leadingUser"]>(head?.json, null);
       return { items, before: more ? oldest : null, leadingUser };
     },
     /** A small projection for the sidebar, without parsing a thread's history. */
@@ -287,7 +301,7 @@ export function openDb(dataDir: string) {
     /** Attachment ids that messages and queued messages still point at, for clean-up (X9). */
     attachmentsInUse(): Set<string> {
       const ids = new Set<string>();
-      const take = (text: unknown) => { for (const match of String(text ?? "").matchAll(/"id":"([0-9a-f-]{36})","name"/g)) ids.add(match[1]!); };
+      const take = (json: SQLOutputValue | undefined) => { for (const [, id = ""] of asText(json).matchAll(/"id":"([0-9a-f-]{36})","name"/g)) ids.add(id); };
       for (const row of db.prepare("SELECT json FROM items WHERE json LIKE '%\"attachments\":[{%'").all()) take(row.json);
       for (const row of db.prepare("SELECT queued FROM threads WHERE queued IS NOT NULL").all()) take(row.queued);
       return ids;
@@ -303,16 +317,16 @@ export function openDb(dataDir: string) {
         FROM usage WHERE at >= ? GROUP BY day, provider ORDER BY day`).all(from);
       const byThread = db.prepare(`SELECT thread_id, MAX(title) AS title, MAX(provider) AS provider, COUNT(*) AS turns, SUM(seconds) AS seconds, COALESCE(SUM(total), 0) AS tokens, MAX(at) AS last
         FROM usage WHERE at >= ? GROUP BY thread_id ORDER BY seconds DESC LIMIT 15`).all(from);
-      const first = db.prepare("SELECT MIN(at) AS at FROM usage").get() as { at: number | null };
+      const first = db.prepare("SELECT MIN(at) AS at FROM usage").get()?.at;
       return {
         days: byDay.map((row) => ({ day: String(row.day), agent: String(row.provider), turns: Number(row.turns), seconds: Number(row.seconds), tokens: Number(row.tokens) })),
         threads: byThread.map((row) => ({ threadId: String(row.thread_id), title: String(row.title), agent: String(row.provider), turns: Number(row.turns), seconds: Number(row.seconds), tokens: Number(row.tokens), last: Number(row.last) })),
-        since: first.at ?? null,
+        since: typeof first === "number" ? first : null,
       };
     },
     saveItem(threadId: string, item: Item) {
-      const { seq } = nextSeq.get(threadId) as { seq: number };
-      return upsertItem.get(threadId, item.id, seq, JSON.stringify(item))!.seq as number;
+      const seq = Number(nextSeq.get(threadId)?.seq ?? 1);
+      return Number(upsertItem.get(threadId, item.id, seq, JSON.stringify(item))?.seq ?? seq);
     },
   };
 }

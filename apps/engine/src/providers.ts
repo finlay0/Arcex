@@ -3,6 +3,7 @@ import type { NamedProvider, ProviderStatus, Settings } from "@arcex/contracts";
 import { BUILTIN, agentList, antigravityExecutable } from "./agents.ts";
 import { namedSignInStatus, scopedProviderEnv } from "./providerAccounts.ts";
 import { vendorCli } from "./vendorCli.ts";
+import { isRecord } from "./steps.ts";
 
 /**
  * For agents with no sign-in check of their own: whether a session opens. Null when it could not tell. Opening a
@@ -36,8 +37,8 @@ function latestRelease(pkg: string): Promise<string | null> {
   const cached = releases.get(pkg);
   if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) return cached.version;
   const version = fetch(`https://registry.npmjs.org/${pkg.replace("/", "%2F")}/latest`, { signal: AbortSignal.timeout(5000), headers: { accept: "application/json" } })
-    .then((response) => (response.ok ? (response.json() as Promise<{ version?: unknown }>) : null))
-    .then((body) => (body && typeof body.version === "string" && /^\d+\.\d+\.\d+$/.test(body.version) ? body.version : null))
+    .then((response): Promise<unknown> | null => (response.ok ? response.json() : null))
+    .then((body) => (isRecord(body) && typeof body.version === "string" && /^\d+\.\d+\.\d+$/.test(body.version) ? body.version : null))
     .catch(() => null);
   releases.set(pkg, { at: Date.now(), version });
   return version;
@@ -80,7 +81,7 @@ export async function providerStatus(settings: Settings, dataDir: string, probe?
             // A broken account directory should not prevent other agents from reporting their status.
           }
         }
-        return { id: agent.id, name: agent.name, installed: !!executable, signedIn, signInMethods, version: null, signInCommand: BUILTIN[agent.providerFamily]!.signIn };
+        return { id: agent.id, name: agent.name, installed: !!executable, signedIn, signInMethods, version: null, signInCommand: BUILTIN[agent.providerFamily]?.signIn ?? "" };
       }
       const check = CHECKS[agent.id];
       const signInCommand = BUILTIN[agent.id]?.signIn ?? "";
@@ -95,6 +96,7 @@ export async function providerStatus(settings: Settings, dataDir: string, probe?
       const [auth, latest] = await Promise.all([check.auth ? run(check.auth) : null, release ? latestRelease(release.npm) : null]);
       const asked = !check.auth && probe ? await probe(agent.id) : null;
       const current = version.output.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
+      const providersCommand = BUILTIN[agent.id]?.providers;
       return {
         id: agent.id,
         name: agent.name,
@@ -103,7 +105,7 @@ export async function providerStatus(settings: Settings, dataDir: string, probe?
         signInMethods: asked?.methods ?? [],
         version: current,
         signInCommand,
-        ...(BUILTIN[agent.id]?.providers ? { providersCommand: BUILTIN[agent.id]!.providers } : {}),
+        ...(providersCommand ? { providersCommand } : {}),
         ...(release && current && latest && older(current, latest) ? { update: { latest, command: release.update } } : {}),
       };
     }),

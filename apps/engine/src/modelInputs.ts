@@ -1,4 +1,5 @@
 import { exec } from "node:child_process";
+import { isRecord } from "./steps.ts";
 
 /**
  * Which models can look at images, for agents that only say so for the agent as a whole over ACP. OpenCode lists each
@@ -16,9 +17,11 @@ function readOpenCode(): Promise<Map<string, boolean>> {
       // Each model prints as "provider/model" on its own line, then its details as JSON ending with "}" on its own line.
       for (const match of String(stdout).matchAll(/^(\S+\/\S+)\r?\n(\{[\s\S]*?\r?\n\})/gm)) {
         try {
-          const details = JSON.parse(match[2]!) as { capabilities?: { input?: { image?: unknown }; attachment?: unknown } };
-          const image = details.capabilities?.input?.image;
-          if (typeof image === "boolean") sees.set(match[1]!, image);
+          const [, model = "", json = ""] = match;
+          const details: unknown = JSON.parse(json);
+          const capabilities = isRecord(details) && isRecord(details.capabilities) ? details.capabilities : {};
+          const image = isRecord(capabilities.input) ? capabilities.input.image : undefined;
+          if (typeof image === "boolean") sees.set(model, image);
         } catch {
           // A model whose details don't parse is left unknown.
         }

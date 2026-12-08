@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UsageReport, WorkspaceBackups } from "@arcex/contracts";
 import { ResetsPanel } from "./PlanUsage.tsx";
-import type { ConnectorAuth, ImportScan } from "@arcex/contracts";
+import type { ClearableStorage, ConnectorAuth, ConnectorInput, ImportScan } from "@arcex/contracts";
 import type { RemoteTarget } from "./shared.tsx";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, NamedProvider, Project, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
@@ -706,7 +706,8 @@ function Storage({ fail }: { fail(error: unknown): void }) {
   const [freed, setFreed] = useState<{ kind: StorageKind; bytes: number } | null>(null);
   const load = () => call("storage.get", {}).then(setList).catch(fail);
   useEffect(() => void load(), []);
-  const clear = (kind: StorageKind) => {
+  const clearable = (kind: StorageKind): kind is ClearableStorage => kind !== "agents" && kind !== "database";
+  const clear = (kind: ClearableStorage) => {
     setBusy(kind);
     call("storage.clear", { kind })
       .then((result) => {
@@ -728,7 +729,7 @@ function Storage({ fail }: { fail(error: unknown): void }) {
           return (
             <Row key={entry.kind} title={`${about.title} · ${bytes(entry.bytes)}`} hint={`${about.hint}${freed?.kind === entry.kind ? ` Freed ${bytes(freed.bytes)}.` : ""}`}>
               {about.clear ? (
-                <button className="btn" disabled={!canClear || busy === entry.kind} onClick={() => clear(entry.kind)} title={canClear ? `Frees ${bytes(entry.kind === "speech" ? entry.bytes : entry.freeable)}` : "Nothing to clear"}>
+                <button className="btn" disabled={!canClear || busy === entry.kind} onClick={() => clearable(entry.kind) && clear(entry.kind)} title={canClear ? `Frees ${bytes(entry.kind === "speech" ? entry.bytes : entry.freeable)}` : "Nothing to clear"}>
                   {busy === entry.kind ? "Clearing…" : about.clear}
                 </button>
               ) : <span />}
@@ -1348,7 +1349,7 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
       .catch(props.fail)
       .finally(() => setSigning(null));
   };
-  const signInNote = (connector: Connector) => {
+  const signInNote = (connector: Extract<Connector, { kind: "web" }>) => {
     const state = auth[connector.id];
     if (!state || (!state.needsSignIn && state.codex !== "signed-in" && state.codex !== "signed-out")) return null;
     return (
@@ -1375,15 +1376,14 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
     );
   };
   const where = (scope: string) => (scope === "all" ? "Every project" : (props.projects.find((p) => p.id === scope)?.name ?? "A removed project"));
-  const toConnector = (d: ConnectorDraft): Partial<Connector> => ({
+  const toConnector = (d: ConnectorDraft): ConnectorInput => ({
     ...(d.id ? { id: d.id } : {}),
     name: d.name.trim(),
     scope: d.scope,
     on: d.on,
-    kind: d.kind,
-    ...(d.kind === "web" ? { url: d.url.trim(), headers: readPairs(d.pairs, "web") } : { command: d.command.trim(), env: readPairs(d.pairs, "command") }),
+    ...(d.kind === "web" ? { kind: "web", url: d.url.trim(), headers: readPairs(d.pairs, "web") } : { kind: "command", command: d.command.trim(), env: readPairs(d.pairs, "command") }),
   });
-  const test = (key: string, connector: Partial<Connector>) => {
+  const test = (key: string, connector: ConnectorInput) => {
     setTests((current) => ({ ...current, [key]: { busy: true } }));
     call("connectors.test", { connector })
       .then((result) => setTests((current) => ({ ...current, [key]: { tools: result.tools } })))
@@ -1391,7 +1391,7 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
   };
   const save = () => {
     if (!draft) return;
-    let connector: Partial<Connector>;
+    let connector: ConnectorInput;
     try {
       connector = toConnector(draft);
     } catch (error) {
@@ -1438,7 +1438,7 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
             </div>
             <div className="control">
               <button className="link" disabled={tests[connector.id]?.busy} onClick={() => test(connector.id, connector)}>Test</button>
-              <button className="link" onClick={() => setDraft({ id: connector.id, name: connector.name, scope: connector.scope, kind: connector.kind, command: connector.command ?? "", url: connector.url ?? "", pairs: writePairs(connector.kind === "web" ? connector.headers : connector.env, connector.kind), on: connector.on })}>Edit</button>
+              <button className="link" onClick={() => setDraft({ id: connector.id, name: connector.name, scope: connector.scope, kind: connector.kind, command: connector.kind === "command" ? connector.command : "", url: connector.kind === "web" ? connector.url : "", pairs: writePairs(connector.kind === "web" ? connector.headers : connector.env, connector.kind), on: connector.on })}>Edit</button>
               <button className="link" onClick={() => void call("connectors.remove", { id: connector.id }).catch(props.fail)}>Remove</button>
               <Switch on={connector.on} onChange={(on) => void call("connectors.save", { connector: { ...connector, on } }).catch(props.fail)} label={`${connector.name} connector`} />
             </div>

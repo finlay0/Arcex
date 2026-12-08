@@ -20,8 +20,8 @@ function indexOf(cwd: string): FileMatch[] {
   const entries: FileMatch[] = [];
   const queue = [""];
   // Breadth first, so a huge project still lists its top folders.
-  while (queue.length && entries.length < MAX_ENTRIES) {
-    const dir = queue.shift()!;
+  for (const dir of queue) {
+    if (entries.length >= MAX_ENTRIES) break;
     let listed;
     try {
       listed = readdirSync(path.join(cwd, dir), { withFileTypes: true });
@@ -59,7 +59,7 @@ function score(query: string, file: string): number {
     const at = lower.indexOf(letter, from);
     if (at < 0) return -1;
     if (at === last + 1) total += 15;
-    if (at === 0 || "/-_. ".includes(lower[at - 1]!)) total += 10;
+    if (at === 0 || "/-_. ".includes(lower.charAt(at - 1))) total += 10;
     if (at >= nameAt) total += 5;
     last = at;
     from = at + 1;
@@ -91,7 +91,7 @@ export function mentionLinks(cwd: string, text: string, caps?: { embeddedContext
   const seen = new Set<string>();
   const links: acp.ContentBlock[] = [];
   for (const match of text.matchAll(MENTION)) {
-    const raw = (match[1] ?? match[2]!.replace(/[.,;:!?)\]]+$/, "")).replace(/\\/g, "/");
+    const raw = (match[1] ?? (match[2] ?? "").replace(/[.,;:!?)\]]+$/, "")).replace(/\\/g, "/");
     const full = path.resolve(cwd, raw);
     if ((full !== cwd && !full.startsWith(cwd + path.sep)) || seen.has(full) || !existsSync(full)) continue;
     seen.add(full);

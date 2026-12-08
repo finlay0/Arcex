@@ -2,10 +2,13 @@ import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Change } from "@arcex/contracts";
+import { changesBetween, diffBetween, fileInside, gitBytes, runGit, treeOf } from "./git.ts";
+import { lstatOrNull } from "./inputs.ts";
+import { TOO_MUCH_OUTPUT } from "./run.ts";
 
 /**
  * Separate copies of a project for one thread each (Git worktrees), so threads working at once don't collide. A copy
@@ -17,26 +20,11 @@ export type Copy = { path: string; branch: string; base: string; ready?: boolean
 
 const MAX_PATCH = 20_000_000;
 
-function git(cwd: string, args: string[], options: { literal?: boolean; index?: string } = {}): Promise<{ ok: boolean; out: string; err: string }> {
-  return new Promise((resolve) => {
-    // check-ignore takes no pathspec magic, so it runs without --literal-pathspecs.
-    const child = spawn("git", options.literal === false ? args : ["--literal-pathspecs", ...args], {
-      cwd,
-      env: options.index ? { ...process.env, GIT_INDEX_FILE: options.index } : process.env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const chunks: Buffer[] = [];
-    let err = "";
-    let size = 0;
-    child.stdout.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= MAX_PATCH) chunks.push(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => (err = (err + chunk.toString()).slice(-4000)));
-    child.on("error", (error) => resolve({ ok: false, out: "", err: (error as NodeJS.ErrnoException).code === "ENOENT" ? "Install Git to use separate copies." : error.message }));
-    child.on("close", (code) => resolve({ ok: code === 0 && size <= MAX_PATCH, out: Buffer.concat(chunks).toString(), err: size > MAX_PATCH ? "the changes are too large to bring in at once" : err.trim() }));
-  });
+/** Runs git in a project or copy. Output past the transfer limit fails rather than coming back cut short. */
+async function git(cwd: string, args: string[], options: { literal?: boolean; index?: string } = {}) {
+  const ran = await runGit(cwd, args, { ...options, maxBuffer: MAX_PATCH });
+  if (ran.missing) return { ...ran, err: "Install Git to use separate copies." };
+  return ran.code === TOO_MUCH_OUTPUT ? { ...ran, err: "the changes are too large to bring in at once" } : ran;
 }
 
 /** Makes a separate copy of the project at `dir`, from its last saved version, on a branch of its own. */
@@ -112,11 +100,7 @@ async function copyTree(copy: Copy): Promise<{ working: string; staged: string }
     if (!staged.ok) throw new Error(staged.err || "Git couldn't read the copy's staging area");
     const seed = await git(copy.path, ["read-tree", staged.out.trim()], { index });
     if (!seed.ok) throw new Error(seed.err || "Git couldn't read the copy's changes");
-    const add = await git(copy.path, ["add", "-A"], { index });
-    if (!add.ok) throw new Error(add.err || "Git couldn't read the copy's changes");
-    const tree = await git(copy.path, ["write-tree"], { index });
-    if (!tree.ok) throw new Error(tree.err || "Git couldn't read the copy's changes");
-    return { working: tree.out.trim(), staged: staged.out.trim() };
+    return { working: await treeOf(copy.path, index), staged: staged.out.trim() };
   } finally {
     await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
@@ -130,37 +114,23 @@ async function changedPaths(copy: Copy, tree: string, base = copy.base): Promise
   const parts = names.out.split("\0");
   const result: CopyPath[] = [];
   for (let at = 0; at + 1 < parts.length; at += 2) {
-    const modes = /^:(\d+) (\d+) /.exec(parts[at]!);
-    const file = parts[at + 1]!;
-    if (!modes || !file || file.includes("\uFFFD")) throw new Error("Git couldn't read a changed path in the copy");
-    result.push({ path: file, baseMode: modes[1]!, copyMode: modes[2]! });
+    const [, baseMode, copyMode] = /^:(\d+) (\d+) /.exec(parts[at] ?? "") ?? [];
+    const file = parts[at + 1];
+    if (baseMode === undefined || copyMode === undefined || !file || file.includes("\uFFFD")) throw new Error("Git couldn't read a changed path in the copy");
+    result.push({ path: file, baseMode, copyMode });
   }
   return result;
 }
 
 /** A display-sized list of what changed in the copy since it was made. */
 export async function copyChanges(copy: Copy): Promise<Change[]> {
-  const { working: tree } = await copyTree(copy);
-  const paths = await changedPaths(copy, tree);
-  const stats = await git(copy.path, ["diff", "--numstat", "-z", "--no-renames", copy.base, tree, "--"]);
-  if (!stats.ok) throw new Error(stats.err || "Git couldn't read the copy's change totals");
-  const counts = new Map<string, [number, number]>();
-  for (const line of stats.out.split("\0")) {
-    const match = /^([^\t]+)\t([^\t]+)\t([\s\S]+)$/.exec(line);
-    if (match) counts.set(match[3]!, [Number(match[1]) || 0, Number(match[2]) || 0]);
-  }
-  return paths.slice(0, 500).map((file) => {
-    const [added, removed] = counts.get(file.path) ?? [0, 0];
-    return { path: file.path, status: file.baseMode === "000000" ? "added" : file.copyMode === "000000" ? "removed" : "changed", added, removed };
-  });
+  return changesBetween(copy.path, copy.base, (await copyTree(copy)).working);
 }
 
 export async function copyDiff(copy: Copy, file: string): Promise<string> {
   const { working: tree } = await copyTree(copy);
   if (!(await changedPaths(copy, tree)).some((change) => change.path === file)) throw new Error("that file has no changes in this copy");
-  const diff = await git(copy.path, ["diff", "--no-renames", copy.base, tree, "--", file]);
-  if (!diff.ok) throw new Error(diff.err || "Git couldn't read this diff");
-  return diff.out.slice(0, 200_000);
+  return diffBetween(copy.path, [copy.base, tree], file);
 }
 
 type FileVersion = { bytes: Buffer; executable: boolean };
@@ -171,24 +141,10 @@ function same(a: FileVersion | null, b: FileVersion | null): boolean {
   return a === null ? b === null : b !== null && a.executable === b.executable && a.bytes.equals(b.bytes);
 }
 
-async function stat(file: string) {
-  return lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-}
-
 /** Reads regular files only, without following links in any path component. */
 async function readVersion(root: string, file: string, trackMode: boolean): Promise<FileVersion | null> {
-  const target = path.resolve(root, file);
-  const relative = path.relative(root, target);
-  if (!relative || relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative)
-      || relative.split(path.sep).some((part) => part.toLowerCase() === ".git")) throw new Error("Unsafe file path.");
-  for (let dir = path.dirname(target); dir !== root; dir = path.dirname(dir)) {
-    const info = await stat(dir);
-    if (info && !info.isDirectory()) throw new Error("A parent path is a link or a file.");
-  }
-  const info = await stat(target);
+  const target = await fileInside(root, file);
+  const info = await lstatOrNull(target);
   if (!info) return null;
   if (!info.isFile()) throw new Error("The path is a folder or a link.");
   if (info.size > MAX_PATCH) throw new Error("The file is too large to transfer.");
@@ -207,7 +163,7 @@ export async function bringIn(cwd: string, copy: Copy): Promise<BringInResult> {
   const stagedChanges = await changedPaths(copy, staged, "HEAD");
   const changedAfterStaging = new Set(staged === tree ? [] : (await changedPaths(copy, tree, staged)).map((change) => change.path));
   const divergent = stagedChanges.filter((change) => changedAfterStaging.has(change.path));
-  if (divergent.length) {
+  if (divergent.length > 0) {
     return { files: [], overlaps: [], blocked: divergent.map(({ path }) => ({ path, reason: "The staging area and working file have different changes. Save or reconcile both versions first." })) };
   }
   const stats = await git(copy.path, ["diff", "--numstat", "-z", "--no-renames", copy.base, tree, "--"]);
@@ -237,8 +193,8 @@ export async function bringIn(cwd: string, copy: Copy): Promise<BringInResult> {
         if (same(ours, theirs)) continue;
         let base: FileVersion | null = null;
         if (change.baseMode !== "000000") {
-          const blob = await gitBytes(source, ["cat-file", "--filters", `${copy.base}:${file}`]);
-          if (blob.code !== 0) throw new Error("Git couldn't read the original file.");
+          const blob = await gitBytes(source, ["cat-file", "--filters", `${copy.base}:${file}`], MAX_PATCH);
+          if (!blob.ok) throw new Error("Git couldn't read the original file.");
           base = { bytes: blob.out, executable: trackMode && change.baseMode === "100755" };
         }
         let next = theirs;
@@ -248,12 +204,14 @@ export async function bringIn(cwd: string, copy: Copy): Promise<BringInResult> {
           if (ours.bytes.includes("<<<<<<< project folder") && ours.bytes.includes(">>>>>>> this thread's copy")) {
             throw new Error("Resolve the conflict markers from an earlier transfer before trying again.");
           }
-          const [oursFile, baseFile, theirsFile] = ["ours", "base", "theirs"].map((name) => path.join(scratch, name)) as [string, string, string];
+          const [oursFile, baseFile, theirsFile] = [path.join(scratch, "ours"), path.join(scratch, "base"), path.join(scratch, "theirs")];
           await Promise.all([writeFile(oursFile, ours.bytes), writeFile(baseFile, base?.bytes ?? Buffer.alloc(0)), writeFile(theirsFile, theirs.bytes)]);
-          const merged = await gitBytes(cwd, ["merge-file", "-p", "-L", "project folder", "-L", "before", "-L", "this thread's copy", oursFile, baseFile, theirsFile]);
-          if (merged.code < 0 || merged.code > 127) throw new Error("Git couldn't merge the two versions.");
+          const merged = await gitBytes(cwd, ["merge-file", "-p", "-L", "project folder", "-L", "before", "-L", "this thread's copy", oursFile, baseFile, theirsFile], MAX_PATCH);
+          // merge-file exits with the number of conflicts it left marked.
+          const conflicts = merged.ok ? 0 : typeof merged.code === "number" ? merged.code : -1;
+          if (conflicts < 0 || conflicts > 127) throw new Error("Git couldn't merge the two versions.");
           next = { bytes: merged.out, executable: theirs.executable === base?.executable ? ours.executable : theirs.executable };
-          if (merged.code > 0) overlaps.push(file);
+          if (conflicts > 0) overlaps.push(file);
         }
         totalBytes += (ours?.bytes.length ?? 0) + (next?.bytes.length ?? 0);
         if (totalBytes > 4 * MAX_PATCH) throw new Error("The transfer is too large to prepare at once.");
@@ -262,7 +220,7 @@ export async function bringIn(cwd: string, copy: Copy): Promise<BringInResult> {
         blocked.push({ path: file, reason: error instanceof Error ? error.message : "Couldn't prepare this file." });
       }
     }
-    if (blocked.length) return { files: [], overlaps: [], blocked };
+    if (blocked.length > 0) return { files: [], overlaps: [], blocked };
     const files: string[] = [];
     for (const transfer of transfers) {
       const { target, previous, next } = transfer;
@@ -293,20 +251,6 @@ export async function bringIn(cwd: string, copy: Copy): Promise<BringInResult> {
   } finally {
     await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-function gitBytes(cwd: string, args: string[]): Promise<{ code: number; out: Buffer }> {
-  return new Promise((resolve) => {
-    const child = spawn("git", args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-    const chunks: Buffer[] = [];
-    let size = 0;
-    child.stdout.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= MAX_PATCH) chunks.push(chunk);
-    });
-    child.on("error", () => resolve({ code: -1, out: Buffer.alloc(0) }));
-    child.on("close", (code) => resolve({ code: size > MAX_PATCH ? -1 : (code ?? -1), out: Buffer.concat(chunks) }));
-  });
 }
 
 /** Removes the copy and its branch. */

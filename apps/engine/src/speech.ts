@@ -46,6 +46,7 @@ export function createSpeech(dataDir: string, emit: (state: SpeechState) => void
     const hash = createHash("sha256");
     let received = 0;
     let shown = 0;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the same stream; fetch and node:stream/web type its views differently
     const body = Readable.fromWeb(response.body as import("node:stream/web").ReadableStream<Uint8Array>);
     body.on("data", (chunk: Buffer) => {
       hash.update(chunk);
@@ -115,7 +116,10 @@ export function createSpeech(dataDir: string, emit: (state: SpeechState) => void
       if (state.state !== "ready") throw new Error("Voice dictation isn't ready yet.");
       void loaded().catch(() => {});
       // Only a few at once, and each is forgotten if the client goes quiet.
-      if (recordings.size >= 4) drop(recordings.keys().next().value!);
+      for (const id of recordings.keys()) {
+        if (recordings.size < 4) break;
+        drop(id);
+      }
       const recordingId = randomUUID();
       recordings.set(recordingId, { chunks: [], bytes: 0, timer: setTimeout(() => drop(recordingId), (MAX_SECONDS + 60) * 1000) });
       return { recordingId };
@@ -131,7 +135,7 @@ export function createSpeech(dataDir: string, emit: (state: SpeechState) => void
     },
     async finish(params: { recordingId: unknown }) {
       const found = recording(params.recordingId);
-      drop(params.recordingId as string);
+      if (typeof params.recordingId === "string") drop(params.recordingId);
       const all = Buffer.concat(found.chunks);
       const samples = Math.floor(all.length / 2);
       if (samples < RATE / 4) return { text: "" };
@@ -146,7 +150,7 @@ export function createSpeech(dataDir: string, emit: (state: SpeechState) => void
     },
     /** Removes the downloaded model (X9). Dictation downloads it again when next used. */
     async forget() {
-      if (recordings.size || download) throw new Error("wait for dictation to finish first");
+      if (recordings.size > 0 || download) throw new Error("wait for dictation to finish first");
       clearTimeout(unloadTimer);
       const current = model;
       model = null;

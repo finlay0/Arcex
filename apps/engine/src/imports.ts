@@ -6,10 +6,10 @@ import { existsSync, statSync } from "node:fs";
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Connector } from "@arcex/contracts";
-import { splitCommand } from "./connectors.ts";
+import { splitCommand, type ConnectorSetup } from "./connectors.ts";
+import { isRecord } from "./steps.ts";
 
-export type FoundServer = { source: "Claude Code" | "Codex"; name: string; connector: Omit<Connector, "id" | "scope" | "on">; secretsLeft: string[] };
+export type FoundServer = { source: "Claude Code" | "Codex"; name: string; connector: ConnectorSetup; secretsLeft: string[] };
 export type FoundSession = { agent: "claude" | "codex"; id: string; cwd: string; title: string; updatedAt: number; file: string };
 export type Message = { role: "user" | "agent"; text: string };
 
@@ -23,8 +23,8 @@ function commandLine(command: string, args: unknown[]): string {
 }
 
 function pairsOf(record: unknown, secrets: string[]): { name: string; value: string }[] {
-  if (!record || typeof record !== "object") return [];
-  return Object.entries(record as Record<string, unknown>).slice(0, 30).map(([name, value]) => {
+  if (!isRecord(record)) return [];
+  return Object.entries(record).slice(0, 30).map(([name, value]) => {
     const secret = SECRET.test(name);
     if (secret) secrets.push(name);
     return { name, value: secret ? "" : String(value ?? "").slice(0, 2000) };
@@ -42,7 +42,7 @@ function serverOf(source: FoundServer["source"], rawName: string, entry: Record<
   if (typeof entry.command !== "string" || !entry.command.trim()) return null;
   const args = Array.isArray(entry.args) ? entry.args : [];
   const command = commandLine(entry.command.trim(), args);
-  if (command.length > 2000 || !splitCommand(command).length) return null;
+  if (command.length > 2000 || splitCommand(command).length === 0) return null;
   return { source, name, secretsLeft, connector: { name, kind: "command", command, env: pairsOf(entry.env, secretsLeft) } };
 }
 
@@ -53,13 +53,14 @@ function serverOf(source: FoundServer["source"], rawName: string, entry: Record<
 export function codexServersToml(text: string): Record<string, Record<string, unknown>> {
   const servers: Record<string, Record<string, unknown>> = {};
   let target: Record<string, unknown> | null = null;
+  const key = (raw: string) => raw.replace(/"/g, "");
   const value = (raw: string): unknown => {
     const trimmed = raw.trim();
     if (/^".*"$/.test(trimmed) || /^'.*'$/.test(trimmed)) return trimmed.slice(1, -1).replace(/\\\\/g, "\\").replace(/\\"/g, '"');
     if (trimmed.startsWith("[")) return [...trimmed.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => (m[1] ?? m[2] ?? "").replace(/\\\\/g, "\\").replace(/\\"/g, '"'));
     if (trimmed.startsWith("{")) {
       const table: Record<string, unknown> = {};
-      for (const m of trimmed.slice(1, -1).matchAll(/([A-Za-z0-9_-]+|"[^"]+")\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/g)) table[m[1]!.replace(/"/g, "")] = value(m[2]!);
+      for (const [, name = "", raw = ""] of trimmed.slice(1, -1).matchAll(/([A-Za-z0-9_-]+|"[^"]+")\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/g)) table[key(name)] = value(raw);
       return table;
     }
     return trimmed;
@@ -67,18 +68,23 @@ export function codexServersToml(text: string): Record<string, Record<string, un
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.replace(/\s+#.*$/, "").trim();
     if (!line || line.startsWith("#")) continue;
-    const header = line.match(/^\[([^\]]+)\]$/);
-    if (header) {
-      const parts = header[1]!.split(".").map((part) => part.trim().replace(/^"|"$/g, ""));
+    const header = /^\[([^\]]+)\]$/.exec(line)?.[1];
+    if (header !== undefined) {
+      const parts = header.split(".").map((part) => part.trim().replace(/^"|"$/g, ""));
       target = null;
       if (parts[0] !== "mcp_servers" || !parts[1]) continue;
       const server = (servers[parts[1]] ??= {});
       if (parts.length === 2) target = server;
-      else if (parts.length === 3 && (parts[2] === "env" || parts[2] === "http_headers")) target = (server[parts[2]] ??= {}) as Record<string, unknown>;
+      else if (parts.length === 3 && (parts[2] === "env" || parts[2] === "http_headers")) {
+        const existing = server[parts[2]];
+        const table = isRecord(existing) ? existing : {};
+        server[parts[2]] = table;
+        target = table;
+      }
       continue;
     }
-    const pair = line.match(/^([A-Za-z0-9_-]+|"[^"]+")\s*=\s*(.+)$/);
-    if (pair && target) target[pair[1]!.replace(/"/g, "")] = value(pair[2]!);
+    const [, name, raw] = /^([A-Za-z0-9_-]+|"[^"]+")\s*=\s*(.+)$/.exec(line) ?? [];
+    if (target && name !== undefined && raw !== undefined) target[key(name)] = value(raw);
   }
   return servers;
 }
@@ -87,9 +93,10 @@ export function codexServersToml(text: string): Record<string, Record<string, un
 export async function findServers(): Promise<FoundServer[]> {
   const found: FoundServer[] = [];
   try {
-    const claude = JSON.parse(await readFile(path.join(home(), ".claude.json"), "utf8")) as { mcpServers?: Record<string, Record<string, unknown>> };
-    for (const [name, entry] of Object.entries(claude.mcpServers ?? {}).slice(0, 50)) {
-      const server = entry && typeof entry === "object" ? serverOf("Claude Code", name, entry) : null;
+    const claude: unknown = JSON.parse(await readFile(path.join(home(), ".claude.json"), "utf8"));
+    const servers = isRecord(claude) && isRecord(claude.mcpServers) ? claude.mcpServers : {};
+    for (const [name, entry] of Object.entries(servers).slice(0, 50)) {
+      const server = isRecord(entry) ? serverOf("Claude Code", name, entry) : null;
       if (server) found.push(server);
     }
   } catch {
@@ -110,7 +117,7 @@ export async function findServers(): Promise<FoundServer[]> {
   const seen = new Set<string>();
   return found.filter((server) => {
     const key = server.name.toLowerCase();
-    if (seen.has(key) || /[\\/](WindowsApps|Packages[\\/]OpenAI\.)/i.test(server.connector.command ?? "")) return false;
+    if (seen.has(key) || /[\\/](WindowsApps|Packages[\\/]OpenAI\.)/i.test(server.connector.kind === "command" ? server.connector.command : "")) return false;
     seen.add(key);
     return true;
   });
@@ -155,7 +162,8 @@ async function headLines(file: string, bytes: number): Promise<string[]> {
 
 const parse = (line: string): Record<string, unknown> | null => {
   try {
-    return JSON.parse(line) as Record<string, unknown>;
+    const entry: unknown = JSON.parse(line);
+    return isRecord(entry) ? entry : null;
   } catch {
     return null;
   }
@@ -164,16 +172,15 @@ const parse = (line: string): Record<string, unknown> | null => {
 /** What a person typed, without the context blocks the tools add around it. */
 const plain = (text: string) => text.replace(/<(system-reminder|environment_context|app-context|user_instructions|permissions instructions)>[\s\S]*?<\/\1>/g, "").trim();
 
-function claudeText(content: unknown): string {
-  if (typeof content === "string") return plain(content);
+/** The text of a message's content blocks of the given types. */
+function blocksText(content: unknown, types: string[]): string {
   if (!Array.isArray(content)) return "";
-  return plain(content.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("\n"));
+  const texts = content.filter(isRecord).flatMap((block) => (typeof block.type === "string" && types.includes(block.type) && typeof block.text === "string" ? [block.text] : []));
+  return plain(texts.join("\n"));
 }
 
-function codexText(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  return plain(content.filter((block) => (block?.type === "input_text" || block?.type === "output_text") && typeof block.text === "string").map((block) => block.text as string).join("\n"));
-}
+const claudeText = (content: unknown) => (typeof content === "string" ? plain(content) : blocksText(content, ["text"]));
+const codexText = (content: unknown) => blocksText(content, ["input_text", "output_text"]);
 
 /** One conversation's messages, from its file. `head` reads only the start (enough for the folder and title). */
 export async function readSession(agent: FoundSession["agent"], file: string, head = false): Promise<{ id: string | null; cwd: string | null; byApp: boolean; messages: Message[] }> {
@@ -195,10 +202,10 @@ export async function readSession(agent: FoundSession["agent"], file: string, he
       id ??= typeof entry.sessionId === "string" ? entry.sessionId : null;
       cwd ??= typeof entry.cwd === "string" ? entry.cwd : null;
       if (typeof entry.entrypoint === "string" && entry.entrypoint.startsWith("sdk")) byApp = true;
-      const text = claudeText((entry.message as { content?: unknown } | undefined)?.content);
+      const text = claudeText(isRecord(entry.message) ? entry.message.content : undefined);
       if (text) messages.push({ role: entry.type === "user" ? "user" : "agent", text: text.slice(0, 20_000) });
     } else {
-      const payload = entry.payload as Record<string, unknown> | undefined;
+      const payload = isRecord(entry.payload) ? entry.payload : undefined;
       if (entry.type === "session_meta" && payload) {
         id ??= typeof payload.id === "string" ? payload.id : null;
         cwd ??= typeof payload.cwd === "string" ? payload.cwd : null;

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { numberOf } from "./inputs.ts";
 
 /**
  * Diagnostics (X10): Arcex's own log of errors and agent exits, and how much memory and processor each agent process
@@ -56,7 +57,8 @@ function snapshot(): Promise<Map<number, Row>> {
           const [pid, parent, rss, time] = line.trim().split(/\s+/);
           const parts = (time ?? "0").split(/[-:]/).map(Number).reverse();
           const cpu = (parts[0] ?? 0) + (parts[1] ?? 0) * 60 + (parts[2] ?? 0) * 3600 + (parts[3] ?? 0) * 86400;
-          if (Number(pid)) rows.set(Number(pid), { pid: Number(pid), parent: Number(parent), memory: Number(rss) * 1024, cpu });
+          const id = numberOf(pid);
+          if (id > 0) rows.set(id, { pid: id, parent: Number(parent), memory: Number(rss) * 1024, cpu });
         }
         resolve(rows);
       });
@@ -69,8 +71,7 @@ function tree(rows: Map<number, Row>, root: number): Row[] {
   const found: Row[] = [];
   const queue = [root];
   const seen = new Set<number>();
-  while (queue.length) {
-    const pid = queue.shift()!;
+  for (const pid of queue) {
     if (seen.has(pid)) continue;
     seen.add(pid);
     const row = rows.get(pid);
@@ -83,7 +84,7 @@ function tree(rows: Map<number, Row>, root: number): Row[] {
 /** Memory and processor use of each process tree, sampled twice a second apart for the processor share. */
 export async function usageOf(roots: number[]): Promise<Map<number, { memory: number; cpu: number; processes: number }>> {
   const result = new Map<number, { memory: number; cpu: number; processes: number }>();
-  if (!roots.length) return result;
+  if (roots.length === 0) return result;
   const first = await snapshot();
   const started = Date.now();
   await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -92,7 +93,7 @@ export async function usageOf(roots: number[]): Promise<Map<number, { memory: nu
   const cores = Math.max(1, os.cpus().length);
   for (const root of roots) {
     const now = tree(second, root);
-    if (!now.length) continue;
+    if (now.length === 0) continue;
     const before = new Map(tree(first, root).map((row) => [row.pid, row.cpu]));
     const used = now.reduce((sum, row) => sum + Math.max(0, row.cpu - (before.get(row.pid) ?? row.cpu)), 0);
     result.set(root, { memory: now.reduce((sum, row) => sum + row.memory, 0), cpu: Math.min(100, Math.round((used / seconds / cores) * 1000) / 10), processes: now.length });

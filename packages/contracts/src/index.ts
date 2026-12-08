@@ -1,5 +1,10 @@
 // The boundary between the Arcex engine and every client (desktop now; web and mobile later).
-// Types only. The engine validates what it receives.
+// Each request's params are a zod schema: one source for the type clients send and the check the engine runs.
+import { z } from "zod";
+
+const line = (max: number) => z.string().trim().min(1).max(max);
+const key = line(160);
+const ModelRef = z.object({ value: line(200), name: line(200) });
 
 /** An agent's id: "claude", "codex", "opencode", "gemini", or one the user added. */
 export type ProviderId = string;
@@ -108,9 +113,18 @@ export type PluginEntry = {
   unavailableReason?: string;
   compatibility?: { target: string; status: "available" | "partial" | "unavailable" | "configurationRequired"; detail?: string }[];
 };
-export type PluginSearchInput = { source?: PluginSource; kind?: PluginKind; query?: string; cursor?: string; limit?: number; agentId?: string };
+const PluginSearch = z.object({
+  source: z.enum(["codex", "claude", "skills", "mcp"]).optional(),
+  kind: z.enum(["bundle", "skill", "mcp"]).optional(),
+  query: z.string().trim().max(160).optional(),
+  cursor: z.string().max(2400).optional(),
+  limit: z.int().min(1).max(60).optional(),
+  agentId: line(80).optional(),
+});
+const PluginInstall = z.object({ pluginId: line(320), projectId: line(80).optional(), agentId: line(80).optional(), targets: z.array(z.enum(["agents", "claude", "gemini", "opencode"])).max(4).optional() });
+export type PluginSearchInput = z.output<typeof PluginSearch>;
 export type PluginSearchResult = { entries: PluginEntry[]; nextCursor?: string; warnings?: string[] };
-export type PluginInstallInput = { pluginId: string; projectId?: string; agentId?: string; targets?: PluginSkillTarget[] };
+export type PluginInstallInput = z.output<typeof PluginInstall>;
 export type PluginInstallation = {
   id: string;
   entry: PluginEntry;
@@ -283,7 +297,10 @@ export type Diagnostics = {
   log: string[];
 };
 
-export type StorageKind = "attachments" | "copies" | "snapshots" | "speech" | "agents" | "logs" | "database";
+const ClearableStorage = z.enum(["attachments", "copies", "snapshots", "speech", "logs"]);
+/** What Settings › Storage can clear. Agents and the database are only measured. */
+export type ClearableStorage = z.output<typeof ClearableStorage>;
+export type StorageKind = ClearableStorage | "agents" | "database";
 export type WorkspaceBackups = { entries: { id: string; bytes: number; savedAt: number }[]; pending: boolean; failed: boolean };
 export type StorageEntry = { kind: StorageKind; bytes: number; files: number; freeable: number };
 
@@ -320,55 +337,69 @@ export type Change ={ path: string; status: "added" | "changed" | "removed"; add
 /** One entry in the curated toolbox. No prices: they change too often to be trusted. */
 export type Tool = { id: string; name: string; category: string; what: string; goodFor: string; tradeoffs: string; url: string };
 
-/** Preferences saved by the engine, so every client of the same engine agrees. */
-export type Settings = {
+export const BrowserKind = z.enum(["brave", "chrome", "edge"]);
+export type BrowserKind = z.output<typeof BrowserKind>;
+
+/** The preferences a client may change. Saved by the engine, so every client of the same engine agrees. */
+export const Prefs = z.object({
   /** The local name used in the workspace. */
-  name: string;
-  theme: "light" | "dark" | "system";
-  defaultProvider: ProviderId;
+  name: z.string().trim().max(60),
+  theme: z.enum(["light", "dark", "system"]),
+  defaultProvider: line(80),
   /** The model new threads start with, for the default agent. Null means the agent's own default. */
-  defaultModel: { value: string; name: string } | null;
-  /** Agents the user added: a name and the command that starts it in ACP mode. */
-  agents: AddedAgent[];
-  /** Extra sign-ins using isolated vendor configuration directories. */
-  providerAccounts?: ProviderAccount[];
-  sendWith: "enter" | "ctrl-enter";
+  defaultModel: ModelRef.nullable(),
+  sendWith: z.enum(["enter", "ctrl-enter"]),
   /** Open the details panel when the app starts. */
-  showDetails: boolean;
+  showDetails: z.boolean(),
   /** Tell the user when a thread finishes or needs them while the window is in the background. */
-  notify: boolean;
+  notify: z.boolean(),
   /** Let agents search the Arcex research library of real products. */
-  research: boolean;
+  research: z.boolean(),
   /** Show a terminal tab in the side panel. Off by default: most people never need one. */
-  terminal: boolean;
-  /** MCP servers the user added, handed to every agent session where they apply. */
-  connectors: Connector[];
+  terminal: z.boolean(),
   /** After a turn, the thread's agent writes a recap, next steps and (early on) the title, in a small follow-up call. */
-  wrapUp: boolean;
+  wrapUp: z.boolean(),
   /** The first-run welcome has been seen (or skipped). */
-  welcomed: boolean;
-  /** Interface size in percent, 70 to 175 (X7). Ctrl + and Ctrl − change it. */
-  zoom: number;
+  welcomed: z.boolean(),
+  /** Interface size in percent (X7). Ctrl + and Ctrl − change it. */
+  zoom: z.int().min(70).max(175),
   /** Size of the text in conversations (X7). */
-  textSize: "small" | "default" | "large";
+  textSize: z.enum(["small", "default", "large"]),
   /** A font installed on the computer for code, or empty for Arcex's own (X7). */
-  codeFont: string;
+  codeFont: z.string().trim().max(60).regex(/^[\w .-]*$/),
   /** "/goal" in a message starts a goal the agent works toward turn after turn (C22). Each turn uses the plan. */
-  goals: boolean;
+  goals: z.boolean(),
   /** The most turns one goal may take before it stops and asks (C22). */
-  goalTurns: number;
+  goalTurns: z.int().min(1).max(50),
   /** Closing the desktop window keeps Arcex running in the tray, so threads carry on (D8). */
-  background: boolean;
+  background: z.boolean(),
   /** The desktop app keeps the computer from sleeping while a thread works (D7). */
-  keepAwake: boolean;
+  keepAwake: z.boolean(),
   /** Threads that were working when Arcex closed or its engine stopped carry on by themselves when it starts again. */
-  resume: boolean;
+  resume: z.boolean(),
   /** Which versions an installed Arcex updates to: finished ones, or beta versions as well (D2). */
-  updateTrack: "stable" | "beta";
-};
+  updateTrack: z.enum(["stable", "beta"]),
+  /** Agents may work in the user's own browser (Brave, Chrome or Edge) through Microsoft's Playwright tools. */
+  yourBrowser: z.object({ on: z.boolean(), browser: BrowserKind.nullable() }).optional(),
+  /** Agents may use apps on this computer through open-computer-use. `pointer` also lets them move the real mouse. */
+  computerUse: z.object({ on: z.boolean(), pointer: z.boolean() }).optional(),
+});
+
+/** Preferences plus what the engine keeps itself: added agents, extra sign-ins and connectors. */
+export type Settings = z.output<typeof Prefs> & { agents: AddedAgent[]; providerAccounts?: ProviderAccount[]; connectors: Connector[] };
+
+/** A browser on this computer that agents can work in, and whether the Playwright extension is in it yet. */
+export type BrowserFound = { id: BrowserKind; name: string; extension: boolean; isDefault: boolean };
+export type BuiltinStatus = { browsers: BrowserFound[]; extensionUrl: string; computer: { supported: boolean } };
 
 /** When a schedule runs, in local time ("09:00"). `day` is 0 for Sunday to 6 for Saturday. */
-export type ScheduleWhen = { kind: "daily" | "weekdays"; time: string } | { kind: "weekly"; day: number; time: string } | { kind: "hourly"; every: number };
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "choose a time, such as 09:00");
+export const ScheduleWhen = z.discriminatedUnion("kind", [
+  z.object({ kind: z.enum(["daily", "weekdays"]), time }),
+  z.object({ kind: z.literal("weekly"), day: z.int().min(0).max(6), time }),
+  z.object({ kind: z.literal("hourly"), every: z.int().min(1).max(12) }),
+]);
+export type ScheduleWhen = z.output<typeof ScheduleWhen>;
 
 /**
  * A prompt that runs on a schedule as a new thread. `background`: "task" when Windows runs it even with Arcex closed,
@@ -420,17 +451,25 @@ export type ConnectorAppPage = {
   tool: { name: string; description?: string; inputSchema?: unknown };
 };
 
-export type Connector = {
-  id: string;
-  name: string;
-  scope: "all" | string;
-  on: boolean;
-  kind: "command" | "web";
-  command?: string;
-  env?: { name: string; value: string }[];
-  url?: string;
-  headers?: { name: string; value: string }[];
+const pairs = (pattern: RegExp) => z.array(z.object({ name: z.string().trim().regex(pattern), value: z.string().max(4000) })).max(20).default([]);
+const connectorBase = {
+  id: z.string().regex(/^[\w-]{1,60}$/).optional(),
+  name: z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/i, "name it with letters, numbers, dashes or underscores, up to 40 characters"),
+  /** "all" or one project's id. */
+  scope: key,
+  on: z.boolean().default(true),
 };
+/**
+ * An MCP server the user added: a command Arcex's agents start, or a web address they reach. Environment values and
+ * headers may hold the server's own keys; they stay on this computer.
+ */
+export const ConnectorInput = z.discriminatedUnion("kind", [
+  z.object({ ...connectorBase, kind: z.literal("command"), command: line(2000), env: pairs(/^[A-Za-z_][A-Za-z0-9_]{0,99}$/) }),
+  z.object({ ...connectorBase, kind: z.literal("web"), url: z.url({ protocol: /^https?$/ }), headers: pairs(/^[A-Za-z0-9-]{1,100}$/) }),
+]);
+export type Connector = z.output<typeof ConnectorInput> & { id: string };
+/** A connector as a client sends it to save or test. */
+export type ConnectorInput = z.input<typeof ConnectorInput>;
 
 /** An agent the user added: by hand with its command, or from the agent directory. */
 export type AddedAgent = {
@@ -480,16 +519,10 @@ export type About = { version: string; dataDir: string; projectsDir: string; mac
 /** D12: folders on the engine's computer, for choosing a project where no folder dialog can reach. */
 export type FolderList = { path: string; parent: string | null; home: string; folders: { name: string; path: string }[]; more: boolean };
 
-export type DraftTarget = { projectId: string; threadId?: string };
 export type DesktopAccount = { id: string; name: string; handle: string; pro: boolean; expiresAt: string; devicesUrl: string };
 export type DesktopProvider = "google" | "github" | "email";
 export type DesktopSignIn = { flow: string; provider: DesktopProvider; expiresAt: string; browserUrl?: string };
-export type DesktopAccountCallback = { flow: string } & (
-  | { code: string; error?: never }
-  | { code?: never; error: "cancelled" | "use-email" | "provider-error" }
-);
 
-/** Client to engine. Every request gets exactly one response with the same id. */
 export type TimelinePage = {
   /** In chronological order. Includes transient streaming items on the newest page. */
   items: Item[];
@@ -499,224 +532,6 @@ export type TimelinePage = {
   leadingUser: Extract<Item, { kind: "user" }> | null;
   /** A plan or outstanding decision can precede the newest page in a long live turn. */
   active?: Item[];
-};
-
-export type Requests = {
-  "plugin.search": { params: PluginSearchInput; result: PluginSearchResult };
-  "plugin.installed": { params: { projectId?: string; agentId?: string }; result: PluginInstallation[] };
-  "plugin.install": { params: PluginInstallInput; result: PluginInstallation };
-  "plugin.update": { params: { installationId: string }; result: PluginInstallation };
-  "plugin.remove": { params: { installationId: string }; result: boolean };
-  "account.status": { params: Record<string, never>; result: { account: DesktopAccount | null; signIn?: DesktopSignIn } };
-  "account.start": { params: { provider: DesktopProvider; port: number; email?: string }; result: DesktopSignIn };
-  "account.finish": { params: DesktopAccountCallback; result: { account: DesktopAccount | null } };
-  "account.cancel": { params: Record<string, never>; result: { ok: true } };
-  "account.disconnect": { params: Record<string, never>; result: { ok: true } };
-  "state.get": { params: Record<string, never>; result: { agents: Agent[]; projects: Project[]; threads: Thread[]; settings: Settings; about: About; drafts: Record<string, string> } };
-  "draft.set": { params: DraftTarget & { text: string }; result: { ok: true } };
-  "settings.set": { params: Partial<Settings>; result: Settings };
-  /** Versions, each running agent's memory and processor use, and the end of Arcex's log (X10). */
-  /** C22: pause, resume or stop a thread's goal. */
-  "thread.goal": { params: { threadId: string; action: "pause" | "resume" | "stop" }; result: Thread };
-  "usage.report": { params: { days: number }; result: UsageReport };
-  "diagnostics.get": { params: Record<string, never>; result: Diagnostics };
-  /** Folders inside a folder on the engine's computer (home when none is given). Hidden ones are left out. */
-  "machine.folders": { params: { path?: string }; result: FolderList };
-  /** What Arcex keeps on this computer, by kind (X9). */
-  "storage.backups": { params: Record<string, never>; result: WorkspaceBackups };
-  "storage.restore": { params: { id: string | null }; result: WorkspaceBackups };
-  "storage.get": { params: Record<string, never>; result: StorageEntry[] };
-  /** Removes what nothing needs from one kind. */
-  "storage.clear": { params: { kind: StorageKind }; result: { freed: number } };
-  /** Adds or changes a connector (matched by id), removes one, or starts one to list its tools. */
-  "connectors.save": { params: { connector: Partial<Connector> }; result: Settings };
-  /** Prompts that run on a schedule. Saving makes or updates the Windows task; removing deletes it. */
-  "schedules.list": { params: Record<string, never>; result: Schedule[] };
-  "schedules.save": { params: { schedule: Partial<Schedule> }; result: Schedule[] };
-  "schedules.remove": { params: { id: string }; result: Schedule[] };
-  "schedules.runNow": { params: { id: string }; result: Thread };
-  "connectors.remove": { params: { id: string }; result: Settings };
-  "connectors.auth": { params: Record<string, never>; result: ConnectorAuth[] };
-  /** Runs Codex's own sign-in for a web connector; resolves when the browser sign-in finishes. */
-  "connectors.codexSignIn": { params: { id: string }; result: { ok: true } };
-  "connectors.cancelSignIn": { params: Record<string, never>; result: { ok: true } };
-  /** H13: the page of a step's connector app. */
-  "app.page": { params: { threadId: string; itemId: string }; result: ConnectorAppPage };
-  /** H13: a tool call made by a connector app, on that same connector. Returns the MCP result. */
-  "app.callTool": { params: { threadId: string; itemId: string; name: string; arguments?: Record<string, unknown> }; result: unknown };
-  "import.scan": { params: Record<string, never>; result: ImportScan };
-  "import.servers": { params: { names: string[] }; result: { added: string[] } };
-  "import.session": { params: { agent: string; id: string }; result: Thread };
-  "connectors.test": { params: { connector: Partial<Connector> }; result: { tools: string[] } };
-  "providers.status": { params: { agentId?: string }; result: ProviderStatus[] };
-  /** The models an agent offers. Reading them starts the agent briefly but sends no message. */
-  "agents.models": { params: { agentId: string; refresh?: boolean }; result: { options: ModelOption[]; current: string | null; choices: AgentChoice[]; commands: SlashCommand[] } };
-  /** Starts the agent's own sign-in (it may open the browser) and waits for it to finish, up to five minutes. */
-  "agents.signIn": { params: { agentId: string; methodId: string }; result: { ok: true } };
-  /** Opens a terminal window running a built-in agent's own sign-in, or its "connect a provider" command. */
-  "agents.openTerminal": { params: { agentId: string; purpose: "signIn" | "providers" | "update" }; result: { ok: true } };
-  /** The ACP registry of agents, read at most daily. Icons are served at `/agent-icons/<id>.svg`. */
-  "agents.directory": { params: { refresh?: boolean }; result: DirectoryAgent[] };
-  /** Adds an agent from the directory, downloading it first when it ships as a program. */
-  "agents.addFromDirectory": { params: { id: string }; result: Settings };
-  "agents.add": { params: { name: string; command: string }; result: Settings };
-  /** With no name, Arcex names the account from its workspace or plan once it is signed in. */
-  "agents.addAccount": { params: { provider: NamedProvider; name?: string }; result: Settings };
-  "agents.renameAccount": { params: { agentId: string; name: string }; result: Settings };
-  /** Spends one of the account's earned limit resets (ChatGPT). The user confirms first. */
-  "agents.applyReset": { params: { agentId: string }; result: { outcome: ResetOutcome; usage: PlanUsage } };
-  "agents.setAccountEnabled": { params: { agentId: string; enabled: boolean }; result: Settings };
-  "agents.remove": { params: { agentId: string }; result: Settings };
-  "toolbox.list": { params: Record<string, never>; result: Tool[] };
-  "project.create": { params: { goal: string; cwd?: string }; result: Project };
-  "project.update": { params: { projectId: string; name?: string; goal?: string }; result: Project };
-  /** Forgets the project and its threads. The folder and its files are left alone. */
-  "project.remove": { params: { projectId: string }; result: { ok: true } };
-  "project.previewSuggestions": { params: { projectId: string }; result: string[] };
-  "project.setPreview": { params: { projectId: string; url: string | null }; result: Project };
-  /** Whether anything answers at the project's preview address (P11). */
-  "project.probePreview": { params: { projectId: string }; result: { reachable: boolean } };
-  /** Lists one folder of the project. `dir` is relative to the project folder; empty means the top. */
-  "project.files": { params: { projectId: string; dir?: string }; result: FileEntry[] };
-  /** Finds project files and folders by a few letters of their path, best first. Empty query lists the top ones. */
-  /** The project's instruction files for agents. `text` is null when the file doesn't exist. */
-  "project.instructions": { params: { projectId: string }; result: { name: InstructionFile; text: string | null }[] };
-  /**
-   * Saves one instruction file. Saving AGENTS.md when there is no CLAUDE.md also creates a CLAUDE.md that imports it,
-   * so Claude follows the same rules.
-   */
-  "project.saveInstructions": { params: { projectId: string; name: InstructionFile; text: string }; result: { created: string[] } };
-  /**
-   * One project file to read in the side panel, at most 1 MB of it. `text` is missing for binary files and for files
-   * too large to show.
-   */
-  /** Code editors found on this computer, plus the system's file manager. */
-  "project.editors": { params: Record<string, never>; result: { id: string; name: string }[] };
-  /** Opens the project, or one file in it, in an editor or the file manager. */
-  "project.openIn": { params: { projectId: string; editor: string; path?: string }; result: { ok: true } };
-  /** The project's own scripts and the package manager that runs them. */
-  "project.scripts": { params: { projectId: string }; result: { runner: string; scripts: ProjectScript[]; commands: ProjectCommand[] } };
-  "project.saveCommand": { params: { projectId: string; commandId?: string; name: string; command: string }; result: ProjectCommand };
-  "project.removeCommand": { params: { projectId: string; commandId: string }; result: { ok: true } };
-  "project.publishState": { params: { projectId: string }; result: PublishState };
-  /** The current branch and the branch it grew from, with how many saved versions it has beyond that. */
-  "project.branch": { params: { projectId: string }; result: { branch: string | null; base: string | null; ahead: number } };
-  /** Pushes saved versions to the remote with the user's own Git sign-in. */
-  "project.push": { params: { projectId: string }; result: PublishState };
-  /** Opens a pull request for the current branch with the GitHub CLI. */
-  "project.createPr": { params: { projectId: string }; result: PublishState };
-  /** The repository's open pull requests, from the GitHub CLI. */
-  "project.pullRequests": { params: { projectId: string }; result: PullRequestEntry[] };
-  "project.pullRequest": { params: { projectId: string; number: number }; result: PullRequestDetail };
-  "project.pullRequestDiff": { params: { projectId: string; number: number }; result: { text: string; cut: boolean } };
-  "project.issues": { params: { projectId: string }; result: IssueEntry[] };
-  "project.issue": { params: { projectId: string; number: number }; result: IssueDetail };
-  /** Whether the project can be put on GitHub from here (G10). */
-  "project.githubSetup": { params: { projectId: string }; result: { gh: boolean; signedIn: boolean; account: string | null; saved: boolean; remote: boolean } };
-  /** Creates a GitHub repository for a project with no remote and pushes it, with the GitHub CLI's own sign-in. */
-  "project.createRepository": { params: { projectId: string; name: string; visibility: "private" | "public" }; result: PublishState };
-  /** Switches the project to a pull request's branch, returning its details for a new thread. */
-  "project.checkoutPr": { params: { projectId: string; number: number }; result: { number: number; title: string; body: string; branch: string; base: string; author: string; url: string } };
-  "memory.personal": { params: Record<string, never>; result: AgentMemory[] };
-  "memory.savePersonal": { params: { agent: string; text: string }; result: { ok: true } };
-  /** Notes Claude saved for itself about the project, read only. */
-  "memory.notes": { params: { projectId: string }; result: MemoryNote[] };
-  /** Skills and hooks the project's agents will load, from the project and the user's home folder. */
-  "project.skills": { params: { projectId: string }; result: { skills: SkillEntry[]; hooks: HookEntry[] } };
-  /** Turns a listed skill on or off by renaming its SKILL.md. */
-  "project.toggleSkill": { params: { projectId: string; path: string; enabled: boolean }; result: { skills: SkillEntry[] } };
-  "project.toggleHook": { params: { projectId: string; id: string; enabled: boolean }; result: { hooks: HookEntry[] } };
-  /** Runs one script with no terminal window. Running it again while it runs returns the same run. */
-  "process.run": { params: { projectId: string; script: string }; result: ProcessInfo };
-  "process.runCommand": { params: { projectId: string; commandId: string }; result: ProcessInfo };
-  "process.stop": { params: { processId: string }; result: { ok: true } };
-  "process.list": { params: Record<string, never>; result: ProcessInfo[] };
-  /** Plan limits agents reported since Arcex started, by agent id. */
-  "agents.limits": { params: Record<string, never>; result: Record<string, UsageLimit> };
-  "agents.planUsage": { params: { refresh?: boolean }; result: PlanUsage[] };
-  /** The end of what the run printed, up to 200 KB. */
-  "process.output": { params: { processId: string }; result: { text: string } };
-  /** Opens the project's terminal, or returns the one already open with what it has shown so far. */
-  "terminal.open": { params: { projectId: string; cols: number; rows: number }; result: { id: string; buffer: string } };
-  "terminal.write": { params: { id: string; data: string }; result: { ok: true } };
-  "terminal.resize": { params: { id: string; cols: number; rows: number }; result: { ok: true } };
-  "terminal.close": { params: { id: string }; result: { ok: true } };
-  "project.readFile": { params: { projectId: string; path: string }; result: { path: string; size: number; text?: string; binary?: boolean; tooLarge?: boolean; /** Of the text as read, for writeFile's check. */ hash?: string; /** Images, PDF, media and fonts load from `url`; a ZIP lists its entries. */ preview?: FilePreview } };
-  /** Saves a file edited by hand. With `expect`, refuses (`changed: true`) when the file no longer matches that hash, such as after the agent edited it. */
-  "project.writeFile": { params: { projectId: string; path: string; text: string; expect?: string }; result: { changed?: true; hash?: string } };
-  /** Text across the project's files, up to 300 lines. */
-  "project.grep": { params: { projectId: string; query: string; matchCase?: boolean }; result: { matches: { path: string; line: number; text: string }[]; truncated: boolean } };
-  "project.search": { params: { projectId: string; query: string }; result: FileMatch[] };
-  "project.changes": { params: { projectId: string }; result: Change[] };
-  /** Files the current branch changed since it grew from its base, and one file's diff across the branch. */
-  "project.branchChanges": { params: { projectId: string }; result: Change[] };
-  "project.branchDiff": { params: { projectId: string; path: string }; result: { text: string } };
-  /** Saves everything in the project folder as a version (a Git commit, kept out of sight). */
-  "project.saveVersion": { params: { projectId: string; message: string }; result: { id: string } };
-  /** Saved versions, newest first. */
-  "project.versions": { params: { projectId: string }; result: { id: string; message: string; time: number }[] };
-  /** Puts the folder back the way it was in a saved version. The difference shows as unsaved changes. */
-  "project.restoreVersion": { params: { projectId: string; id: string }; result: { files: number } };
-  "project.diff": { params: { projectId: string; path: string }; result: { text: string } };
-  /** One file's diff within one turn, from that turn's result. */
-  "thread.turnDiff": { params: { threadId: string; itemId: string; path: string }; result: { text: string } };
-  "thread.undoTurn": {
-    /** Restores one explicitly reviewed file. Redo puts an undone snapshot back. */
-    params: { threadId: string; itemId: string; path: string; confirmSnapshot: true; redo?: boolean };
-    result: { undone: string[]; changedSince: string[] };
-  };
-  /** Preview eligible files, then rewind the conversation and restore only the paths the user selected. */
-  "thread.rewind": {
-    params: { threadId: string; itemId: string } & ({ preview: true; path?: string } | { paths: string[]; revision: string });
-    result: { changedSince: string[]; restored: string[]; candidates?: string[]; diff?: string; revision?: string; text?: string; attachments?: Attachment[] };
-  };
-  /** Stores one attached file before it is sent. `data` is base64, at most 10 MB decoded. */
-  "attachment.add": { params: { name: string; mime: string; data: string }; result: Attachment };
-  /** `attachments` are ids from attachment.add. Text may be empty when there are attachments. */
-  "thread.create": { params: { projectId: string; provider: ProviderId; model?: { value: string; name: string } | null; choices?: Record<string, string>; text: string; attachments?: string[]; /** Work in a separate copy of the project. */ separate?: boolean; /** Start as a side thread of this thread. */ parentId?: string }; result: Thread };
-  /** Starts a side thread: from the agent's suggestion card (`itemId`), or from the user's own words (`text`). */
-  "thread.side": { params: { threadId: string; itemId?: string; text?: string }; result: Thread };
-  /** A new thread with this one's conversation up to `itemId` (the whole of it without one), optionally in a separate copy. */
-  "thread.fork": { params: { threadId: string; itemId?: string; separate?: boolean }; result: Thread };
-  "thread.dismissSuggestion": { params: { threadId: string; itemId: string }; result: { ok: true } };
-  /** What a thread changed in its separate copy, and one file's diff there. */
-  "thread.copyChanges": { params: { threadId: string }; result: Change[] };
-  "thread.copyDiff": { params: { threadId: string; path: string }; result: { text: string } };
-  /** Brings a separate copy's changes into the project folder as unsaved changes, then removes the copy. */
-  "thread.bringIn": { params: { threadId: string }; result: { files: string[]; overlaps: string[]; blocked: { path: string; reason: string }[] } };
-  /** Removes a separate copy without bringing its changes in. */
-  "thread.discardCopy": { params: { threadId: string }; result: { ok: true } };
-  "thread.update": { params: { threadId: string; title?: string; archived?: boolean; pinned?: boolean; folders?: string[]; model?: { value: string; name: string } | null; choices?: Record<string, string> }; result: Thread };
-  /** Explicitly send a continuation to a different agent in the same thread. */
-  "thread.continue": { params: { threadId: string; source: ProviderId; target: ProviderId; text: string; attachments?: string[] }; result: { ok: true } };
-  "thread.remove": { params: { threadId: string }; result: { ok: true } };
-  /** Threads whose messages contain `query`, with a snippet around the first match. */
-  "thread.search": { params: { query: string }; result: { threadId: string; snippet: string }[] };
-  "thread.find": { params: { threadId: string; query: string }; result: { matches: { itemId: string; count: number }[]; limited: boolean } };
-  "thread.findPage": { params: { threadId: string; itemId: string }; result: TimelinePage };
-  "thread.timeline": { params: { threadId: string; before?: number }; result: TimelinePage };
-  /** Whole-timeline snapshot for export and existing clients. */
-  "thread.items": { params: { threadId: string; snapshot?: true }; result: Item[] };
-  /** Asks a throwaway copy of the thread's conversation a question, without touching the thread or its running turn. */
-  "thread.aside": { params: { threadId: string; text: string }; result: { asideId: string } };
-  /** Stops background work the thread's agent started. */
-  "thread.stopTask": { params: { threadId: string; taskId: string }; result: { ok: true } };
-  "thread.asideStop": { params: { asideId: string }; result: { ok: true } };
-  "thread.prompt": { params: { threadId: string; text: string; attachments?: string[]; expectedProvider?: ProviderId; /** While the agent works, add it to the queue instead. */ queue?: boolean; /** While the agent works, add it to the running turn when the agent can take it, else queue it. */ steer?: boolean }; result: { ok: true; queued?: boolean; steered?: boolean } };
-  /** Takes a message out of the queue, returning it so the client can put it back in the message box. */
-  "thread.unqueue": { params: { threadId: string; index: number }; result: QueuedMessage };
-  "thread.cancel": { params: { threadId: string }; result: { ok: true } };
-  "ask.answer": { params: { threadId: string; itemId: string; optionId: string | null }; result: { ok: true } };
-  /** Answers a question card, keyed by question (and "other") id. Null skips it. */
-  "question.answer": { params: { threadId: string; itemId: string; answers: Record<string, string | string[]> | null }; result: { ok: true } };
-  /** Voice dictation runs on this computer. The speech model downloads once, when the user first asks for it. */
-  "speech.status": { params: Record<string, never>; result: SpeechState };
-  "speech.prepare": { params: Record<string, never>; result: SpeechState };
-  "speech.start": { params: Record<string, never>; result: { recordingId: string } };
-  /** `pcm` is base64 of 16 kHz mono 16-bit little-endian samples, at most about a second per chunk. */
-  "speech.chunk": { params: { recordingId: string; pcm: string }; result: { ok: true } };
-  "speech.finish": { params: { recordingId: string }; result: { text: string } };
-  "speech.cancel": { params: { recordingId: string }; result: { ok: true } };
 };
 
 export type SpeechState = {
@@ -729,7 +544,290 @@ export type SpeechState = {
   error?: string;
 };
 
-export type Method = keyof Requests;
+const none = z.object({});
+const project = { projectId: key };
+const thread = { threadId: key };
+const item = { threadId: key, itemId: key };
+const path = line(1000);
+const num = z.int().positive();
+const agentId = { agentId: line(80) };
+const attachments = z.array(z.string().regex(/^[0-9a-f-]{36}$/)).max(10).default([]);
+/** A message's text. It may be empty only when files are attached; the engine checks that. */
+const message = z.string().trim().max(20_000);
+const choices = z.record(z.string().regex(/^[\w.-]{1,80}$/), z.string().regex(/^[\w.:/#-]{1,120}$/)).refine((value) => Object.keys(value).length <= 10, "too many settings");
+const size = (max: number) => z.int().min(2).max(max);
+const token = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** A request's params schema, and the type it resolves with (only a type: `result` is never read). */
+const req = <S extends z.ZodType>(params: S) => ({ returns: <R>() => ({ params, result: undefined as unknown as R }) });
+
+/** Client to engine. Every request gets exactly one response with the same id. Comments say what each one does. */
+export const requests = {
+  "plugin.search": req(PluginSearch).returns<PluginSearchResult>(),
+  "plugin.installed": req(z.object({ projectId: line(80).optional(), agentId: line(80).optional() })).returns<PluginInstallation[]>(),
+  "plugin.install": req(PluginInstall).returns<PluginInstallation>(),
+  "plugin.update": req(z.object({ installationId: key })).returns<PluginInstallation>(),
+  "plugin.remove": req(z.object({ installationId: key })).returns<boolean>(),
+  "account.status": req(none).returns<{ account: DesktopAccount | null; signIn?: DesktopSignIn }>(),
+  "account.start": req(z.object({ provider: z.enum(["google", "github", "email"]), port: z.int().min(1024).max(65535), email: z.email().max(254).optional() })).returns<DesktopSignIn>(),
+  "account.finish": req(z.union([
+    z.object({ flow: token, code: token }),
+    z.object({ flow: token, error: z.enum(["cancelled", "use-email", "provider-error"]) }),
+  ])).returns<{ account: DesktopAccount | null }>(),
+  "account.cancel": req(none).returns<Ok>(),
+  "account.disconnect": req(none).returns<Ok>(),
+  "state.get": req(none).returns<{ agents: Agent[]; projects: Project[]; threads: Thread[]; settings: Settings; about: About; drafts: Record<string, string> }>(),
+  "draft.set": req(z.object({ ...project, threadId: key.optional(), text: z.string().max(20_000) })).returns<Ok>(),
+  "settings.set": req(Prefs.partial()).returns<Settings>(),
+  /** The browsers agents can work in and what the built-in browser and computer tools need. */
+  "builtin.status": req(none).returns<BuiltinStatus>(),
+  /** Opens the Playwright extension's store page in the chosen browser, for the user to add it. */
+  "builtin.getExtension": req(z.object({ browser: BrowserKind })).returns<Ok>(),
+  /** C22: pause, resume or stop a thread's goal. */
+  "thread.goal": req(z.object({ ...thread, action: z.enum(["pause", "resume", "stop"]) })).returns<Thread>(),
+  "usage.report": req(z.object({ days: z.int().min(1).max(90).default(14) })).returns<UsageReport>(),
+  /** Versions, each running agent's memory and processor use, and the end of Arcex's log (X10). */
+  "diagnostics.get": req(none).returns<Diagnostics>(),
+  /** Folders inside a folder on the engine's computer (home when none is given). Hidden ones are left out. */
+  "machine.folders": req(z.object({ path: z.string().trim().max(1000).optional() })).returns<FolderList>(),
+  "storage.backups": req(none).returns<WorkspaceBackups>(),
+  "storage.restore": req(z.object({ id: key.nullable() })).returns<WorkspaceBackups>(),
+  /** What Arcex keeps on this computer, by kind (X9). */
+  "storage.get": req(none).returns<StorageEntry[]>(),
+  /** Removes what nothing needs from one kind. */
+  "storage.clear": req(z.object({ kind: ClearableStorage })).returns<{ freed: number }>(),
+  /** Adds or changes a connector (matched by id). */
+  "connectors.save": req(z.object({ connector: ConnectorInput })).returns<Settings>(),
+  "connectors.remove": req(z.object({ id: key })).returns<Settings>(),
+  "connectors.auth": req(none).returns<ConnectorAuth[]>(),
+  /** Runs Codex's own sign-in for a web connector; resolves when the browser sign-in finishes. */
+  "connectors.codexSignIn": req(z.object({ id: key })).returns<Ok>(),
+  "connectors.cancelSignIn": req(none).returns<Ok>(),
+  /** Starts a connector to list its tools. */
+  "connectors.test": req(z.object({ connector: ConnectorInput })).returns<{ tools: string[] }>(),
+  /** Prompts that run on a schedule. Saving makes or updates the Windows task; removing deletes it. */
+  "schedules.list": req(none).returns<Schedule[]>(),
+  "schedules.save": req(z.object({
+    schedule: z.object({ id: key.optional(), name: line(80).optional(), projectId: key.optional(), prompt: line(20_000).optional(), provider: line(80).optional(), model: ModelRef.nullable().optional(), when: ScheduleWhen.optional(), on: z.boolean().optional() }),
+  })).returns<Schedule[]>(),
+  "schedules.remove": req(z.object({ id: key })).returns<Schedule[]>(),
+  "schedules.runNow": req(z.object({ id: key })).returns<Thread>(),
+  /** H13: the page of a step's connector app. */
+  "app.page": req(z.object(item)).returns<ConnectorAppPage>(),
+  /** H13: a tool call made by a connector app, on that same connector. Returns the MCP result. */
+  "app.callTool": req(z.object({ ...item, name: line(200), arguments: z.record(z.string(), z.unknown()).default({}) })).returns<unknown>(),
+  "import.scan": req(none).returns<ImportScan>(),
+  "import.servers": req(z.object({ names: z.array(line(100)).max(50) })).returns<{ added: string[] }>(),
+  "import.session": req(z.object({ agent: line(20), id: line(200) })).returns<Thread>(),
+  "providers.status": req(z.object({ agentId: line(80).optional() })).returns<ProviderStatus[]>(),
+  /** The models an agent offers. Reading them starts the agent briefly but sends no message. */
+  "agents.models": req(z.object({ ...agentId, refresh: z.boolean().default(false) })).returns<Models>(),
+  /** Starts the agent's own sign-in (it may open the browser) and waits for it to finish, up to five minutes. */
+  "agents.signIn": req(z.object({ ...agentId, methodId: line(80) })).returns<Ok>(),
+  /** Opens a terminal window running a built-in agent's own sign-in, or its "connect a provider" command. */
+  "agents.openTerminal": req(z.object({ ...agentId, purpose: z.enum(["signIn", "providers", "update"]) })).returns<Ok>(),
+  /** The ACP registry of agents, read at most daily. Icons are served at `/agent-icons/<id>.svg`. */
+  "agents.directory": req(z.object({ refresh: z.boolean().default(false) })).returns<DirectoryAgent[]>(),
+  /** Adds an agent from the directory, downloading it first when it ships as a program. */
+  "agents.addFromDirectory": req(z.object({ id: line(80) })).returns<Settings>(),
+  "agents.add": req(z.object({ name: line(40), command: line(300) })).returns<Settings>(),
+  /** With no name, Arcex names the account from its workspace or plan once it is signed in. */
+  "agents.addAccount": req(z.object({ provider: z.enum(["claude", "codex", "gemini"]), name: z.string().trim().max(40).optional() })).returns<Settings>(),
+  "agents.renameAccount": req(z.object({ ...agentId, name: line(40) })).returns<Settings>(),
+  /** Spends one of the account's earned limit resets (ChatGPT). The user confirms first. */
+  "agents.applyReset": req(z.object(agentId)).returns<{ outcome: ResetOutcome; usage: PlanUsage }>(),
+  "agents.setAccountEnabled": req(z.object({ ...agentId, enabled: z.boolean() })).returns<Settings>(),
+  "agents.remove": req(z.object(agentId)).returns<Settings>(),
+  /** Plan limits agents reported since Arcex started, by agent id. */
+  "agents.limits": req(none).returns<Record<string, UsageLimit>>(),
+  "agents.planUsage": req(z.object({ refresh: z.boolean().default(false) })).returns<PlanUsage[]>(),
+  "toolbox.list": req(none).returns<Tool[]>(),
+  "project.create": req(z.union([z.object({ cwd: path, goal: z.string().trim().max(2000) }), z.object({ goal: line(2000) })])).returns<Project>(),
+  "project.update": req(z.object({ ...project, name: line(60).optional(), goal: line(2000).optional() })).returns<Project>(),
+  /** Forgets the project and its threads. The folder and its files are left alone. */
+  "project.remove": req(z.object(project)).returns<Ok>(),
+  "project.previewSuggestions": req(z.object(project)).returns<string[]>(),
+  "project.setPreview": req(z.object({ ...project, url: z.url({ protocol: /^https?$/ }).max(500).nullable() })).returns<Project>(),
+  /** Whether anything answers at the project's preview address (P11). */
+  "project.probePreview": req(z.object(project)).returns<{ reachable: boolean }>(),
+  /** Lists one folder of the project. `dir` is relative to the project folder; empty means the top. */
+  "project.files": req(z.object({ ...project, dir: z.string().max(1000).default("") })).returns<FileEntry[]>(),
+  /** The project's instruction files for agents. `text` is null when the file doesn't exist. */
+  "project.instructions": req(z.object(project)).returns<{ name: InstructionFile; text: string | null }[]>(),
+  /** Saves one; saving AGENTS.md with no CLAUDE.md also creates a CLAUDE.md that imports it, so Claude follows it. */
+  "project.saveInstructions": req(z.object({ ...project, name: z.enum(["AGENTS.md", "CLAUDE.md", "GEMINI.md"]), text: z.string().max(200_000) })).returns<{ created: string[] }>(),
+  /** Code editors found on this computer, plus the system's file manager. */
+  "project.editors": req(none).returns<{ id: string; name: string }[]>(),
+  /** Opens the project, or one file in it, in an editor or the file manager. */
+  "project.openIn": req(z.object({ ...project, editor: line(40), path: path.optional() })).returns<Ok>(),
+  /** The project's own scripts and the package manager that runs them. */
+  "project.scripts": req(z.object(project)).returns<{ runner: string; scripts: ProjectScript[]; commands: ProjectCommand[] }>(),
+  "project.saveCommand": req(z.object({ ...project, commandId: line(80).optional(), name: line(80), command: line(4000) })).returns<ProjectCommand>(),
+  "project.removeCommand": req(z.object({ ...project, commandId: line(80) })).returns<Ok>(),
+  "project.publishState": req(z.object(project)).returns<PublishState>(),
+  /** The current branch and the branch it grew from, with how many saved versions it has beyond that. */
+  "project.branch": req(z.object(project)).returns<{ branch: string | null; base: string | null; ahead: number }>(),
+  /** Pushes saved versions to the remote with the user's own Git sign-in. */
+  "project.push": req(z.object(project)).returns<PublishState>(),
+  /** Opens a pull request for the current branch with the GitHub CLI. */
+  "project.createPr": req(z.object(project)).returns<PublishState>(),
+  "project.pullRequests": req(z.object(project)).returns<PullRequestEntry[]>(),
+  "project.pullRequest": req(z.object({ ...project, number: num })).returns<PullRequestDetail>(),
+  "project.pullRequestDiff": req(z.object({ ...project, number: num })).returns<{ text: string; cut: boolean }>(),
+  "project.issues": req(z.object(project)).returns<IssueEntry[]>(),
+  "project.issue": req(z.object({ ...project, number: num })).returns<IssueDetail>(),
+  /** Whether the project can be put on GitHub from here (G10). */
+  "project.githubSetup": req(z.object(project)).returns<{ gh: boolean; signedIn: boolean; account: string | null; saved: boolean; remote: boolean }>(),
+  /** Creates a GitHub repository for a project with no remote and pushes it, with the GitHub CLI's own sign-in. */
+  "project.createRepository": req(z.object({ ...project, name: line(100), visibility: z.enum(["private", "public"]) })).returns<PublishState>(),
+  /** Switches the project to a pull request's branch, returning its details for a new thread. */
+  "project.checkoutPr": req(z.object({ ...project, number: num })).returns<PrCheckout>(),
+  "memory.personal": req(none).returns<AgentMemory[]>(),
+  "memory.savePersonal": req(z.object({ agent: line(40), text: z.string().max(200_000) })).returns<Ok>(),
+  /** Notes Claude saved for itself about the project, read only. */
+  "memory.notes": req(z.object(project)).returns<MemoryNote[]>(),
+  /** Skills and hooks the project's agents will load, from the project and the user's home folder. */
+  "project.skills": req(z.object(project)).returns<{ skills: SkillEntry[]; hooks: HookEntry[] }>(),
+  /** Turns a listed skill on or off by renaming its SKILL.md. */
+  "project.toggleSkill": req(z.object({ ...project, path, enabled: z.boolean() })).returns<{ skills: SkillEntry[] }>(),
+  "project.toggleHook": req(z.object({ ...project, id: line(40), enabled: z.boolean() })).returns<{ hooks: HookEntry[] }>(),
+  /** Runs one script with no terminal window. Running it again while it runs returns the same run. */
+  "process.run": req(z.object({ ...project, script: line(80) })).returns<ProcessInfo>(),
+  "process.runCommand": req(z.object({ ...project, commandId: line(80) })).returns<ProcessInfo>(),
+  "process.stop": req(z.object({ processId: line(80) })).returns<Ok>(),
+  "process.list": req(none).returns<ProcessInfo[]>(),
+  /** The end of what the run printed, up to 200 KB. */
+  "process.output": req(z.object({ processId: line(80) })).returns<{ text: string }>(),
+  /** Opens the project's terminal, or returns the one already open with what it has shown so far. */
+  "terminal.open": req(z.object({ ...project, cols: size(500), rows: size(200) })).returns<{ id: string; buffer: string }>(),
+  "terminal.write": req(z.object({ id: line(80), data: z.string().max(64 * 1024) })).returns<Ok>(),
+  "terminal.resize": req(z.object({ id: line(80), cols: size(500), rows: size(200) })).returns<Ok>(),
+  "terminal.close": req(z.object({ id: line(80) })).returns<Ok>(),
+  /** One project file for the side panel, at most 1 MB. `text` is missing for binary files and files too large to show. */
+  "project.readFile": req(z.object({ ...project, path })).returns<FileRead>(),
+  /** Saves a file edited by hand. With `expect`, refuses (`changed: true`) when the file no longer matches that hash. */
+  "project.writeFile": req(z.object({ ...project, path, text: z.string().max(1024 * 1024), expect: z.string().max(80).optional() })).returns<{ changed?: true; hash?: string }>(),
+  /** Text across the project's files, up to 300 lines. */
+  "project.grep": req(z.object({ ...project, query: line(200), matchCase: z.boolean().default(false) })).returns<{ matches: { path: string; line: number; text: string }[]; truncated: boolean }>(),
+  /** Finds project files and folders by a few letters of their path, best first. Empty query lists the top ones. */
+  "project.search": req(z.object({ ...project, query: z.string().max(200) })).returns<FileMatch[]>(),
+  "project.changes": req(z.object(project)).returns<Change[]>(),
+  /** Files the current branch changed since it grew from its base, and one file's diff across the branch. */
+  "project.branchChanges": req(z.object(project)).returns<Change[]>(),
+  "project.branchDiff": req(z.object({ ...project, path })).returns<{ text: string }>(),
+  /** Saves everything in the project folder as a version (a Git commit, kept out of sight). */
+  "project.saveVersion": req(z.object({ ...project, message: z.string().trim().max(2000).default("") })).returns<{ id: string }>(),
+  /** Saved versions, newest first. */
+  "project.versions": req(z.object(project)).returns<Commit[]>(),
+  /** Puts the folder back the way it was in a saved version. The difference shows as unsaved changes. */
+  "project.restoreVersion": req(z.object({ ...project, id: line(80) })).returns<{ files: number }>(),
+  "project.diff": req(z.object({ ...project, path })).returns<{ text: string }>(),
+  /** One file's diff within one turn, from that turn's result. */
+  "thread.turnDiff": req(z.object({ ...item, path })).returns<{ text: string }>(),
+  /** Restores one explicitly reviewed file. Redo puts an undone snapshot back. */
+  "thread.undoTurn": req(z.object({
+    ...item,
+    confirmSnapshot: z.literal(true, { error: "Review and choose one file to restore. Changes recorded during a turn can include edits by other writers." }),
+    path,
+    redo: z.boolean().default(false),
+  })).returns<{ undone: string[]; changedSince: string[] }>(),
+  /** Preview eligible files, then rewind the conversation and restore only the paths the user selected. */
+  "thread.rewind": req(z.union([
+    z.object({ ...item, preview: z.literal(true), path: path.optional() }),
+    z.object({ ...item, paths: z.array(path).max(1000), revision: z.string().max(80) }),
+  ])).returns<Rewind>(),
+  /** Stores one attached file before it is sent. `data` is base64, at most 10 MB decoded. */
+  "attachment.add": req(z.object({ name: z.string().max(1000), mime: z.string().max(200), data: z.base64().max(14_000_000) })).returns<Attachment>(),
+  /** `attachments` are ids from attachment.add. Text may be empty when there are attachments. */
+  "thread.create": req(z.object({
+    ...project, provider: line(80), model: ModelRef.nullable().default(null), choices: choices.default({}), text: message, attachments,
+    /** Work in a separate copy of the project. */
+    separate: z.boolean().default(false),
+    /** Start as a side thread of this thread. */
+    parentId: key.optional(),
+  })).returns<Thread>(),
+  /** Starts a side thread: from the agent's suggestion card (`itemId`), or from the user's own words (`text`). */
+  "thread.side": req(z.union([z.object({ ...thread, itemId: key }), z.object({ ...thread, text: line(20_000) })])).returns<Thread>(),
+  /** A new thread with this one's conversation up to `itemId` (the whole of it without one), optionally in a separate copy. */
+  "thread.fork": req(z.object({ ...thread, itemId: key.optional(), separate: z.boolean().default(false) })).returns<Thread>(),
+  "thread.dismissSuggestion": req(z.object(item)).returns<Ok>(),
+  /** What a thread changed in its separate copy, and one file's diff there. */
+  "thread.copyChanges": req(z.object(thread)).returns<Change[]>(),
+  "thread.copyDiff": req(z.object({ ...thread, path })).returns<{ text: string }>(),
+  /** Brings a separate copy's changes into the project folder as unsaved changes, then removes the copy. */
+  "thread.bringIn": req(z.object(thread)).returns<{ files: string[]; overlaps: string[]; blocked: { path: string; reason: string }[] }>(),
+  /** Removes a separate copy without bringing its changes in. */
+  "thread.discardCopy": req(z.object(thread)).returns<Ok>(),
+  "thread.update": req(z.object({
+    ...thread, title: line(80).optional(), archived: z.boolean().optional(), pinned: z.boolean().optional(),
+    folders: z.array(path).max(5).optional(), model: ModelRef.nullable().optional(), choices: choices.optional(),
+  })).returns<Thread>(),
+  /** Explicitly send a continuation to a different agent in the same thread. */
+  "thread.continue": req(z.object({ ...thread, source: line(80), target: line(80), text: message, attachments })).returns<Ok>(),
+  "thread.remove": req(z.object(thread)).returns<Ok>(),
+  /** Threads whose messages contain `query`, with a snippet around the first match. */
+  "thread.search": req(z.object({ query: z.string().trim().max(200) })).returns<{ threadId: string; snippet: string }[]>(),
+  "thread.find": req(z.object({ ...thread, query: z.string().trim().max(200) })).returns<{ matches: { itemId: string; count: number }[]; limited: boolean }>(),
+  "thread.findPage": req(z.object(item)).returns<TimelinePage>(),
+  "thread.timeline": req(z.object({ ...thread, before: z.int().positive().optional() })).returns<TimelinePage>(),
+  /** Whole-timeline snapshot for export and existing clients. */
+  "thread.items": req(z.object({ ...thread, snapshot: z.literal(true).optional() })).returns<Item[]>(),
+  /** Asks a throwaway copy of the thread's conversation a question, without touching the thread or its running turn. */
+  "thread.aside": req(z.object({ ...thread, text: line(4000) })).returns<{ asideId: string }>(),
+  "thread.asideStop": req(z.object({ asideId: key })).returns<Ok>(),
+  /** Stops background work the thread's agent started. */
+  "thread.stopTask": req(z.object({ ...thread, taskId: key })).returns<Ok>(),
+  "thread.prompt": req(z.object({
+    ...thread, text: message, attachments, expectedProvider: line(80).optional(),
+    /** While the agent works, add it to the queue instead. */
+    queue: z.boolean().default(false),
+    /** While the agent works, add it to the running turn when the agent can take it, else queue it. */
+    steer: z.boolean().default(false),
+  })).returns<{ ok: true; queued?: boolean; steered?: boolean }>(),
+  /** Takes a message out of the queue, returning it so the client can put it back in the message box. */
+  "thread.unqueue": req(z.object({ ...thread, index: z.int().min(0) })).returns<QueuedMessage>(),
+  "thread.cancel": req(z.object(thread)).returns<Ok>(),
+  "ask.answer": req(z.object({ ...item, optionId: key.nullable() })).returns<Ok>(),
+  /** Answers a question card, keyed by question (and "other") id. Null skips it. */
+  "question.answer": req(z.object({ ...item, answers: z.record(z.string(), z.union([z.string(), z.array(z.string())])).nullable() })).returns<Ok>(),
+  /** Voice dictation runs on this computer. The speech model downloads once, when the user first asks for it. */
+  "speech.status": req(none).returns<SpeechState>(),
+  "speech.prepare": req(none).returns<SpeechState>(),
+  "speech.start": req(none).returns<{ recordingId: string }>(),
+  /** `pcm` is base64 of 16 kHz mono 16-bit little-endian samples, at most about a second per chunk. */
+  "speech.chunk": req(z.object({ recordingId: key, pcm: z.base64().max(200_000) })).returns<Ok>(),
+  "speech.finish": req(z.object({ recordingId: key })).returns<{ text: string }>(),
+  "speech.cancel": req(z.object({ recordingId: key })).returns<Ok>(),
+};
+
+type Ok = { ok: true };
+type Commit = { id: string; message: string; time: number };
+type Rewind = { changedSince: string[]; restored: string[]; candidates?: string[]; diff?: string; revision?: string; text?: string; attachments?: Attachment[] };
+type FileRead = { path: string; size: number; text?: string; binary?: boolean; tooLarge?: boolean; hash?: string; preview?: FilePreview };
+type Models = { options: ModelOption[]; current: string | null; choices: AgentChoice[]; commands: SlashCommand[] };
+type PrCheckout = { number: number; title: string; body: string; branch: string; base: string; author: string; url: string };
+
+
+type Requested = typeof requests;
+export type Method = keyof Requested;
+/** What each request resolves with. */
+export type Results = { [M in Method]: Requested[M]["result"] };
+/** What a client sends and gets back. Params are the schema's input: defaults may be left out. */
+export type Requests = { [M in Method]: { params: z.input<Requested[M]["params"]>; result: Results[M] } };
+/** Params as the engine sees them, after the schema checked them and filled in defaults. */
+export type Params<M extends Method> = z.output<Requested[M]["params"]>;
+/** A checked request: switching on `method` narrows `params`. */
+export type Request = { [M in Method]: { method: M; params: Params<M> } }[Method];
+/** Checks a request against its method's schema. Throws the first problem in words a client can show. */
+export function parseRequest(method: string, raw: unknown): Request {
+  if (!Object.hasOwn(requests, method)) throw new Error("unknown request");
+  const schema: z.ZodType = requests[method as Method].params;
+  const parsed = schema.safeParse(raw ?? {});
+  if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "invalid request");
+  return { method, params: parsed.data } as Request;
+}
+export type DraftTarget = { projectId: string; threadId?: string };
+export type DesktopAccountCallback = Params<"account.finish">;
 export type RequestMessage = { [M in Method]: { id: number; method: M; params: Requests[M]["params"] } }[Method];
 export type ResponseMessage = { id: number; result: unknown } | { id: number; error: string };
 

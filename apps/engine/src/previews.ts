@@ -82,7 +82,7 @@ export async function zipEntries(file: string, size: number): Promise<{ entries:
       const nameLength = directory.readUInt16LE(at + 28);
       const extra = directory.readUInt16LE(at + 30);
       const comment = directory.readUInt16LE(at + 32);
-      const name = directory.subarray(at + 46, at + 46 + nameLength).toString(flags & 0x800 ? "utf8" : "latin1");
+      const name = directory.subarray(at + 46, at + 46 + nameLength).toString((flags & 0x800) === 0 ? "latin1" : "utf8");
       entries.push({ name, size: unpacked, folder: name.endsWith("/") });
       at += 46 + nameLength + extra + comment;
     }

@@ -4,6 +4,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { HookEntry, SkillEntry } from "@arcex/contracts";
+import { listOf } from "./inputs.ts";
+import { isRecord } from "./steps.ts";
 
 /** Where each agent looks for skills: folders holding one folder per skill, each with a SKILL.md. */
 const PLACES: { agent: string; dir: string; scope: "project" | "personal" }[] = [
@@ -26,14 +28,15 @@ const OFF = "SKILL.md.off";
 const MAX_SKILLS = 200;
 
 /** The `name` and `description` from a SKILL.md's front matter. */
-function frontMatter(text: string): { name?: string; description?: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!match) return {};
-  const lines = match[1]!.split(/\r?\n/);
+export function frontMatter(text: string): { name?: string; description?: string } {
+  const body = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  if (body === undefined) return {};
+  const lines = body.split(/\r?\n/);
   const field = (key: string) => {
     const at = lines.findIndex((line) => line.startsWith(`${key}:`));
-    if (at === -1) return undefined;
-    let value = lines[at]!.slice(key.length + 1).trim();
+    const found = lines[at];
+    if (found === undefined) return undefined;
+    let value = found.slice(key.length + 1).trim();
     // A YAML block (">" or "|") continues on the indented lines below.
     if (/^[>|][+-]?$/.test(value)) {
       const rest: string[] = [];
@@ -42,8 +45,12 @@ function frontMatter(text: string): { name?: string; description?: string } {
         rest.push(line.trim());
       }
       value = rest.join(" ").replace(/\s+/g, " ").trim();
+    } else {
+      // One line: a quoted value, or a plain one that may end in a # comment.
+      const quoted = /^(["'])(.*)\1\s*(?:#.*)?$/.exec(value);
+      value = quoted?.[2] ?? value.replace(/\s+#.*$/, "");
     }
-    return value ? value.replace(/^["']|["']$/g, "").slice(0, 400) : undefined;
+    return value ? value.slice(0, 400) : undefined;
   };
   return { name: field("name"), description: field("description") };
 }
@@ -101,11 +108,15 @@ export async function toggleSkill(cwd: string, dir: string, enabled: boolean): P
   return listSkills(cwd);
 }
 
-type Hook = Record<string, unknown> & { type?: string; command?: string; prompt?: string };
-type Group = { matcher?: string; hooks?: Hook[] };
-type SettingsFile = { hooks?: Record<string, Group[]>; disableAllHooks?: boolean } & Record<string, unknown>;
+/** A hook as its settings file has it. */
+type Hook = Record<string, unknown>;
 /** A hook the user turned off: where it lived and the hook itself, ready to go back. */
 type Parked = { id: string; file: string; event: string; matcher: string; hook: Hook };
+
+const textOf = (value: unknown) => (typeof value === "string" ? value : undefined);
+const matcherOf = (group: Record<string, unknown>) => textOf(group.matcher) ?? "";
+const isParked = (entry: unknown): entry is Parked =>
+  isRecord(entry) && typeof entry.id === "string" && typeof entry.file === "string" && typeof entry.event === "string" && typeof entry.matcher === "string" && isRecord(entry.hook);
 
 function hookFiles(cwd: string): { file: string; scope: "project" | "personal" }[] {
   return [
@@ -118,12 +129,12 @@ function hookFiles(cwd: string): { file: string; scope: "project" | "personal" }
 const hookId = (file: string, event: string, matcher: string, hook: Hook) =>
   createHash("sha256").update(JSON.stringify([path.resolve(file).toLowerCase(), event, matcher, hook])).digest("hex").slice(0, 16);
 
-async function readSettings(file: string): Promise<SettingsFile | null> {
+async function readSettings(file: string): Promise<Record<string, unknown> | null> {
   const text = await readFile(file, "utf8").catch(() => null);
   if (!text) return null;
   try {
-    const parsed = JSON.parse(text) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as SettingsFile) : null;
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -133,8 +144,7 @@ const parkedFile = (dataDir: string) => path.join(dataDir, "hooks-off.json");
 async function readParked(dataDir: string): Promise<Parked[]> {
   const text = await readFile(parkedFile(dataDir), "utf8").catch(() => "[]");
   try {
-    const list = JSON.parse(text) as unknown;
-    return Array.isArray(list) ? (list as Parked[]) : [];
+    return listOf(JSON.parse(text)).filter(isParked);
   } catch {
     return [];
   }
@@ -155,20 +165,20 @@ export async function listHooks(cwd: string, dataDir: string): Promise<HookEntry
       id,
       event,
       matcher: matcher.slice(0, 200),
-      run: String(hook.command ?? hook.prompt ?? hook.type ?? "").slice(0, 400),
+      run: (textOf(hook.command) ?? textOf(hook.prompt) ?? textOf(hook.type) ?? "").slice(0, 400),
       agent: "Claude",
       scope,
       file: shown,
       off: parsed?.disableAllHooks === true,
       enabled,
     });
-    for (const [event, groups] of Object.entries(parsed?.hooks ?? {})) {
-      if (!Array.isArray(groups)) continue;
-      for (const group of groups) {
-        const matcher = typeof group?.matcher === "string" ? group.matcher : "";
-        for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+    const byEvent = parsed && isRecord(parsed.hooks) ? parsed.hooks : {};
+    for (const [event, groups] of Object.entries(byEvent)) {
+      for (const group of listOf(groups).filter(isRecord)) {
+        const matcher = matcherOf(group);
+        for (const hook of listOf(group.hooks).filter(isRecord)) {
           if (hooks.length >= 100) return hooks;
-          if (hook && typeof hook === "object") hooks.push(entry(event, matcher, hook, true, hookId(file, event, matcher, hook)));
+          hooks.push(entry(event, matcher, hook, true, hookId(file, event, matcher, hook)));
         }
       }
     }
@@ -177,6 +187,47 @@ export async function listHooks(cwd: string, dataDir: string): Promise<HookEntry
     }
   }
   return hooks;
+}
+
+/** Puts a turned-off hook back under its event and matcher. */
+async function restoreHook(kept: Parked) {
+  const parsed = (await readSettings(kept.file)) ?? {};
+  const byEvent = isRecord(parsed.hooks) ? parsed.hooks : {};
+  const groups = listOf(byEvent[kept.event]);
+  const group = groups.filter(isRecord).find((entry) => matcherOf(entry) === kept.matcher);
+  if (group) group.hooks = [...listOf(group.hooks), kept.hook];
+  else groups.push({ ...(kept.matcher ? { matcher: kept.matcher } : {}), hooks: [kept.hook] });
+  byEvent[kept.event] = groups;
+  parsed.hooks = byEvent;
+  await mkdir(path.dirname(kept.file), { recursive: true });
+  await writeFile(kept.file, `${JSON.stringify(parsed, null, 2)}\n`);
+}
+
+/** Takes the hook out of its settings file, parked in Arcex's data folder first. False when no file has it. */
+async function parkHook(file: string, dataDir: string, parked: Parked[], id: string): Promise<boolean> {
+  const parsed = await readSettings(file);
+  if (!parsed || !isRecord(parsed.hooks)) return false;
+  const byEvent = parsed.hooks;
+  for (const [event, value] of Object.entries(byEvent)) {
+    const groups = listOf(value);
+    for (const group of groups.filter(isRecord)) {
+      const matcher = matcherOf(group);
+      const list = listOf(group.hooks);
+      const at = list.findIndex((hook) => isRecord(hook) && hookId(file, event, matcher, hook) === id);
+      const hook = list[at];
+      if (!isRecord(hook)) continue;
+      list.splice(at, 1);
+      // Park it first, so a failed write to the settings file can't lose it.
+      await writeParked(dataDir, [...parked, { id, file: path.resolve(file), event, matcher, hook }]);
+      const remaining = groups.filter((entry) => !isRecord(entry) || !Array.isArray(entry.hooks) || entry.hooks.length > 0);
+      if (remaining.length > 0) byEvent[event] = remaining;
+      else delete byEvent[event];
+      if (Object.keys(byEvent).length === 0) delete parsed.hooks;
+      await writeFile(file, `${JSON.stringify(parsed, null, 2)}\n`);
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -188,40 +239,14 @@ export async function toggleHook(cwd: string, dataDir: string, id: string, enabl
   const files = hookFiles(cwd).map((entry) => entry.file);
   if (enabled) {
     const kept = parked.find((entry) => entry.id === id && files.some((file) => path.resolve(file).toLowerCase() === path.resolve(entry.file).toLowerCase()));
-    if (!kept) return listHooks(cwd, dataDir);
-    const parsed = (await readSettings(kept.file)) ?? {};
-    const hooks = (parsed.hooks && typeof parsed.hooks === "object" ? parsed.hooks : {}) as Record<string, Group[]>;
-    const groups = Array.isArray(hooks[kept.event]) ? hooks[kept.event]! : [];
-    const group = groups.find((entry) => (entry?.matcher ?? "") === kept.matcher);
-    if (group) group.hooks = [...(Array.isArray(group.hooks) ? group.hooks : []), kept.hook];
-    else groups.push({ ...(kept.matcher ? { matcher: kept.matcher } : {}), hooks: [kept.hook] });
-    hooks[kept.event] = groups;
-    parsed.hooks = hooks;
-    await mkdir(path.dirname(kept.file), { recursive: true });
-    await writeFile(kept.file, `${JSON.stringify(parsed, null, 2)}\n`);
-    await writeParked(dataDir, parked.filter((entry) => entry !== kept));
+    if (kept) {
+      await restoreHook(kept);
+      await writeParked(dataDir, parked.filter((entry) => entry !== kept));
+    }
     return listHooks(cwd, dataDir);
   }
   for (const file of files) {
-    const parsed = await readSettings(file);
-    for (const [event, groups] of Object.entries(parsed?.hooks ?? {})) {
-      if (!Array.isArray(groups)) continue;
-      for (const group of groups) {
-        const matcher = typeof group?.matcher === "string" ? group.matcher : "";
-        const list = Array.isArray(group?.hooks) ? group.hooks : [];
-        const at = list.findIndex((hook) => hook && typeof hook === "object" && hookId(file, event, matcher, hook) === id);
-        if (at < 0) continue;
-        const [hook] = list.splice(at, 1);
-        // Park it first, so a failed write to the settings file can't lose it.
-        await writeParked(dataDir, [...parked, { id, file: path.resolve(file), event, matcher, hook: hook! }]);
-        const remaining = groups.filter((entry) => !Array.isArray(entry?.hooks) || entry.hooks.length > 0);
-        if (remaining.length) parsed!.hooks![event] = remaining;
-        else delete parsed!.hooks![event];
-        if (!Object.keys(parsed!.hooks!).length) delete parsed!.hooks;
-        await writeFile(file, `${JSON.stringify(parsed, null, 2)}\n`);
-        return listHooks(cwd, dataDir);
-      }
-    }
+    if (await parkHook(file, dataDir, parked, id)) return listHooks(cwd, dataDir);
   }
   throw new Error("that hook changed in its settings file. Look again and retry");
 }

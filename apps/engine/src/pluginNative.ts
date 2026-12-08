@@ -1,7 +1,8 @@
-import { exec, execFile } from "node:child_process";
 import type { Settings } from "@arcex/contracts";
 import { providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
+import { isRecord } from "./steps.ts";
 import { vendorCli } from "./vendorCli.ts";
+import { cliLaunch, runFile } from "./run.ts";
 import type { CatalogPlugin } from "./pluginCatalog.ts";
 
 type Vendor = "codex" | "claude";
@@ -12,7 +13,7 @@ const TOKEN = /^[a-z\d][a-z\d._-]{0,79}$/i;
 const REPO = /^[a-z\d][a-z\d._-]{0,99}\/[a-z\d][a-z\d._-]{0,99}$/i;
 
 function object(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" ? value as Record<string, unknown> : undefined;
+  return isRecord(value) ? value : undefined;
 }
 
 export function installedNative(provider: Vendor, value: unknown): Map<string, PluginState> {
@@ -53,29 +54,16 @@ export function createNativePlugins(dataDir: string, settings: () => Settings) {
       env[`GIT_CONFIG_KEY_${gitConfigCount}`] = "core.longpaths";
       env[`GIT_CONFIG_VALUE_${gitConfigCount}`] = "true";
     }
-    const options = { cwd: dataDir, env, timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 };
-    return new Promise((resolve, reject) => {
-      const done = (err: Error | null, stdout: string) => {
-        if (err) {
-          reject(new Error(`${label} could not ${args[1]} this plugin. Check the marketplace and CLI version in the provider, then try again.`));
-          return;
-        }
-        if (!args.includes("--json")) {
-          resolve(undefined);
-          return;
-        }
-        try {
-          resolve(JSON.parse(stdout));
-        } catch {
-          reject(new Error(`${label} returned an unfamiliar plugin response.`));
-        }
-      };
-      const child = process.platform === "win32" && /\.cmd$/i.test(executable)
-        ? exec(`"%ARCEX_PLUGIN_CLI%" ${args.join(" ")}`, { ...options, env: { ...env, ARCEX_PLUGIN_CLI: executable } }, done)
-        : execFile(executable, args, options, done);
-      // No install-time command approvals or authentication prompts are accepted from the CLI.
-      child.stdin?.end();
-    });
+    // Input is closed, so no install-time command approvals or authentication prompts are accepted from the CLI.
+    const launch = cliLaunch(executable, args, env);
+    const ran = await runFile(launch.file, launch.args, { ...launch.options, cwd: dataDir, timeout, maxBuffer: 16 * 1024 * 1024 });
+    if (!ran.ok) throw new Error(`${label} could not ${args[1]} this plugin. Check the marketplace and CLI version in the provider, then try again.`);
+    if (!args.includes("--json")) return undefined;
+    try {
+      return JSON.parse(ran.out);
+    } catch {
+      throw new Error(`${label} returned an unfamiliar plugin response.`);
+    }
   }
 
   return {

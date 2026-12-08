@@ -54,7 +54,7 @@ function spareAttachments(dataDir: string, use: InUse, olderThan: number): strin
 function spareSnapshots(dataDir: string, use: InUse): string[] {
   const dir = path.join(dataDir, "snapshots");
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((name) => !use.threads.has(name.split(".")[0]!)).map((name) => path.join(dir, name));
+  return readdirSync(dir).filter((name) => !use.threads.has(name.split(".")[0] ?? "")).map((name) => path.join(dir, name));
 }
 
 /** Separate copies, named by thread id, of threads that are gone. */

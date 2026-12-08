@@ -1,4 +1,5 @@
 import type { Db } from "./db.ts";
+import { listOf } from "./inputs.ts";
 
 const secretLine = /(?:\b(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[bpars]-)[\w-]{12,}|\bAKIA[A-Z0-9]{16}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b|\b(?:authorization|bearer|(?:[a-z]+[_-])*(?:(?:api|access|private|secret|auth)[ _-]?(?:key|token)|token|password|secret|credential))\b["']?\s*[:=]|\bbearer\s+[\w./+=-]{8,}|:\/\/[^/\s:@]+:[^/\s@]+@)/i;
 const absolutePath = /(?:\b[a-z]:[\\/]|\\\\[^\\]|\bfile:\/\/|(?:^|[\s"'\x60(=])\/(?:[\w.-]+\/|[\w.-]+(?:\s|$|["'\x60)])))/i;
@@ -22,7 +23,7 @@ export function handoffContext({ first, messages, activity }: ReturnType<Db["han
   let lastTurn: string | undefined;
   for (const entry of activity) {
     if (typeof entry.files === "string") {
-      for (const file of JSON.parse(entry.files) as unknown[]) {
+      for (const file of listOf(JSON.parse(entry.files))) {
         if (projectFiles.size === 14) break;
         if (typeof file !== "string" || !/^[\w .@/\\-]{1,140}$/.test(file) || /^[\\/]/.test(file) || file.split(/[\\/]/).some((part) => part === ".." || /^(?:\.env(?:\.|$)|\.git$|\.ssh$|\.aws$|\.claude$|\.codex$|credentials?(?:\.|$)|secrets?(?:\.|$))/i.test(part)) || secretLine.test(file)) continue;
         projectFiles.add(file.replace(/\\/g, "/"));

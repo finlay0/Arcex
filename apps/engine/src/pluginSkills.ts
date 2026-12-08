@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PluginSkillTarget } from "@arcex/contracts";
+import { lstatOrNull } from "./inputs.ts";
 
 export const SKILL_PLACES: Record<PluginSkillTarget, string> = {
   agents: ".agents",
@@ -19,22 +20,13 @@ const MAX_BYTES = 8 * 1024 * 1024;
 type Folder = { hash: string; disabled: boolean };
 export type SkillVersion = { target: PluginSkillTarget; hash: string; prior?: string };
 
-export async function statIfPresent(file: string) {
-  try {
-    return await lstat(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return null;
-  }
-}
-
 function samePath(left: string, right: string) {
   return path.relative(left, right) === "";
 }
 
 async function checkDirectory(file: string, create: boolean) {
   if (create) await mkdir(file).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
-  const state = await statIfPresent(file);
+  const state = await lstatOrNull(file);
   if (!state) return false;
   if (!state.isDirectory() || !samePath(file, await realpath(file))) throw new Error("A skill folder is linked to another location.");
   return true;
@@ -62,12 +54,12 @@ function inspectFiles(files: Map<string, Uint8Array>) {
     const key = name.toLowerCase();
     if (seen.has(key)) throw new Error("The skill has conflicting file names.");
     seen.add(key);
-    size += files.get(name)!.byteLength;
+    size += files.get(name)?.byteLength ?? 0;
   }
   if (size > MAX_BYTES) throw new Error("The skill exceeds Arcex’s installation size limit.");
   const hash = createHash("sha256");
   for (const name of names) {
-    const bytes = files.get(name)!;
+    const bytes = files.get(name) ?? new Uint8Array();
     hash.update(JSON.stringify([name, bytes.byteLength])).update(bytes);
   }
   return hash.digest("hex");
@@ -89,7 +81,7 @@ export async function readSkill(folder: string): Promise<Folder | null> {
       const relative = prefix + item.name;
       if (item.isDirectory()) {
         await checkDirectory(file, false);
-        if (!(await readdir(file)).length) throw new Error("The installed skill contains a folder that was added locally.");
+        if ((await readdir(file)).length === 0) throw new Error("The installed skill contains a folder that was added locally.");
         await visit(file, relative + "/", depth + 1);
       } else {
         const info = await lstat(file);
@@ -111,7 +103,7 @@ function recoveryPath(folder: string, id: string) {
 
 export async function recoverSkill(folder: string, id: string, version: SkillVersion) {
   const backup = recoveryPath(folder, id);
-  if (!await statIfPresent(backup)) return;
+  if (!await lstatOrNull(backup)) return;
   const saved = await readSkill(backup);
   if (!saved || (saved.hash !== version.prior && saved.hash !== version.hash)) throw new Error("A locally changed skill backup needs attention before continuing.");
   const current = await readSkill(folder);
@@ -135,7 +127,7 @@ export async function placeSkill(folder: string, id: string, files: Map<string, 
     try {
       await rename(stage, folder);
     } catch (error) {
-      if (current && !await statIfPresent(folder)) await rename(backup, folder);
+      if (current && !await lstatOrNull(folder)) await rename(backup, folder);
       throw error;
     }
     if (current) await rm(backup, { recursive: true });

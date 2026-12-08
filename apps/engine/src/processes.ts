@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ProcessInfo, ProjectCommand, ProjectScript } from "@arcex/contracts";
+import { isRecord } from "./steps.ts";
 
 const OUTPUT_LIMIT = 200 * 1024;
 const MAX_RUNNING = 8;
@@ -46,7 +47,7 @@ export function createProcesses(options: { emit(info: ProcessInfo): void; onUrl(
     } catch {
       return { runner, scripts: [] };
     }
-    const found = (parsed as { scripts?: Record<string, unknown> } | null)?.scripts ?? {};
+    const found = isRecord(parsed) && isRecord(parsed.scripts) ? parsed.scripts : {};
     const list = Object.entries(found)
       .filter((entry): entry is [string, string] => typeof entry[1] === "string" && SAFE_NAME.test(entry[0]))
       // Lifecycle hooks run by themselves around other scripts.

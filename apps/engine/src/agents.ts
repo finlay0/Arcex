@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +6,7 @@ import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import * as acp from "@agentclientprotocol/sdk";
 import type { Agent, AgentChoice, ModelOption, Settings, SlashCommand } from "@arcex/contracts";
+import { isRecord } from "./steps.ts";
 import { VENDOR_ENV, vendorCli } from "./vendorCli.ts";
 import { namedSignInStatus, providerAccount, providerFamily, scopedProviderEnv } from "./providerAccounts.ts";
 
@@ -75,8 +76,10 @@ async function launchOf(agentId: string, settings: Settings): Promise<Launch> {
     let script = bundledAdapter;
     if (!existsSync(bundledAdapter)) {
       const dir = path.join(engineRoot, "node_modules", builtin.adapter.pkg);
-      const manifest = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as { bin: Record<string, string> };
-      script = path.join(dir, manifest.bin[builtin.adapter.bin]!);
+      const manifest: unknown = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
+      const bin = isRecord(manifest) && isRecord(manifest.bin) ? manifest.bin[builtin.adapter.bin] : undefined;
+      if (typeof bin !== "string") throw new Error(`${builtin.name}'s adapter is missing. Reinstall Arcex.`);
+      script = path.join(dir, bin);
     }
     const launch: Launch = { command: process.execPath, args: [script], shell: false };
     const bundled = BUNDLED_CLI[provider];
@@ -92,6 +95,15 @@ async function launchOf(agentId: string, settings: Settings): Promise<Launch> {
   if (!command) throw new Error("that agent is no longer set up");
   // A command line the user (or Arcex) wrote, so it goes through the shell as typed.
   return { command, args: [], shell: true, env: added?.env };
+}
+
+/** The agent's pipes as the byte streams ACP talks over. */
+function byteStream(child: ChildProcessWithoutNullStreams) {
+  return acp.ndJsonStream(
+    Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Node types toWeb's chunks as any; a child's pipes carry bytes
+    Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+  );
 }
 
 /** A way an agent offers to sign in that Arcex can start without handling any secret, such as "Log in with Google". */
@@ -118,6 +130,21 @@ function interactiveMethods(methods: acp.AuthMethod[] | null | undefined): SignI
 /** How agents say "sign in first": the ACP auth_required error, or wording about a missing key or login. */
 const AUTH_FAILURE = /auth|api key|sign.?in|log.?in|credential|unauthori[sz]ed/i;
 
+type Value = { value: string; name: string; description: string };
+
+/** A select option's values, with grouped ones flattened. Entries without a text value are skipped. */
+function valuesOf(options: unknown): Value[] {
+  if (!Array.isArray(options)) return [];
+  return options
+    .filter(isRecord)
+    .flatMap((entry) => (Array.isArray(entry.options) ? entry.options.filter(isRecord) : [entry]))
+    .flatMap((entry) => {
+      const { value, name, description } = entry;
+      if (typeof value !== "string") return [];
+      return [{ value, name: typeof name === "string" ? name : value, description: typeof description === "string" ? description : "" }];
+    });
+}
+
 export type Models = { options: ModelOption[]; current: string | null; choices: AgentChoice[]; commands: SlashCommand[] };
 
 function commandsOf(list: acp.AvailableCommand[]): SlashCommand[] {
@@ -135,26 +162,21 @@ function commandsOf(list: acp.AvailableCommand[]): SlashCommand[] {
 function modelsOf(response: { configOptions?: acp.SessionConfigOption[] | null }): (Omit<Models, "commands"> & { configId: string; via: "config" | "set_model" }) | null {
   const option = response.configOptions?.find((entry) => entry.type === "select" && (entry.category === "model" || entry.id === "model"));
   if (!option || option.type !== "select") {
-    const older = (response as { models?: { availableModels?: { modelId?: unknown; name?: unknown; description?: unknown }[]; currentModelId?: unknown } | null }).models;
-    if (!Array.isArray(older?.availableModels) || !older.availableModels.length) return null;
+    const older = "models" in response && isRecord(response.models) ? response.models : {};
+    const available = Array.isArray(older.availableModels) ? older.availableModels.filter(isRecord) : [];
+    if (available.length === 0) return null;
     return {
       configId: "",
       via: "set_model",
-      options: older.availableModels
-        .filter((entry) => typeof entry.modelId === "string")
-        .slice(0, 200)
-        .map((entry) => ({ value: String(entry.modelId), name: String(entry.name ?? entry.modelId), description: String(entry.description ?? "") })),
+      options: valuesOf(available.map(({ modelId, name, description }) => ({ value: modelId, name, description }))).slice(0, 200),
       current: typeof older.currentModelId === "string" ? older.currentModelId : null,
       choices: [],
     };
   }
-  const flat = (option.options as unknown as ({ value?: string; name?: string; description?: string | null; options?: unknown[] })[]).flatMap(
-    (entry) => (Array.isArray(entry.options) ? (entry.options as typeof option.options as unknown as { value: string; name: string; description?: string | null }[]) : [entry]),
-  );
   return {
     configId: option.id,
     via: "config",
-    options: flat.filter((entry) => typeof entry.value === "string").map((entry) => ({ value: entry.value!, name: entry.name ?? entry.value!, description: entry.description ?? "" })),
+    options: valuesOf(option.options),
     current: typeof option.currentValue === "string" ? option.currentValue : null,
     choices: [],
   };
@@ -166,11 +188,7 @@ const CHOICE_CATEGORIES = ["mode", "thought_level", "model_config", "collaborati
 function choicesOf(response: { configOptions?: acp.SessionConfigOption[] | null } | null | undefined): AgentChoice[] {
   return (response?.configOptions ?? []).flatMap((option) => {
     if (option.type !== "select" || !option.category || !CHOICE_CATEGORIES.includes(option.category)) return [];
-    const values = (option.options as unknown as ({ value?: string; name?: string; description?: string | null; options?: unknown[] })[])
-      .flatMap((entry) => (Array.isArray(entry.options) ? (entry.options as typeof entry[]) : [entry]))
-      .filter((entry) => typeof entry.value === "string")
-      .map((entry) => ({ value: entry.value!, name: entry.name ?? entry.value!, description: entry.description ?? "" }));
-    return [{ id: option.id, name: option.name, category: option.category, current: String(option.currentValue), values }];
+    return [{ id: option.id, name: option.name, category: option.category, current: String(option.currentValue), values: valuesOf(option.options) }];
   });
 }
 
@@ -254,15 +272,15 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
   const account = providerAccount(options.agentId, options.settings);
   // Gemini CLI has no status command: its own ACP session asks for a sign-in when the account has none.
   if (account && account.provider !== "gemini") {
-    const status = await namedSignInStatus(account.provider, env[VENDOR_ENV[account.provider as "claude" | "codex"]]!, options.cwd, env);
+    const status = await namedSignInStatus(account.provider, env[VENDOR_ENV[account.provider]] ?? "", options.cwd, env);
     if (status === false) throw new SignInNeeded([]);
     if (status === null) throw new Error("Could not verify this account's sign-in. Update the provider CLI and check the account in Settings › Agents.");
     signal.throwIfAborted();
   }
-  const child: ChildProcess = spawn(launch.command, launch.args, { cwd: options.cwd, env, stdio: ["pipe", "pipe", "pipe"], shell: launch.shell, windowsHide: true });
+  const child = spawn(launch.command, launch.args, { cwd: options.cwd, env, stdio: ["pipe", "pipe", "pipe"], shell: launch.shell, windowsHide: true });
   const terminate = () => {
-    child.stdin?.destroy();
-    if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+    child.stdin.destroy();
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
     if (process.platform === "win32") {
       const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
       execFile(taskkill, ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }, (error) => {
@@ -271,7 +289,7 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
     } else child.kill();
   };
   let stderrTail = "";
-  child.stderr!.on("data", (chunk: Buffer) => {
+  child.stderr.on("data", (chunk: Buffer) => {
     stderrTail = (stderrTail + chunk.toString()).slice(-2000);
   });
   const failed = new Promise<never>((_, reject) => {
@@ -286,10 +304,7 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
   });
   const wait = <T>(request: Promise<T>) => Promise.race([request, failed, aborted]);
 
-  const raw = acp.ndJsonStream(
-    Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
-    Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
-  );
+  const raw = byteStream(child);
   // Reopening a session replays its history as updates. The timeline is already saved, so those are dropped (`live`).
   // Claude's background task updates (AIR `async_task_*`) aren't in the ACP schema, so the SDK would reject them.
   // They are taken out of the stream here and handed over as they are.
@@ -299,10 +314,11 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
     readable: raw.readable.pipeThrough(
       new TransformStream<acp.AnyMessage, acp.AnyMessage>({
         transform(message, controller) {
-          const params = "method" in message && message.method === "session/update" ? (message.params as { update?: { sessionUpdate?: unknown } } | undefined) : undefined;
-          const kind = params?.update?.sessionUpdate;
-          if (typeof kind === "string" && kind.startsWith("async_task_")) {
-            if (live) options.onUpdate(params!.update as unknown as acp.SessionUpdate);
+          const params = "method" in message && message.method === "session/update" && isRecord(message.params) ? message.params : {};
+          const update = isRecord(params.update) ? params.update : {};
+          if (typeof update.sessionUpdate === "string" && update.sessionUpdate.startsWith("async_task_")) {
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- AIR updates aren't in ACP's schema; the engine reads them field by field
+            if (live) options.onUpdate(update as acp.SessionUpdate);
             return;
           }
           controller.enqueue(message);
@@ -337,20 +353,21 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
         // Compaction and notices arrive as their own updates, shown as plain notes, instead of a made-up tool call.
         // The AIR extension's async tasks: Claude reports background work (a server it started, a long build) with its
         // own start, progress and end, and takes a stop for it.
-        clientCapabilities: { elicitation: { form: {} }, session: { compaction: {}, notices: {} }, _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } } as acp.ClientCapabilities,
+        clientCapabilities: { elicitation: { form: {} }, session: { compaction: {}, notices: {} }, _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } },
         clientInfo: { name: "arcex", title: "Arcex", version: "0.1.0" },
       }),
     );
     const canHttp = init.agentCapabilities?.mcpCapabilities?.http === true;
     const mcpServers = options.mcpServers.filter((server) => !("type" in server && server.type === "http") || canHttp);
 
-    const canFolders = !!(init.agentCapabilities as { sessionCapabilities?: { additionalDirectories?: unknown } } | undefined)?.sessionCapabilities?.additionalDirectories;
-    const extra = canFolders && options.folders?.length ? { additionalDirectories: options.folders } : {};
+    const sessionCaps = init.agentCapabilities?.sessionCapabilities;
+    const canFolders = Boolean(sessionCaps?.additionalDirectories);
+    const extra = canFolders && (options.folders?.length ?? 0) > 0 ? { additionalDirectories: options.folders } : {};
     let sessionId: string | null = null;
     let models: ReturnType<typeof modelsOf> = null;
     let choices: AgentChoice[] = [];
     if (options.forkOf) {
-      const canFork = !!(init.agentCapabilities as { sessionCapabilities?: { fork?: unknown } } | undefined)?.sessionCapabilities?.fork;
+      const canFork = Boolean(sessionCaps && "fork" in sessionCaps && sessionCaps.fork);
       if (!canFork) throw new Error("this agent can't answer side questions yet");
       const forked = await wait((agent.request as (method: string, params: unknown) => Promise<acp.NewSessionResponse>)("session/fork", { sessionId: options.forkOf, cwd: options.cwd, mcpServers, ...extra }));
       sessionId = forked.sessionId;
@@ -372,15 +389,15 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
       // Claude keeps its task tools behind ToolSearch, so smaller models rarely find them. Arcex shows the task list
       // as the plan above the message box, so it asks for one. Agents that take ACP's system prompt (Claude, Codex)
       // get the note that way; older Claude adapters read it from _meta, and other agents ignore that field.
-      const standard = !!(init.agentCapabilities as { sessionCapabilities?: { systemPrompt?: unknown } } | undefined)?.sessionCapabilities?.systemPrompt;
+      const standard = Boolean(sessionCaps?.systemPrompt);
       const note = standard
-        ? { systemPrompt: { mode: "append", content: [{ type: "text", text: PLAN_NOTE }] } }
+        ? { systemPrompt: { mode: "append" as const, content: [{ type: "text" as const, text: PLAN_NOTE }] } }
         : { _meta: { systemPrompt: { append: PLAN_NOTE } } };
       let created: acp.NewSessionResponse;
       try {
-        created = await wait(agent.request("session/new", { cwd: options.cwd, mcpServers, ...extra, ...note } as acp.NewSessionRequest));
+        created = await wait(agent.request("session/new", { cwd: options.cwd, mcpServers, ...extra, ...note }));
       } catch (error) {
-        const code = error && typeof error === "object" && "code" in error ? (error as { code: unknown }).code : null;
+        const code = isRecord(error) ? error.code : null;
         const message = error instanceof Error ? error.message : String(error);
         if (code === -32000 || AUTH_FAILURE.test(message)) throw new SignInNeeded(interactiveMethods(init.authMethods));
         throw error;
@@ -410,10 +427,10 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
           });
           if (models.via === "set_model") {
             // The older call answers with nothing to check, so a success is the confirmation.
-            await Promise.race([(agent.request as (method: string, params: unknown) => Promise<unknown>)("session/set_model", { sessionId: id, modelId: value }), timeout]);
+            await Promise.race([(agent.request)("session/set_model", { sessionId: id, modelId: value }), timeout]);
           } else {
             const result = await Promise.race([agent.request("session/set_config_option", { sessionId: id, configId: models.configId, value }), timeout]);
-            const confirmed = result && typeof result === "object" ? modelsOf(result as Parameters<typeof modelsOf>[0]) : null;
+            const confirmed = isRecord(result) ? modelsOf(result) : null;
             if (confirmed?.current !== value) throw new Error("the agent did not confirm that model");
           }
           models.current = value;
@@ -433,8 +450,8 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
             timer = setTimeout(() => reject(new Error("the agent took too long to confirm the setting")), 10_000);
           });
           const result = await Promise.race([agent.request("session/set_config_option", { sessionId: id, configId: choiceId, value }), timeout]);
-          const next = choicesOf(result as { configOptions?: acp.SessionConfigOption[] });
-          if (next.length) choices = next;
+          const next = choicesOf(result);
+          if (next.length > 0) choices = next;
           else choice.current = value;
         } finally {
           clearTimeout(timer);
@@ -442,7 +459,7 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
       },
       noteChoices(update) {
         const next = choicesOf(update);
-        if (next.length) choices = next;
+        if (next.length > 0) choices = next;
       },
       get commands() {
         return commands;
@@ -454,21 +471,21 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
       },
       prompt: (blocks) => agent.request("session/prompt", { sessionId: id, prompt: blocks }),
       folders: canFolders,
-      steering: (init as { _meta?: { steering?: { supported?: unknown } } })._meta?.steering?.supported === true,
+      steering: isRecord(init._meta) && isRecord(init._meta.steering) && init._meta.steering.supported === true,
       async steer(blocks) {
-        const result = await (agent.request as (method: string, params: unknown) => Promise<unknown>)("_session/steering", {
+        const result = await (agent.request)("_session/steering", {
           sessionId: id,
           prompt: blocks,
           // Without this an idle agent would start a turn Arcex isn't tracking; this way it answers and Arcex sends it.
           _meta: { steering: { idleBehavior: "promptRequired" } },
         });
-        const outcome = result && typeof result === "object" ? (result as { outcome?: unknown }).outcome : null;
+        const outcome = isRecord(result) ? result.outcome : null;
         return outcome === "injected" ? "steered" : "later";
       },
       cancel: () => agent.notify("session/cancel", { sessionId: id }),
       async stopTask(taskId) {
-        const result = await (agent.request as (method: string, params: unknown) => Promise<unknown>)("_session/async_task/stop", { sessionId: id, asyncTaskId: taskId });
-        return !!result && typeof result === "object" && (result as { stopped?: unknown }).stopped !== false;
+        const result = await (agent.request)("_session/async_task/stop", { sessionId: id, asyncTaskId: taskId });
+        return isRecord(result) && result.stopped !== false;
       },
       close: () => {
         child.removeAllListeners("exit");
@@ -493,11 +510,8 @@ async function connectSession(options: Parameters<typeof startSession>[0], signa
 export async function signIn(agentId: string, settings: Settings, cwd: string, methodId: string): Promise<void> {
   const launch = await launchOf(agentId, settings);
   const child = spawn(launch.command, launch.args, { cwd, env: { ...scopedProviderEnv(agentId, settings, cwd), ...launch.env }, stdio: ["pipe", "pipe", "pipe"], shell: launch.shell, windowsHide: true });
-  const connection = acp.client().connect(acp.ndJsonStream(
-    Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
-    Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
-  ));
-  child.stderr!.resume();
+  const connection = acp.client().connect(byteStream(child));
+  child.stderr.resume();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const exited = new Promise<never>((_, reject) => {
     child.once("error", reject);
@@ -513,15 +527,15 @@ export async function signIn(agentId: string, settings: Settings, cwd: string, m
     await Promise.race([connection.agent.request("authenticate", { methodId }), exited, limit]);
   } catch (error) {
     if (providerFamily(agentId, settings) === "gemini" && error instanceof Error && /antigravity/i.test(error.message)) {
-      throw new Error("Google moved this account to Antigravity. Choose Antigravity in Arcex.");
+      throw new Error("Google moved this account to Antigravity. Choose Antigravity in Arcex.", { cause: error });
     }
     throw error;
   } finally {
     clearTimeout(timer);
     connection.close();
-    child.stdin?.destroy();
+    child.stdin.destroy();
     if (child.exitCode === null) {
-      if (process.platform === "win32" && child.pid) execFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }, () => {});
+      if (process.platform === "win32" && child.pid !== undefined) execFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }, () => {});
       else child.kill();
     }
   }

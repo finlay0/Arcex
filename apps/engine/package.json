@@ -15,7 +15,9 @@
     "@arcex/contracts": "workspace:*",
     "@lydell/node-pty": "1.2.0-beta.18",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@playwright/mcp": "0.0.86",
     "mdast-util-from-markdown": "2.1.0",
+    "open-computer-use": "1.1.6",
     "transcribe-cpp": "0.4.2",
     "ws": "8.22.2",
     "zod": "4.6.7"
@@ -24,6 +26,8 @@
     "@types/node": "26.6.6",
     "@types/ws": "^8.18.1",
     "esbuild": "0.28.2",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
   }

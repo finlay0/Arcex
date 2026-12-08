@@ -5,6 +5,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { Attachment } from "@arcex/contracts";
+import { z } from "zod";
+
+const Saved = z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.number(), image: z.boolean() }) satisfies z.ZodType<Attachment>;
 
 export const MAX_BYTES = 10 * 1024 * 1024;
 export const MAX_PER_MESSAGE = 10;
@@ -25,7 +28,9 @@ export function createAttachments(dataDir: string) {
 
   function get(id: unknown): Attachment {
     if (typeof id !== "string" || !ID.test(id) || !existsSync(metaOf(id))) throw new Error("an attached file is missing. Attach it again");
-    return JSON.parse(readFileSync(metaOf(id), "utf8")) as Attachment;
+    const saved = Saved.safeParse(JSON.parse(readFileSync(metaOf(id), "utf8")));
+    if (!saved.success) throw new Error("an attached file is damaged. Attach it again");
+    return saved.data;
   }
 
   return {
@@ -33,7 +38,7 @@ export function createAttachments(dataDir: string) {
     add(params: { name: unknown; mime: unknown; data: unknown }): Attachment {
       if (typeof params.data !== "string") throw new Error("the file could not be read");
       const bytes = Buffer.from(params.data, "base64");
-      if (!bytes.length) throw new Error("that file is empty");
+      if (bytes.length === 0) throw new Error("that file is empty");
       if (bytes.length > MAX_BYTES) throw new Error("files can be up to 10 MB");
       const name = (typeof params.name === "string" ? path.basename(params.name) : "").replace(/[\u0000-\u001f<>:"/\\|?*]/g, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 200) || "pasted file";
       const mime = typeof params.mime === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(params.mime) ? params.mime.toLowerCase() : "application/octet-stream";

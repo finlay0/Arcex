@@ -1,7 +1,8 @@
 import { mkdirSync, realpathSync } from "node:fs";
-import { exec, execFile } from "node:child_process";
 import path from "node:path";
 import type { NamedProvider, ProviderAccount, Settings } from "@arcex/contracts";
+import { isRecord } from "./steps.ts";
+import { cliLaunch, runFile } from "./run.ts";
 
 export function providerAccount(agentId: string, settings: Settings): ProviderAccount | undefined {
   return settings.providerAccounts?.find((account) => account.id === agentId);
@@ -44,29 +45,23 @@ export function scopedProviderEnv(agentId: string, settings: Settings, dataDir: 
 }
 
 /** Parse only vendor-reported sign-in status. No credential file is inspected by Arcex. */
-export function namedSignInStatus(provider: NamedProvider, executable: string, cwd: string, env: NodeJS.ProcessEnv): Promise<boolean | null> {
-  return new Promise((resolve) => {
-    const options = { cwd, env, timeout: 5000, windowsHide: true, maxBuffer: 256 * 1024 };
-    // Gemini CLI has no sign-in status command; its ACP session says whether it needs a sign-in.
-    if (provider === "gemini") return resolve(null);
-    const done = (error: (Error & { code?: string | number; killed?: boolean }) | null, stdout: string, stderr: string) => {
-      if (error?.killed || typeof error?.code === "string") return resolve(null);
-      if (provider === "codex") {
-        const output = stdout + stderr;
-        return resolve(!error && /logged in using chatgpt/i.test(output) ? true : /logged in|not logged in/i.test(output) ? false : null);
-      }
-      try {
-        const status = JSON.parse(stdout) as { loggedIn?: unknown; authMethod?: unknown; configDirectory?: unknown };
-        if (typeof status.configDirectory !== "string" || path.relative(status.configDirectory, env.CLAUDE_CONFIG_DIR!) !== "") return resolve(null);
-        resolve(status.loggedIn === true ? status.authMethod === "claude.ai" : status.loggedIn === false ? false : null);
-      } catch {
-        resolve(null);
-      }
-    };
-    if (process.platform === "win32" && /\.cmd$/i.test(executable)) {
-      exec('"%ARCEX_ACCOUNT_CLI%" login status', { ...options, env: { ...env, ARCEX_ACCOUNT_CLI: executable } }, done);
-    } else {
-      execFile(executable, provider === "claude" ? ["auth", "status"] : ["login", "status"], options, done);
-    }
-  });
+export async function namedSignInStatus(provider: NamedProvider, executable: string, cwd: string, env: NodeJS.ProcessEnv): Promise<boolean | null> {
+  // Gemini CLI has no sign-in status command; its ACP session says whether it needs a sign-in.
+  if (provider === "gemini") return null;
+  const launch = cliLaunch(executable, provider === "claude" ? ["auth", "status"] : ["login", "status"], env);
+  const ran = await runFile(launch.file, launch.args, { ...launch.options, cwd, timeout: 5000, maxBuffer: 256 * 1024 });
+  // Not started, or stopped on the time limit: unknown. A non-zero exit still says something.
+  if (typeof ran.code !== "number") return null;
+  if (provider === "codex") {
+    const output = ran.out + ran.err;
+    return ran.ok && /logged in using chatgpt/i.test(output) ? true : /logged in|not logged in/i.test(output) ? false : null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(ran.out);
+    const status = isRecord(parsed) ? parsed : {};
+    if (typeof status.configDirectory !== "string" || path.relative(status.configDirectory, env.CLAUDE_CONFIG_DIR ?? "") !== "") return null;
+    return status.loggedIn === true ? status.authMethod === "claude.ai" : status.loggedIn === false ? false : null;
+  } catch {
+    return null;
+  }
 }

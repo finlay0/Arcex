@@ -8,13 +8,22 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { claimWorkspace, openDb } from "./db.ts";
 import { createEngine } from "./engine.ts";
+import { errorCode, errorText } from "./inputs.ts";
+import { isRecord } from "./steps.ts";
+import { z } from "zod";
+import { parseRequest, type Params, type Request } from "@arcex/contracts";
 import { previewFile } from "./previews.ts";
 import { log } from "./diagnostics.ts";
 import { TOOLBOX } from "./toolbox.ts";
+import { BrowserRequest, ScheduleRun, SideRequest } from "./agentCalls.ts";
+import { sibling } from "./sibling.ts";
 import { createAccountClient } from "./account.ts";
 import { foreignPackage, otherEngine, tryWorkspaceLock } from "./dataGuard.ts";
 
 import { workspaceBackups } from "./backups.ts";
+
+/** What an open engine leaves for another start of Arcex: where it listens and the key it takes. */
+const Handoff = z.object({ pid: z.number(), port: z.number(), key: z.string() });
 
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../ide/dist");
 const argv = process.argv.slice(2);
@@ -33,18 +42,18 @@ if (sandbox) {
 async function handOffSchedule() {
   if (!scheduleRun || !existsSync(handoffFile)) return;
   try {
-    const open = JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number; port: number; key: string };
+    const open = Handoff.parse(JSON.parse(readFileSync(handoffFile, "utf8")));
     process.kill(open.pid, 0);
     const reply = await fetch(`http://127.0.0.1:${open.port}/schedule/run`, {
       method: "POST", headers: { "content-type": "application/json", "x-arcex-key": open.key },
       body: JSON.stringify({ id: scheduleRun }), redirect: "error", signal: AbortSignal.timeout(15_000),
     });
     if (!reply.ok) throw new Error(`the open engine did not accept the schedule (HTTP ${reply.status})`);
-    const accepted = await reply.json() as { result?: unknown } | null;
-    if (typeof accepted?.result !== "string" || !accepted.result) throw new Error("the open engine did not return a scheduled thread");
+    const accepted: unknown = await reply.json();
+    if (!isRecord(accepted) || typeof accepted.result !== "string" || !accepted.result) throw new Error("the open engine did not return a scheduled thread");
     process.exit(0);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = errorCode(error);
     if (code === "ESRCH" || code === "ENOENT") return;
     console.error("[engine] schedule handoff failed:", error instanceof Error ? error.message : "unknown error");
     process.exit(1);
@@ -87,7 +96,7 @@ const about = {
 mkdirSync(dataDir, { recursive: true });
 const toolboxFile = path.join(dataDir, "toolbox.json");
 writeFileSync(toolboxFile, JSON.stringify(TOOLBOX));
-const connector = { script: path.join(path.dirname(fileURLToPath(import.meta.url)), "connector.mjs"), toolboxFile };
+const connector = { script: fileURLToPath(sibling("connector")), toolboxFile };
 
 function vaultRequest(action: "read" | "write", token?: string | null) {
   return new Promise<string | null>((resolve, reject) => {
@@ -172,13 +181,17 @@ const account = createAccountClient(process.send ? {
   },
 });
 // Bootstrap RPCs must remain available while the workspace is locked.
-const accountHandlers = {
-  "account.status": () => account.status(),
-  "account.start": account.start,
-  "account.finish": account.finish,
-  "account.cancel": account.cancel,
-  "account.disconnect": () => account.disconnect(),
-};
+/** Account requests work before sign-in, so they skip the workspace. */
+async function accountRequest(request: Request): Promise<unknown> {
+  switch (request.method) {
+    case "account.status": return account.status();
+    case "account.start": return account.start(request.params);
+    case "account.finish": return account.finish(request.params);
+    case "account.cancel": return account.cancel();
+    case "account.disconnect": return account.disconnect();
+    default: throw new Error("unknown request");
+  }
+}
 const sessionClock = setInterval(() => void account.refreshLease(), 5000);
 sessionClock.unref();
 
@@ -193,15 +206,11 @@ let restoring: Promise<void> | undefined;
 const finishStartupRestore = () => restoring ??= backups.applyPending();
 let workspaceFailed = false;
 const workspaceError = "Arcex could not open this workspace.";
-async function backupRequest(method: string, params: unknown) {
+async function backupRequest(restore?: Params<"storage.restore">) {
   await account.requireAccount();
   if (closing) throw new Error("The workspace is closing.");
   await finishStartupRestore();
-  if (method === "storage.restore") {
-    const id = (params as { id?: unknown } | undefined)?.id;
-    if (id !== null && typeof id !== "string") throw new Error("Choose a listed Arcex backup.");
-    await backups.stage(id);
-  }
+  if (restore) await backups.stage(restore.id);
   return backups.list();
 }
 let opening: Promise<ReturnType<typeof createEngine>> | undefined;
@@ -253,7 +262,7 @@ async function openWorkspace() {
 }
 
 /** A connector call: the Browser tab, or a suggested side thread. */
-function agentRoute(request: IncomingMessage, response: import("node:http").ServerResponse, act: (body: Record<string, unknown>) => Promise<unknown>, secret = browserKey) {
+function agentRoute(request: IncomingMessage, response: import("node:http").ServerResponse, act: (body: unknown) => Promise<unknown>, secret = browserKey) {
   const reply = (status: number, body: unknown) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(body));
@@ -268,16 +277,15 @@ function agentRoute(request: IncomingMessage, response: import("node:http").Serv
     else chunks.push(chunk);
   });
   request.on("end", () => {
-    let body: Record<string, unknown>;
+    let body: unknown;
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (!body || typeof body !== "object") throw new Error();
     } catch {
       return reply(400, { error: "invalid request" });
     }
     Promise.resolve().then(() => act(body)).then(
       (result) => reply(200, { result }),
-      (error: unknown) => reply(400, { error: error instanceof Error ? error.message : String(error) }),
+      (error: unknown) => reply(400, { error: error instanceof z.ZodError ? z.prettifyError(error) : errorText(error) }),
     );
   });
 }
@@ -322,9 +330,9 @@ const server = createServer((request, response) => {
     response.writeHead(account.current() ? 204 : 401, { "cache-control": "no-store" }).end();
     return;
   }
-  if (pathname === "/agent/browser" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).browse(body.projectId, body.action, body.args));
-  if (pathname === "/schedule/run" && request.method === "POST") return agentRoute(request, response, async (body) => (await (await workspace()).runSchedule(String(body.id))).id, handoffKey);
-  if (pathname === "/agent/side" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).suggest(body.threadId, body.title, body.prompt));
+  if (pathname === "/agent/browser" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).browse(BrowserRequest.parse(body)));
+  if (pathname === "/schedule/run" && request.method === "POST") return agentRoute(request, response, async (body) => (await (await workspace()).runSchedule(ScheduleRun.parse(body).id)).id, handoffKey);
+  if (pathname === "/agent/side" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).suggest(SideRequest.parse(body)));
   const protectedAsset = /^\/(agent-icons|preview|project-icons|attachments)\//.test(pathname);
   if (protectedAsset && request.method === "GET") {
     if (!account.current()) return void response.writeHead(401, { "cache-control": "no-store" }).end("Sign in to Arcex to open this workspace.");
@@ -333,7 +341,7 @@ const server = createServer((request, response) => {
   const agentIcon = /^\/agent-icons\/([\w.-]{1,80})\.svg$/.exec(pathname);
   if (agentIcon && request.method === "GET") {
     // Directory icons are one-colour SVGs, used as masks. Served with a policy that blocks anything active in them.
-    void engine?.agentIcon(agentIcon[1]!).then((svg) => {
+    void engine?.agentIcon(agentIcon[1] ?? "").then((svg) => {
       if (!svg) return void response.writeHead(404).end("Not found");
       response.writeHead(200, { "content-type": "image/svg+xml", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "cache-control": "no-store" });
       response.end(svg);
@@ -341,11 +349,11 @@ const server = createServer((request, response) => {
     return;
   }
   const previewed = /^\/preview\/([\w-]{20,40})\//.exec(pathname);
-  if (previewed && request.method === "GET") return void servePreview(previewed[1]!, request, response);
+  if (previewed && request.method === "GET") return  servePreview(previewed[1] ?? "", request, response);
   const projectIcon = /^\/project-icons\/([0-9a-f-]{36})$/.exec(pathname);
   if (projectIcon && request.method === "GET") {
     // S12: a project's favicon. SVGs get a policy that keeps them a picture.
-    const icon = engine?.projectIcon(projectIcon[1]!);
+    const icon = engine?.projectIcon(projectIcon[1] ?? "");
     if (!icon) return void response.writeHead(404).end("Not found");
     response.writeHead(200, {
       "content-type": icon.mime, "x-content-type-options": "nosniff", "cache-control": "no-store",
@@ -356,7 +364,7 @@ const server = createServer((request, response) => {
   const attached = /^\/attachments\/([0-9a-f-]{36})$/.exec(pathname);
   if (attached && request.method === "GET") {
     // Thumbnails of images the user attached. Only plain image types are ever served.
-    const image = engine?.attachmentImage(attached[1]!);
+    const image = engine?.attachmentImage(attached[1] ?? "");
     if (!image) return void response.writeHead(404).end("Not found");
     response.writeHead(200, { "content-type": image.mime, "x-content-type-options": "nosniff", "cache-control": "no-store" });
     return void response.end(image.bytes);
@@ -393,20 +401,21 @@ wss.on("connection", (socket) => {
     }
     const { id } = message;
     if (typeof id !== "number" || typeof message.method !== "string") return;
-    const timeline = (message.method === "thread.timeline" || message.method === "thread.items")
-      ? message.params as { threadId?: unknown; snapshot?: unknown } | null | undefined : undefined;
-    if (typeof timeline?.threadId === "string" && message.method === "thread.timeline") legacy.delete(timeline.threadId);
-    const bootstrap = Object.hasOwn(accountHandlers, message.method)
-      ? accountHandlers[message.method as keyof typeof accountHandlers]
-      : undefined;
-    const method = message.method;
+    let request: Request;
+    try {
+      request = parseRequest(message.method, message.params);
+    } catch (error) {
+      return  socket.send(JSON.stringify({ id, error: errorText(error) }));
+    }
+    if (request.method === "thread.timeline") legacy.delete(request.params.threadId);
+    const bootstrap = request.method.startsWith("account.");
     let authorizedVersion = accessVersion;
-    const result = bootstrap
-      ? Promise.resolve().then<unknown>(() => bootstrap(message.params))
-      : method === "storage.backups" || method === "storage.restore" ? backupRequest(method, message.params)
+    const result = bootstrap ? accountRequest(request)
+      : request.method === "storage.backups" ? backupRequest()
+      : request.method === "storage.restore" ? backupRequest(request.params)
       : workspace().then((authorized) => {
         authorizedVersion = accessVersion;
-        return authorized.handle(method, message.params);
+        return authorized.run(request);
       });
     result.then(
       (result) => {
@@ -414,7 +423,7 @@ wss.on("connection", (socket) => {
           socket.send(JSON.stringify({ id, error: "Sign in to Arcex to open this workspace." }));
           return;
         }
-        if (message.method === "thread.items" && typeof timeline?.threadId === "string" && timeline.snapshot !== true) legacy.add(timeline.threadId);
+        if (request.method === "thread.items" && request.params.snapshot !== true) legacy.add(request.params.threadId);
         socket.send(JSON.stringify({ id, result }));
       },
       (error: unknown) => socket.send(JSON.stringify({ id, error: String(error instanceof Error ? error.message : error) })),
@@ -467,7 +476,8 @@ function shutdown() {
   backups.stop();
   engine?.close();
   try {
-    if ((JSON.parse(readFileSync(handoffFile, "utf8")) as { pid: number }).pid === process.pid) rmSync(handoffFile, { force: true });
+    const saved: unknown = JSON.parse(readFileSync(handoffFile, "utf8"));
+    if (isRecord(saved) && saved.pid === process.pid) rmSync(handoffFile, { force: true });
   } catch {
     // Already gone.
   }
