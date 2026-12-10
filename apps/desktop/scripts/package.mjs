@@ -123,6 +123,8 @@ const bundle = (entry, outfile) => esbuild.buildSync({
   nodePaths: [path.join(engineDir, "node_modules")],
 });
 bundle(path.join(repo, "apps", "engine", "src", "main.ts"), path.join(engineDir, "dist", "main.js"));
+// The Arcex browser extension, which Arcex copies to its data folder for the browser to load.
+cpSync(path.join(repo, "apps", "browser-extension"), path.join(engineDir, "browser-extension"), { recursive: true });
 bundle(path.join(repo, "apps", "engine", "src", "backupWorker.ts"), path.join(engineDir, "dist", "backupWorker.mjs"));
 bundle(path.join(repo, "apps", "engine", "src", "connector.ts"), path.join(engineDir, "dist", "connector.mjs"));
 bundle(path.join(repo, "apps", "engine", "src", "threadSearchWorker.ts"), path.join(engineDir, "dist", "threadSearchWorker.mjs"));

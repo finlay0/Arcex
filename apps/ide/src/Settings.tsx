@@ -1744,14 +1744,29 @@ function BuiltinTools({ settings, set, fail }: { settings: Prefs; set(change: Pa
   const computer = settings.computerUse ?? { on: false, pointer: false };
   const browsers = status?.browsers ?? [];
   const chosen = browsers.find((entry) => entry.id === browser.browser) ?? browsers.find((entry) => entry.isDefault) ?? browsers[0];
-  const pick = (id: BrowserKind, on = browser.on) => set({ yourBrowser: { on, browser: id } });
+  const pick = (id: BrowserKind, on = browser.on) => {
+    set({ yourBrowser: { on, browser: id } });
+    setTimeout(() => void load(), 400);
+  };
+  const connected = !!status?.extension.connected;
+  // The extension looks for Arcex every half minute; while it isn't connected yet, check along with it.
+  useEffect(() => {
+    if (!browser.on || connected) return;
+    const timer = setInterval(() => void load(), 5000);
+    return () => clearInterval(timer);
+  }, [browser.on, connected]);
+  const [shown, setShown] = useState<string | null>(null);
   return (
     <>
       <h3>Built in</h3>
       <div className="card">
-        <Row title="Your browser" hint={chosen
-          ? `Agents can work in your own ${chosen.name}, signed in as you: open pages, click, type and read them. The tabs they control sit in an "Arcex" group. Uses Microsoft's Playwright tools.`
-          : "Agents can work in your own Brave, Chrome or Edge. None of them is installed on this computer."}>
+        <Row title="Your browser" hint={!chosen
+          ? "Agents can work in Brave, Chrome or Edge. None of them is installed on this computer."
+          : !browser.on
+            ? `Agents can open pages, click, type and read them in ${chosen.name}. Works right away in an Arcex window; add the Arcex extension and they work in your own ${chosen.name}, signed in as you.`
+            : connected
+              ? `Agents work in your own ${chosen.name}, signed in as you, in tabs of their own in an "Arcex" group. Your tabs are never touched. Uses Microsoft's Playwright tools.`
+              : `Agents work in an Arcex window of ${chosen.name}, with a profile of its own: sign in to sites there once and they stay signed in. Uses Microsoft's Playwright tools.`}>
           <Switch label="Let agents use your browser" on={browser.on && !!chosen} onChange={(on) => chosen && pick(chosen.id, on)} />
         </Row>
         {browser.on && chosen && (
@@ -1761,12 +1776,17 @@ function BuiltinTools({ settings, set, fail }: { settings: Prefs; set(change: Pa
                 <Choice<BrowserKind> value={chosen.id} options={browsers.map((entry) => [entry.id, entry.isDefault ? `${entry.name} (default)` : entry.name])} onChange={(id) => pick(id)} />
               </Row>
             )}
-            <Row title={chosen.extension ? `Playwright Extension is in ${chosen.name}` : `Add the Playwright Extension to ${chosen.name}`}
-              hint={chosen.extension
-                ? "The first time an agent connects, the extension asks which tab it may use. Close the Arcex tab group to take control back."
-                : `One time: the extension is how agents reach ${chosen.name}. Click Add, then "Add to ${chosen.name}" on the page that opens. Arcex checks again when you come back.`}>
-              {chosen.extension ? <span className="qstate ok">Ready</span> : <button className="btn primary" onClick={() => void call("builtin.getExtension", { browser: chosen.id }).catch(fail)}>Add</button>}
-            </Row>
+            {connected ? (
+              <Row title={`Arcex extension is connected in ${chosen.name}`} hint={`Stop it any time from the Arcex button in ${chosen.name}'s toolbar, or close the Arcex tab group.`}>
+                <span className="qstate ok">Connected</span>
+              </Row>
+            ) : (
+              <Row title={`Use your own ${chosen.name} (optional)`} hint={shown
+                ? `In the ${chosen.name} page that opened: turn on Developer mode (top right), click "Load unpacked" and pick the Arcex folder that opened beside it. It connects by itself within half a minute. (Once Arcex is in the Chrome Web Store this becomes one click.)`
+                : `Add the Arcex extension to ${chosen.name} so agents use your real browser and sign-ins instead of an Arcex window.`}>
+                <button className="btn" onClick={() => void call("builtin.showExtension", { browser: chosen.id }).then(({ folder }) => setShown(folder)).catch(fail)}>{shown ? "Show again" : "Add the extension"}</button>
+              </Row>
+            )}
           </>
         )}
         <Row title="Computer use" hint={status && !status.computer.supported

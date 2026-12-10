@@ -389,8 +389,9 @@ export const Prefs = z.object({
 export type Settings = z.output<typeof Prefs> & { agents: AddedAgent[]; providerAccounts?: ProviderAccount[]; connectors: Connector[] };
 
 /** A browser on this computer that agents can work in, and whether the Playwright extension is in it yet. */
-export type BrowserFound = { id: BrowserKind; name: string; extension: boolean; isDefault: boolean };
-export type BuiltinStatus = { browsers: BrowserFound[]; extensionUrl: string; computer: { supported: boolean } };
+export type BrowserFound = { id: BrowserKind; name: string; isDefault: boolean };
+/** `extension.connected`: the Arcex extension is in the browser and connected, so agents use the real browser. */
+export type BuiltinStatus = { browsers: BrowserFound[]; extension: { connected: boolean }; computer: { supported: boolean } };
 
 /** When a schedule runs, in local time ("09:00"). `day` is 0 for Sunday to 6 for Saturday. */
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "choose a time, such as 09:00");
@@ -581,8 +582,8 @@ export const requests = {
   "settings.set": req(Prefs.partial()).returns<Settings>(),
   /** The browsers agents can work in and what the built-in browser and computer tools need. */
   "builtin.status": req(none).returns<BuiltinStatus>(),
-  /** Opens the Playwright extension's store page in the chosen browser, for the user to add it. */
-  "builtin.getExtension": req(z.object({ browser: BrowserKind })).returns<Ok>(),
+  /** On the user's click: shows the Arcex extension's folder and opens the browser's extensions page to load it. */
+  "builtin.showExtension": req(z.object({ browser: BrowserKind })).returns<{ folder: string }>(),
   /** C22: pause, resume or stop a thread's goal. */
   "thread.goal": req(z.object({ ...thread, action: z.enum(["pause", "resume", "stop"]) })).returns<Thread>(),
   "usage.report": req(z.object({ days: z.int().min(1).max(90).default(14) })).returns<UsageReport>(),

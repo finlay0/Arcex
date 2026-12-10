@@ -3,7 +3,7 @@ import { readdirSync, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { About, Project, Settings } from "@arcex/contracts";
-import { builtinStatus, openExtensionPage } from "./builtinTools.ts";
+import { builtinStatus, showExtension } from "./builtinTools.ts";
 import { cancelSignIn, codexSignIn, connectorAuth } from "./connectorAuth.ts";
 import { cleanConnector, MAX_CONNECTORS, testConnector } from "./connectors.ts";
 import type { Db } from "./db.ts";
@@ -106,8 +106,8 @@ export function workspaceHandlers(deps: Deps): WorkspaceHandlers {
     },
     "connectors.cancelSignIn": () => ok(cancelSignIn()),
 
-    "builtin.status": () => builtinStatus(),
-    "builtin.getExtension": (params) => ok(openExtensionPage(params.browser)),
+    "builtin.status": () => builtinStatus(settings(), about.dataDir),
+    "builtin.showExtension": (params) => showExtension(params.browser),
 
     "storage.get": () => storageReport(about.dataDir, inUse()),
     async "storage.clear"({ kind }) {

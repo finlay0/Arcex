@@ -1,19 +1,20 @@
 // Two built-in connectors, both open source and off until the user turns them on:
-// - Your browser: Microsoft's Playwright MCP in extension mode works in the user's own Brave, Chrome or Edge, with their
-//   sign-ins, through the "Playwright Extension" the user adds to that browser. Controlled tabs sit in an "Arcex" group.
+// - Your browser: Microsoft's Playwright MCP tools, connected through Arcex's browser relay (browserRelay.ts). With the
+//   Arcex extension in the user's Brave, Chrome or Edge, agents get tabs of their own there with the user's sign-ins;
+//   without it they get an Arcex window of that browser with a profile of its own, which needs nothing installed.
 // - Computer use: open-computer-use, an MIT re-creation of Codex's Computer Use. It drives apps through Windows UI
 //   Automation, so by default it never moves the real mouse or steals focus; `pointer` allows that fallback.
 import type * as acp from "@agentclientprotocol/sdk";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { cpSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { BrowserFound, BrowserKind, BuiltinStatus, Settings } from "@arcex/contracts";
+import { startBrowserRelay, type BrowserRelay } from "./browserRelay.ts";
 
 const require = createRequire(import.meta.url);
-const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm";
-const EXTENSION_URL = `https://chromewebstore.google.com/detail/playwright-extension/${EXTENSION_ID}`;
 const NAMES: Record<BrowserKind, string> = { brave: "Brave", chrome: "Chrome", edge: "Edge" };
 const PROG_IDS: Record<string, BrowserKind> = { BraveHTML: "brave", ChromeHTML: "chrome", MSEdgeHTM: "edge" };
 
@@ -36,15 +37,6 @@ function locations(kind: BrowserKind): { exe: string[]; userData: string } {
 
 const exeOf = (kind: BrowserKind) => locations(kind).exe.find((file) => existsSync(file)) ?? null;
 
-/** Whether the Playwright extension is in any profile. Only the extension's folder is looked for; nothing is read. */
-function hasExtension(userData: string): boolean {
-  try {
-    return readdirSync(userData).some((profile) => (profile === "Default" || /^Profile \d+$/.test(profile)) && existsSync(path.join(userData, profile, "Extensions", EXTENSION_ID)));
-  } catch {
-    return false;
-  }
-}
-
 function defaultBrowser(): Promise<BrowserKind | null> {
   if (process.platform !== "win32") return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -55,19 +47,73 @@ function defaultBrowser(): Promise<BrowserKind | null> {
   });
 }
 
-export async function builtinStatus(): Promise<BuiltinStatus> {
+let relay: BrowserRelay | null = null;
+let current: { settings: Settings; dataDir: string } | null = null;
+
+/** The browser a "Your browser" session uses: the one picked, or the default, or any installed. */
+function chosenBrowser(settings: Settings): BrowserKind | null {
+  const kinds = (["brave", "chrome", "edge"] as BrowserKind[]).filter((kind) => exeOf(kind));
+  const picked = settings.yourBrowser?.browser;
+  return picked && kinds.includes(picked) ? picked : kinds[0] ?? null;
+}
+
+/** The relay starts with the first use of "Your browser" (a session or the settings page) and runs while Arcex does. */
+function relayFor(settings: Settings, dataDir: string): BrowserRelay {
+  current = { settings, dataDir };
+  relay ??= startBrowserRelay({
+    dataDir,
+    enabled: () => current?.settings.yourBrowser?.on === true,
+    program: () => {
+      const kind = current ? chosenBrowser(current.settings) : null;
+      const exe = kind ? exeOf(kind) : null;
+      return kind && exe ? { exe, key: kind } : null;
+    },
+    log: (text) => console.error(text),
+  });
+  return relay;
+}
+
+/** The extension as shipped with Arcex: the repository's folder, or the installed app's copy next to the engine. */
+function extensionSource(): string | null {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const dir of [path.join(here, "..", "..", "browser-extension"), path.join(here, "..", "browser-extension")]) {
+    if (existsSync(path.join(dir, "manifest.json"))) return dir;
+  }
+  return null;
+}
+
+/**
+ * A copy of the extension the browser loads it from, kept current with Arcex. It sits in the user's home folder, not
+ * the data folder or the app's, so its path never changes between Arcex versions (a moved folder unloads it).
+ */
+export function extensionFolder(): string | null {
+  const source = extensionSource();
+  if (!source) return null;
+  const folder = path.join(os.homedir(), ".arcex", "browser-extension");
+  // A handful of small files: copied every time, so the browser always loads the version this Arcex ships.
+  cpSync(source, folder, { recursive: true, force: true });
+  return folder;
+}
+
+export async function builtinStatus(settings: Settings, dataDir: string): Promise<BuiltinStatus> {
   const preferred = await defaultBrowser();
   const browsers: BrowserFound[] = (["brave", "chrome", "edge"] as BrowserKind[])
     .filter((kind) => exeOf(kind))
-    .map((kind) => ({ id: kind, name: NAMES[kind], extension: hasExtension(locations(kind).userData), isDefault: kind === preferred }));
-  return { browsers, extensionUrl: EXTENSION_URL, computer: { supported: !!computerExe() } };
+    .map((kind) => ({ id: kind, name: NAMES[kind], isDefault: kind === preferred }));
+  const live = settings.yourBrowser?.on ? relayFor(settings, dataDir) : relay;
+  return { browsers, extension: { connected: live?.extensionConnected() ?? false }, computer: { supported: !!computerExe() } };
 }
 
-/** Opens the extension's store page in that browser, on the user's click. */
-export function openExtensionPage(kind: BrowserKind) {
+/** On the user's click: puts the extension's folder in view and opens the browser's extensions page to load it. */
+export function showExtension(kind: BrowserKind) {
   const exe = exeOf(kind);
   if (!exe) throw new Error(`${NAMES[kind]} isn't installed on this computer`);
-  spawn(exe, [EXTENSION_URL], { detached: true, stdio: "ignore", windowsHide: false }).unref();
+  const folder = extensionFolder();
+  if (!folder) throw new Error("This copy of Arcex doesn't include its browser extension");
+  spawn(exe, [`${kind === "edge" ? "edge" : kind === "brave" ? "brave" : "chrome"}://extensions/`], { detached: true, stdio: "ignore" }).unref();
+  if (process.platform === "win32") spawn("explorer.exe", [folder], { detached: true, stdio: "ignore" }).unref();
+  else spawn(process.platform === "darwin" ? "open" : "xdg-open", [folder], { detached: true, stdio: "ignore" }).unref();
+  return { folder };
 }
 
 function computerExe(): string | null {
@@ -86,16 +132,13 @@ function computerExe(): string | null {
 /** The servers for the built-in tools the user turned on, handed to every agent session. */
 export function builtinServers(settings: Settings, dataDir: string): acp.McpServer[] {
   const servers: acp.McpServer[] = [];
-  const browser = settings.yourBrowser;
-  const kind = browser?.on ? browser.browser : null;
-  const exe = kind ? exeOf(kind) : null;
-  // Without the extension the connect page never answers and the first browser step would wait for good.
-  if (kind && exe && hasExtension(locations(kind).userData)) {
+  if (settings.yourBrowser?.on && chosenBrowser(settings)) {
     const cli = path.join(path.dirname(require.resolve("@playwright/mcp/package.json")), "cli.js");
     servers.push({
       name: "arcex-browser",
       command: process.execPath,
-      args: [cli, "--extension", "--executable-path", exe, "--user-data-dir", locations(kind).userData, "--session-name", "Arcex", "--output-dir", path.join(dataDir, "browser-output")],
+      // Playwright connects only when the agent first uses the browser, so nothing opens until then.
+      args: [cli, "--cdp-endpoint", relayFor(settings, dataDir).endpoint, "--output-dir", path.join(dataDir, "browser-output")],
       env: process.versions.electron ? [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }] : [],
     });
   }

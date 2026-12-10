@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Arcex",
+  "version": "0.1.0",
+  "description": "Lets the agents in your Arcex app work in this browser: in their own tabs, with your sign-ins, only while you let them.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5PJ8fPPUdNO0MW3HGDEKubX6+QZ1nIwYXNiHos0dDLyQKHYO1v29bj8cD3A2ntaH7FdcC3ZVsjpoOYZYnUvUTCS1sM7is8mZ8f9Fr4KLRivnuYRY5ZMh99osRnNbzpICXc/DWEwILjAY0b0GD0VyVvmFqAMyfNR3G2uFuK23pb7+iSNsLoCsfm5kE1GZQ2kMUKL3JueeyQLXwkcMcs8rUDbON2aW1l4D+XyDOhMXX4ivnMoHziL7DxIzKcyDBcSMEApAxSeSdkWii/inSBnJA017RAJ1iOzpx+rPAtAzNE7O7jGQ31ws8H1xECPCDhDj8KmTdYHW9CumBlnt5ysr4wIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "alarms",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Arcex",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
