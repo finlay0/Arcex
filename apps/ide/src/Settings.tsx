@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { UsageReport, WorkspaceBackups } from "@arcex/contracts";
+import type { BuiltinStatus, BrowserKind, UsageReport, WorkspaceBackups } from "@arcex/contracts";
 import { ResetsPanel } from "./PlanUsage.tsx";
 import type { ClearableStorage, ConnectorAuth, ConnectorInput, ImportScan } from "@arcex/contracts";
 import type { RemoteTarget } from "./shared.tsx";
@@ -415,7 +415,7 @@ export function SettingsView(props: {
 
           {props.section === "import" && <BringOver openThread={props.openThread} fail={fail} />}
           {props.section === "machines" && <Machines fail={fail} />}
-          {props.section === "connectors" && <Connectors connectors={settings.connectors ?? []} projects={props.projects} start={props.projectId} fail={fail} />}
+          {props.section === "connectors" && <Connectors connectors={settings.connectors ?? []} projects={props.projects} start={props.projectId} fail={fail} builtin={<BuiltinTools settings={settings} set={set} fail={fail} />} />}
 
           {props.section === "projects" && (
             <>
@@ -1327,7 +1327,7 @@ const writePairs = (list: { name: string; value: string }[] | undefined, kind: "
   (list ?? []).map((pair) => (kind === "web" ? `${pair.name}: ${pair.value}` : `${pair.name}=${pair.value}`)).join("\n");
 
 /** MCP servers the user added. Agents get them when a session starts, in every project or in one. */
-function Connectors(props: { connectors: Connector[]; projects: Project[]; start: string | null; fail(error: unknown): void }) {
+function Connectors(props: { connectors: Connector[]; projects: Project[]; start: string | null; fail(error: unknown): void; builtin?: ReactNode }) {
   const [draft, setDraft] = useState<ConnectorDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [tests, setTests] = useState<Record<string, { busy?: boolean; tools?: string[]; error?: string }>>({});
@@ -1418,6 +1418,8 @@ function Connectors(props: { connectors: Connector[]; projects: Project[]; start
         Connectors give agents more tools, such as a database, a design file or an issue tracker, through MCP servers. Each agent starts or reaches them
         itself when a thread begins, so new threads pick up changes. Keys you enter stay on this computer.
       </p>
+      {props.builtin}
+      <h3>Added by you</h3>
       {(props.connectors.length > 0 || !draft) && <div className="card">
         {props.connectors.length === 0 && !draft && (
           <Row title="No connectors yet" hint="Add one with the command its instructions give, or its web address.">
@@ -1720,6 +1722,65 @@ function BringOver(props: { openThread(threadId: string): void; fail(error: unkn
           </div>
         ))}
       </div>
+    </>
+  );
+}
+
+/**
+ * Two connectors that come with Arcex, both open source and off until turned on: agents working in the user's own
+ * browser (Microsoft's Playwright tools, through its extension) and in apps on this computer (open-computer-use, built
+ * like Codex's Computer Use). Each agent gets them when a thread starts.
+ */
+function BuiltinTools({ settings, set, fail }: { settings: Prefs; set(change: Partial<Prefs>): void; fail(error: unknown): void }) {
+  const [status, setStatus] = useState<BuiltinStatus | null>(null);
+  const load = () => call("builtin.status", {}).then(setStatus).catch(() => {});
+  useEffect(() => {
+    void load();
+    const again = () => void load();
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, []);
+  const browser = settings.yourBrowser ?? { on: false, browser: null };
+  const computer = settings.computerUse ?? { on: false, pointer: false };
+  const browsers = status?.browsers ?? [];
+  const chosen = browsers.find((entry) => entry.id === browser.browser) ?? browsers.find((entry) => entry.isDefault) ?? browsers[0];
+  const pick = (id: BrowserKind, on = browser.on) => set({ yourBrowser: { on, browser: id } });
+  return (
+    <>
+      <h3>Built in</h3>
+      <div className="card">
+        <Row title="Your browser" hint={chosen
+          ? `Agents can work in your own ${chosen.name}, signed in as you: open pages, click, type and read them. The tabs they control sit in an "Arcex" group. Uses Microsoft's Playwright tools.`
+          : "Agents can work in your own Brave, Chrome or Edge. None of them is installed on this computer."}>
+          <Switch label="Let agents use your browser" on={browser.on && !!chosen} onChange={(on) => chosen && pick(chosen.id, on)} />
+        </Row>
+        {browser.on && chosen && (
+          <>
+            {browsers.length > 1 && (
+              <Row title="Which browser" hint="Your default browser is picked first.">
+                <Choice<BrowserKind> value={chosen.id} options={browsers.map((entry) => [entry.id, entry.isDefault ? `${entry.name} (default)` : entry.name])} onChange={(id) => pick(id)} />
+              </Row>
+            )}
+            <Row title={chosen.extension ? `Playwright Extension is in ${chosen.name}` : `Add the Playwright Extension to ${chosen.name}`}
+              hint={chosen.extension
+                ? "The first time an agent connects, the extension asks which tab it may use. Close the Arcex tab group to take control back."
+                : `One time: the extension is how agents reach ${chosen.name}. Click Add, then "Add to ${chosen.name}" on the page that opens. Arcex checks again when you come back.`}>
+              {chosen.extension ? <span className="qstate ok">Ready</span> : <button className="btn primary" onClick={() => void call("builtin.getExtension", { browser: chosen.id }).catch(fail)}>Add</button>}
+            </Row>
+          </>
+        )}
+        <Row title="Computer use" hint={status && !status.computer.supported
+          ? "Not available on this computer yet."
+          : "Agents can use the apps on this computer: see a window, click, type and scroll, like Codex. It works through Windows' accessibility, so it doesn't move your mouse or take over your screen. Uses open-computer-use."}>
+          <Switch label="Let agents use apps on this computer" on={computer.on} onChange={(on) => set({ computerUse: { ...computer, on } })} />
+        </Row>
+        {computer.on && (
+          <Row title="Let it move the mouse when an app needs it" hint="Some apps only answer to a real click or key press. With this on, the agent may move your pointer and bring a window to the front while it works.">
+            <Switch label="Let computer use move the mouse" on={computer.pointer} onChange={(pointer) => set({ computerUse: { ...computer, pointer } })} />
+          </Row>
+        )}
+      </div>
+      <p className="sdesc">Changes reach new threads. Agents work with full access, so they use these without asking each time.</p>
     </>
   );
 }

@@ -117,9 +117,35 @@ const OTHER_STEPS = new Map([
   ["think", "Thought it through"],
 ]);
 
+/** The built-in "Your browser" connector (Playwright, in the user's own browser) and computer use (open-computer-use). */
+const YOUR_BROWSER_STEPS = new Map([
+  ["browser_navigate", "Opened a page in your browser"],
+  ["browser_navigate_back", "Went back a page in your browser"],
+  ["browser_snapshot", "Looked at a page in your browser"],
+  ["browser_take_screenshot", "Took a screenshot in your browser"],
+  ["browser_click", "Clicked in your browser"],
+  ["browser_type", "Typed in your browser"],
+  ["browser_fill_form", "Filled in a form in your browser"],
+  ["browser_press_key", "Pressed a key in your browser"],
+  ["browser_tabs", "Looked at your browser's tabs"],
+]);
+const COMPUTER_STEPS = new Map([
+  ["list_apps", "Looked at the apps on your computer"],
+  ["get_app_state", "Looked at an app on your computer"],
+  ["click", "Clicked in an app on your computer"],
+  ["type_text", "Typed in an app on your computer"],
+  ["set_value", "Filled in a field on your computer"],
+  ["press_key", "Pressed a key on your computer"],
+  ["scroll", "Scrolled in an app on your computer"],
+  ["drag", "Dragged in an app on your computer"],
+  ["perform_secondary_action", "Used an app on your computer"],
+]);
+
 /** Tools reached through a connector arrive with machine names: mcp__arcex__search_toolbox, or Codex's mcp.<server>.<tool>. */
 function connectorStep(title: string) {
   if (title.includes("suggest_side_thread")) return "Suggested a side thread";
+  const builtin = /^mcp(?:__|\.)arcex-(browser|computer)(?:__|\.)(\w+)/.exec(title);
+  if (builtin) return builtin[1] === "browser" ? YOUR_BROWSER_STEPS.get(builtin[2]!) ?? "Worked in your browser" : COMPUTER_STEPS.get(builtin[2]!) ?? "Used an app on your computer";
   const browserStep = BROWSER_STEPS.get(/browser_[a-z]+/.exec(title)?.[0] ?? "");
   if (browserStep !== undefined) return browserStep;
   const server = (/^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(title) ?? /^mcp\.([\w-]+)\.(.+)$/.exec(title))?.[1];

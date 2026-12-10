@@ -89,7 +89,8 @@ export function builtinServers(settings: Settings, dataDir: string): acp.McpServ
   const browser = settings.yourBrowser;
   const kind = browser?.on ? browser.browser : null;
   const exe = kind ? exeOf(kind) : null;
-  if (kind && exe) {
+  // Without the extension the connect page never answers and the first browser step would wait for good.
+  if (kind && exe && hasExtension(locations(kind).userData)) {
     const cli = path.join(path.dirname(require.resolve("@playwright/mcp/package.json")), "cli.js");
     servers.push({
       name: "arcex-browser",

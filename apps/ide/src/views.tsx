@@ -395,11 +395,15 @@ function TurnView({ thread, turn, live, last, preview, actions, edit }: { thread
         <div className="live">
           <Loader work={!!running} />
           <span>{thread.state === "stopping" ? "Stopping…" : runningLabel ?? (thinking ? "Thinking" : stateLabel(thread)) ?? "Working"}</span>
+          {builtinIn(running) && <span className="usingyours" title="Stop the thread any time to take back control">{builtinIn(running) === "browser" ? "Using your browser" : "Using your computer"}</span>}
         </div>
       )}
     </>
   );
 }
+
+/** Whether a step is the agent working in the user's own browser or apps, through Arcex's built-in connectors. */
+const builtinIn = (step: Step | undefined) => (/^mcp(?:__|\.)arcex-(browser|computer)\b/.exec(step?.detail ?? "")?.[1] as "browser" | "computer" | undefined);
 
 function AskButtons({ thread, item, actions }: { thread: Thread; item: Ask; actions: Actions }) {
   return (

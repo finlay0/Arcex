@@ -102,7 +102,9 @@ function prune(root) {
 
 // Every script the installed app runs becomes one file: the engine, its connector and both agent adapters. Thousands of
 // small package files are what made installing (and so updating) slow. Only packages with native parts stay as folders.
-const KEEP = ["@lydell", "transcribe-cpp", "@transcribe-cpp", "koffi"];
+// The built-in browser and computer tools run as their own programs: Playwright's (loaded from its own files) and
+// open-computer-use's native runtime, of which only this system's build is kept.
+const KEEP = ["@lydell", "transcribe-cpp", "@transcribe-cpp", "koffi", "@playwright", "playwright", "playwright-core", "open-computer-use"];
 const esbuild = createRequire(path.join(repo, "apps", "engine", "package.json"))("esbuild");
 // Packages written for CommonJS expect require, __filename and __dirname, which an ES module bundle lacks. The file names
 // get their own identifiers (some packages declare a __dirname of their own); `define` points the undeclared uses at them.
@@ -131,6 +133,11 @@ for (const pkg of ["@agentclientprotocol/claude-agent-acp", "@agentclientprotoco
 }
 for (const entry of readdirSync(path.join(engineDir, "node_modules"))) {
   if (!KEEP.includes(entry)) rmSync(path.join(engineDir, "node_modules", entry), { recursive: true, force: true });
+}
+{
+  const dist = path.join(engineDir, "node_modules", "open-computer-use", "dist");
+  const own = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "Open Computer Use.app" : "linux";
+  if (existsSync(dist)) for (const entry of readdirSync(dist)) if (entry !== own) rmSync(path.join(dist, entry), { recursive: true, force: true });
 }
 
 const version = JSON.parse(readFileSync(path.join(desktop, "package.json"), "utf8")).version;
