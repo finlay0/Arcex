@@ -436,6 +436,8 @@ Historical implementation notes and test evidence follow. A log entry alone does
 
 ## December 11, 2026 · Private phone companion (S10)
 
+Private alerts are opt-in for the visible page only. They show generic state changes, stop on reload or lost access, and never request system notification permission.
+
 The companion is off by default. In Settings → General → Phone companion, share one chat with one phone. Keep the desktop awake, signed in and running. The phone sees status, agent, queue count, up to 20 filenames from a recent change report and eligible permission cards. It can stop the current turn or queue a message. Queued prompts use plan allowance with full access. Only explicit one-time options on a single current native request with bounded details are offered. Plan approvals and forms stay on desktop.
 
 **Private setup**
