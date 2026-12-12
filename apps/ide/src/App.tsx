@@ -104,6 +104,68 @@ function ProjectIcon({ id }: { id: string }) {
 type SidebarFilter = { show: "all" | "working" | "needs" | "unread"; onlyProject: boolean };
 const FILTER_NAMES: Record<SidebarFilter["show"], string> = { all: "All threads", working: "Working", needs: "Needs you", unread: "Unread" };
 
+type Edge = "sidebar" | "panel";
+
+function measurements() {
+  const width = window.innerWidth;
+  const saved = (key: string, fallback: number) => parseFloat(document.documentElement.style.getPropertyValue(key)) || fallback;
+  return { width, side: saved("--side-w", 264), rail: saved("--panel-w", Math.max(300, Math.min(348, width * .26))) };
+}
+
+// Preferred widths and visibility survive temporary collapses at high interface zoom.
+function useLayout(details: boolean, hasProject: boolean) {
+  const [size, measure] = useState(measurements);
+  const [preferSide, showSide] = useState(true);
+  const [preferRail, showRail] = useState<boolean | null>(null);
+  const [recent, setRecent] = useState<Edge>("sidebar");
+  const [drawer, setDrawer] = useState<Edge | null>(null);
+  const [sheet, setSheet] = useState<HTMLElement | null>(null);
+  const [sheetWidth, setSheetWidth] = useState(0);
+  useLayoutEffect(() => {
+    const read = () => measure(measurements());
+    window.addEventListener("resize", read);
+    const observer = new MutationObserver(read);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    return () => { observer.disconnect(); window.removeEventListener("resize", read); };
+  }, []);
+  useLayoutEffect(() => {
+    if (!sheet) return;
+    const read = () => setSheetWidth(sheet.clientWidth);
+    const observer = new ResizeObserver(read);
+    observer.observe(sheet);
+    read();
+    return () => observer.disconnect();
+  }, [sheet]);
+  const sideFits = size.width >= 720 && size.width >= size.side + 452;
+  const railFits = size.width >= 940 && size.width >= size.rail + 452;
+  const both = size.width >= 940 && size.width >= size.side + size.rail + 440;
+  const rail = hasProject && (preferRail ?? details);
+  const sideDock = sideFits && preferSide && (both || !rail || !railFits || recent === "sidebar");
+  const railDock = railFits && rail && (both || !preferSide || !sideFits || recent === "panel");
+  const overlay = drawer === "sidebar" && !sideFits ? drawer : drawer === "panel" && hasProject && !railFits ? drawer : null;
+  useLayoutEffect(() => { if (drawer && !overlay) setDrawer(null); }, [drawer, overlay]);
+  useLayoutEffect(() => {
+    if (!overlay) return;
+    const previous = document.activeElement;
+    const root = document.querySelector<HTMLElement>(`.app .${overlay}`);
+    root?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus({ preventScroll: true }); };
+  }, [overlay]);
+  const set = (edge: Edge, open: boolean) => {
+    const fits = edge === "sidebar" ? sideFits : railFits;
+    setDrawer(!fits && open ? edge : null);
+    if (!fits) return;
+    if (open) setRecent(edge);
+    if (edge === "sidebar") showSide(open);
+    else showRail(open);
+  };
+  return {
+    sidebar: sideDock || overlay === "sidebar", panelOpen: railDock || overlay === "panel",
+    setSidebar: (open: boolean) => set("sidebar", open), setPanel: (open: boolean) => set("panel", open),
+    drawer: overlay, dismiss: () => setDrawer(null), setSheet, sheetWidth, setRecent,
+  };
+}
+
 export function App() {
   const store = useStore();
   const settings = store.settings;
@@ -112,15 +174,19 @@ export function App() {
   const [screen, setScreenRaw] = useState<Screen>({ kind: "thread", threadId: null });
   const [last, setLast] = useState<Screen>({ kind: "thread", threadId: null });
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(JSON.parse(remembered("arcex:expanded") ?? "[]") as string[]));
-  const [sidebar, setSidebar] = useState(true);
-  const [panel, setPanel] = useState<boolean | null>(null);
+  const layout = useLayout(settings?.showDetails ?? true, screen.kind === "thread" && store.projects.length > 0);
+  const { sidebar, panelOpen, setSidebar, setPanel, drawer, sheetWidth } = layout;
+  const currentLayout = useRef(layout);
+  currentLayout.current = layout;
+  const [pairedActive, setPairedActive] = useState(false);
+  const [pinReview, setPinReview] = useState(false);
   const [tab, setTab] = useState<PanelTab>("details");
   // What the sheet shows for the open project: the conversation, its changes, or its files.
   const [sheetTab, setSheetTab] = useState<SheetTab>("chat");
   // "Open preview" in a turn shows the project's running app in the side panel.
   useEffect(() => {
     const show = () => {
-      setPanel(true);
+      currentLayout.current.setPanel(true);
       setTab("browser");
     };
     window.addEventListener(OPEN_PREVIEW, show);
@@ -137,7 +203,7 @@ export function App() {
     const show = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; line: number | null }>).detail;
       if (!detail?.path) return;
-      setPanel(true);
+      currentLayout.current.setPanel(true);
       setTab("details");
       setOpenFile({ path: detail.path, line: detail.line, nonce: Date.now() });
     };
@@ -262,12 +328,13 @@ export function App() {
   const overlay = screen.kind === "settings" || screen.kind === "toolbox" || screen.kind === "plugins" || screen.kind === "plan-usage";
   // When an agent uses the browser of the project on screen, show it so the user can watch.
   useEffect(() => {
-    if (!store.browse || store.browse.projectId !== projectId) return;
+    if (!store.browse || store.browse.projectId !== projectId || window.innerWidth < 940) return;
     setPanel(true);
     setTab("browser");
   }, [store.browse]);
   /** Moves to a screen, remembering where to return after leaving an overlay. */
   const setScreen = (next: Screen) => {
+    layout.dismiss();
     if (screen.kind === "thread" || screen.kind === "new-project") setLast(screen);
     setScreenRaw(next);
   };
@@ -277,6 +344,8 @@ export function App() {
   const thread = screen.kind === "thread" ? live.find((t) => t.id === screen.threadId) ?? null : null;
   const project = store.projects.find((p) => p.id === (thread?.projectId ?? projectId)) ?? null;
   // When each thread was last looked at. A thread that moved on since, while the user was elsewhere, shows a dot.
+  const splitThread = screen.kind === "thread" && split && split !== thread?.id ? live.find((t) => t.id === split) ?? null : null;
+  const activeThread = pairedActive && splitThread ? splitThread : thread;
   const [seen, setSeen] = useState<Record<string, number>>(() => {
     try {
       return JSON.parse(remembered("arcex:seen") ?? "null") ?? {};
@@ -291,8 +360,15 @@ export function App() {
     }
   }, [store.threads.length > 0]);
   useEffect(() => {
-    if (thread && (seen[thread.id] ?? 0) < thread.updatedAt) setSeen((current) => ({ ...current, [thread.id]: thread.updatedAt }));
-  }, [thread?.id, thread?.updatedAt]);
+    const mark = () => {
+      if (activeThread && document.hasFocus() && sheetTab === "chat" && (seen[activeThread.id] ?? 0) < activeThread.updatedAt) {
+        setSeen((current) => ({ ...current, [activeThread.id]: activeThread.updatedAt }));
+      }
+    };
+    mark();
+    window.addEventListener("focus", mark);
+    return () => window.removeEventListener("focus", mark);
+  }, [activeThread?.id, activeThread?.updatedAt, sheetTab]);
   useEffect(() => {
     try {
       const known = new Set(store.threads.map((t) => t.id));
@@ -301,15 +377,22 @@ export function App() {
       // Not saved; dots may come back after a restart.
     }
   }, [seen]);
-  const unread = (t: Thread) => t.id !== thread?.id && !busy(t) && t.state !== "needs_you" && t.updatedAt > (seen[t.id] ?? Infinity);
+  const hasHistory = Object.keys(seen).length > 0;
+  const unread = (t: Thread) => t.id !== activeThread?.id && !busy(t) && t.state !== "needs_you" && t.updatedAt > (seen[t.id] ?? (hasHistory ? 0 : Infinity));
   const passes = (t: Thread) =>
     filter.show === "all" ? true
     : filter.show === "working" ? busy(t) && t.state !== "needs_you"
     : filter.show === "needs" ? t.state === "needs_you"
     : unread(t);
   const filtering = filter.show !== "all";
+  const returning = live.filter((item) => (!filter.onlyProject || item.projectId === project?.id) &&
+    (item.state === "needs_you" || unread(item))).sort((a, b) => b.updatedAt - a.updatedAt);
+  const groups = [
+    { label: "Decisions", action: "Respond", items: returning.filter((item) => item.state === "needs_you") },
+    { label: "Failures", action: "Inspect", items: returning.filter((item) => item.state === "failed" || item.state === "interrupted") },
+    { label: "Ready to review", action: "Review", items: returning.filter((item) => item.state === "idle") },
+  ].filter((group) => group.items.length);
   const threads = useMemo(() => live.filter((t) => t.projectId === project?.id), [live, project?.id]);
-  const splitThread = screen.kind === "thread" && split && split !== thread?.id ? live.find((t) => t.id === split) ?? null : null;
   useEffect(() => {
     showTimelines(thread?.id, splitThread?.id);
   }, [thread?.id, splitThread?.id, store.status]);
@@ -332,7 +415,9 @@ export function App() {
     return () => window.removeEventListener(OPEN_THREAD, show);
   }, [store.threads]);
   const view: Screen = store.projects.length === 0 && screen.kind === "thread" ? { kind: "new-project" } : screen;
-  const panelOpen = panel ?? settings?.showDetails ?? true;
+  const compactPair = !!splitThread && sheetWidth < 880;
+  const beside = pinReview && sheetWidth >= 880 && !splitThread && sheetTab !== "chat";
+  useEffect(() => setPairedActive(false), [thread?.id, splitThread?.id]);
   const preferred = status?.find((agent) => agent.id === settings?.defaultProvider);
   const namedDefault = store.agents.some((agent) => agent.id === settings?.defaultProvider && agent.providerFamily);
   const alternative = !namedDefault && preferred && (!preferred.installed || preferred.signedIn === false)
@@ -426,8 +511,6 @@ export function App() {
   screenRef.current = setScreen;
   const terminalOn = useRef(false);
   terminalOn.current = settings?.terminal ?? false;
-  const detailsDefault = useRef(settings?.showDetails ?? true);
-  detailsDefault.current = settings?.showDetails ?? true;
   // Alt+Up and Alt+Down step through threads in sidebar order: projects as listed, pinned first, then newest.
   // Ctrl+Shift+T opens the thread you last left, archived or not.
   const reopenRef = useRef(() => {});
@@ -453,6 +536,11 @@ export function App() {
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      const layout = currentLayout.current;
+      if (event.key === "Escape" && layout.drawer && !document.querySelector(".mpop, .menu, .palette")) {
+        layout.dismiss();
+        return;
+      }
       if (event.key === "Escape" && overlayRef.current && !document.querySelector(".mpop, .menu, .palette")) return backRef.current();
       // X6: shortcuts come from the keymap, which the user can change. A shortcut being recorded is left alone.
       if (document.querySelector(".keyrecord")) return;
@@ -462,19 +550,19 @@ export function App() {
         if (document.querySelector(".mpop, .menu, .palette")) return;
         stepThread.current(action === "prevThread" ? -1 : 1);
       }
-      else if (action === "sidebar") setSidebar((open) => !open);
-      else if (action === "panel") setPanel((open) => !(open ?? detailsDefault.current));
+      else if (action === "sidebar") layout.setSidebar(!layout.sidebar);
+      else if (action === "panel") layout.setPanel(!layout.panelOpen);
       else if (action === "newThread") screenRef.current({ kind: "thread", threadId: null });
       else if (action === "settings") screenRef.current({ kind: "settings", section: "general" });
       else if (action === "palette") setPalette((open) => !open);
       else if (action === "shortcuts") screenRef.current({ kind: "settings", section: "shortcuts" });
-      else if (action === "focusBox") (document.querySelector(".composer textarea") as HTMLTextAreaElement | null)?.focus();
+      else if (action === "focusBox") document.querySelector<HTMLTextAreaElement>(".pane.active .composer textarea, .single .composer textarea")?.focus();
       else if (action === "reopen") reopenRef.current();
       else if (action === "searchFiles") setFileSearch(true);
       else if (action === "snip") void snipToDraft();
       else if (action === "terminal") {
         if (!terminalOn.current) return;
-        setPanel(true);
+        layout.setPanel(true);
         setTab("terminal");
       }
       event.preventDefault();
@@ -564,6 +652,7 @@ export function App() {
     answer: (id, itemId, optionId) => call("ask.answer", { threadId: id, itemId, optionId }).catch(fail),
   };
   const openThread = (t: Thread) => {
+    setPairedActive(false);
     setProjectId(t.projectId);
     setExpanded((open) => new Set(open).add(t.projectId));
     setSheetTab("chat");
@@ -756,6 +845,7 @@ export function App() {
   const needle = query.trim().toLowerCase();
   const place: Place | null = view.kind === "thread" || view.kind === "new-project" ? "threads" : view.kind === "schedules" ? "schedules" : view.kind === "plugins" ? "plugins" : view.kind === "toolbox" ? "tools" : view.kind === "plan-usage" ? "usage" : null;
   const go = (to: Place) => {
+    layout.dismiss();
     if (to === "threads") {
       setSheetTab("chat");
       if (place !== "threads") setScreenRaw(last.kind === "thread" || last.kind === "new-project" ? last : { kind: "thread", threadId: null });
@@ -763,7 +853,7 @@ export function App() {
   };
 
   return (
-    <div className={["app", window.arcex && "desktop", window.arcex?.platform === "darwin" && "mac", !sidebar && "noside"].filter(Boolean).join(" ")}>
+    <div className={["app", window.arcex && "desktop", window.arcex?.platform === "darwin" && "mac", (!sidebar || drawer === "sidebar") && "noside", drawer && `drawer-${drawer}`].filter(Boolean).join(" ")}>
       <div style={{ position: "absolute", width: 0, height: 0 }} dangerouslySetInnerHTML={{ __html: sprite }} />
       <div className="sronly" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
 
@@ -783,8 +873,10 @@ export function App() {
         findKey={shown(keys.palette)}
         settings={() => setScreen({ kind: "settings", section: "general" })}
       />
-      <aside className={sidebar ? "sidebar" : "sidebar shut"}>
+      {drawer && <button className="drawer-shade" tabIndex={-1} aria-label="Close overlay" onClick={layout.dismiss} />}
+      <aside inert={drawer === "panel"} onPointerDown={() => layout.setRecent("sidebar")} className={sidebar ? "sidebar" : "sidebar shut"}>
         <div className="sidetop">
+          {drawer === "sidebar" && <button className="icon" aria-label="Close navigation" onClick={layout.dismiss}><Icon name="x" /></button>}
           <button className="newbtn" onClick={() => newThreadIn(null)}>
             <Icon name="plus" /> New thread <kbd>{shown(keys.newThread)}</kbd>
           </button>
@@ -807,6 +899,29 @@ export function App() {
             void addDroppedFolders([...event.dataTransfer.files]);
           }}
         >
+          <nav className="drawer-places" aria-label="Places">
+            {(["threads", "schedules", "tools", "plugins", "usage"] as const).map((id) => (
+              <button key={id} aria-current={place === id ? "page" : undefined} onClick={() => go(id)}>{id === "tools" ? "Toolbox" : id}</button>
+            ))}
+          </nav>
+          {!!groups.length && (
+            <details className="returning" open={groups[0]?.label === "Decisions"}>
+              <summary>While you were away <span>{groups.reduce((count, group) => count + group.items.length, 0)}</span></summary>
+              <small className="trunc">{store.about.machine?.host ?? window.arcex?.remote ?? "This computer"} · {store.account?.handle}</small>
+              {groups.map((group) => (
+                <section key={group.label}>
+                  <h3>{group.label}</h3>
+                  {group.items.map((item) => (
+                    <button key={item.id} onClick={() => openThread(item)} title={item.title}>
+                      <span className={dotClass(item) ?? "dot unread"} />
+                      <span className="trunc">{item.title}</span>
+                      <small className="trunc">{nameOf(item.provider)} · {group.action}</small>
+                    </button>
+                  ))}
+                </section>
+              ))}
+            </details>
+          )}
           <div className="label heading">
             <span className="trunc">{filtering || filter.onlyProject ? `Projects · ${[filter.onlyProject ? "this one" : "", filtering ? FILTER_NAMES[filter.show].toLowerCase() : ""].filter(Boolean).join(", ")}` : "Projects"}</span>
             <span className="headtools">
@@ -945,8 +1060,10 @@ export function App() {
         </div>
       </aside>
 
-      <section className="main">
-        <div className="sheet">
+      <section className="main" inert={drawer === "sidebar"} onPointerDown={(event) => {
+        if ((event.target as Element).closest(".panel")) layout.setRecent("panel");
+      }}>
+        <div className="sheet" ref={layout.setSheet} inert={drawer === "panel"}>
         <header className="top">
           {overlay && (
             <button className="backbtn" onClick={back}>
@@ -967,7 +1084,9 @@ export function App() {
           <span className="fill" />
           {project && view.kind === "thread" && <SheetTabs project={project} tab={sheetTab} setTab={setSheetTab} watch={threads.map((t) => `${t.id}:${t.state}`).join()} />}
           <span className="fill" />
-          {thread && stateLabel(thread) && <span className="tag live" role="status">{stateLabel(thread)}</span>}
+          {project && view.kind === "thread" && !splitThread && sheetTab !== "chat" && sheetWidth >= 880 &&
+            <button className="icon pin-review" aria-pressed={pinReview} aria-label="Pin beside chat" title={pinReview ? "Show review on its own" : "Pin beside chat"} onClick={() => setPinReview(!pinReview)}><Icon name="pin" /></button>}
+          {thread && <span className={stateLabel(thread) ? "tag live" : "tag idle"} role="status">{stateLabel(thread) ?? "Idle"}</span>}
           {thread && (
             <span className="tag">
               {nameOf(thread.provider)}
@@ -1097,11 +1216,21 @@ export function App() {
               setScreen({ kind: "thread", threadId: created.id });
             }}
           />
-        ) : project && sheetTab !== "chat" ? (
-          <ProjectPage key={`${project.id}:${sheetTab}`} kind={sheetTab} project={project} threads={threads} connected={store.status === "ready"} review={(prompt) => { setSheetTab("chat"); void startThread(prompt ?? REVIEW_PROMPT).catch(fail); }} fail={fail} />
         ) : (
-          <div className={splitThread ? "split" : "single"}>
-          <div className="pane">
+          <div className={beside ? "work-area beside" : "work-area"}>
+          <div className={splitThread ? compactPair ? "split paired" : "split" : "single"} inert={sheetTab !== "chat" && !beside}>
+          {compactPair && (
+            <nav className="paired-picker" aria-label="Open threads">
+              {[thread, splitThread].map((item, index) => (
+                <button key={index} aria-pressed={pairedActive === !!index} onClick={() => setPairedActive(!!index)}>
+                  {item && <span className={dotClass(item) ?? "dot"} title={stateLabel(item) ?? "Idle"} />}
+                  <span className="trunc">{item?.title ?? "New thread"}</span>
+                </button>
+              ))}
+              <button className="icon" aria-label="Close split view" onClick={() => setSplit(null)}><Icon name="x" /></button>
+            </nav>
+          )}
+          <div className={pairedActive && splitThread ? "pane" : "pane active"} inert={compactPair && pairedActive} onFocusCapture={() => setPairedActive(false)} onPointerDown={() => setPairedActive(false)}>
           <Conversation
             key={thread?.id ?? `new:${project?.id ?? ""}`}
             seed={thread ? "" : seed}
@@ -1131,7 +1260,7 @@ export function App() {
           />
           </div>
           {splitThread && (
-            <div className="pane second">
+            <div className={pairedActive ? "pane second active" : "pane second"} inert={compactPair && !pairedActive} onFocusCapture={() => setPairedActive(true)} onPointerDown={() => setPairedActive(true)}>
               <header className="panehead">
                 <span className="trunc" title={splitThread.title}>{splitThread.title}</span>
                 <button className="icon" aria-label="Open this thread on its own" title="Open on its own" onClick={() => { openThread(splitThread); setSplit(null); }}>
@@ -1167,11 +1296,14 @@ export function App() {
             </div>
           )}
           </div>
+          {project && sheetTab !== "chat" &&
+            <ProjectPage key={`${project.id}:${sheetTab}`} kind={sheetTab} project={project} threads={threads} connected={store.status === "ready"} review={(prompt) => { setSheetTab("chat"); void startThread(prompt ?? REVIEW_PROMPT).catch(fail); }} fail={fail} />}
+          </div>
         )}
           </div>
         </div>
           {showPanel && project && (
-            <Panel key={project.id} project={project} threads={threads} connected={store.status === "ready"} tab={tab} setTab={setTab} open={openThread} review={(prompt) => void startThread(prompt ?? REVIEW_PROMPT).catch(fail)} openFile={openFile} terminal={settings.terminal} thread={thread} startDraft={(text) => { setSeed(text); setScreen({ kind: "thread", threadId: null }); }} fail={fail} close={() => setPanel(false)} showChanges={() => setSheetTab("changes")} />
+            <Panel key={project.id} project={project} threads={threads} connected={store.status === "ready"} tab={tab} setTab={setTab} open={openThread} review={(prompt) => void startThread(prompt ?? REVIEW_PROMPT).catch(fail)} openFile={openFile} terminal={settings.terminal} thread={thread} startDraft={(text) => { setSeed(text); setScreen({ kind: "thread", threadId: null }); }} fail={fail} close={() => setPanel(false)} showChanges={() => { layout.dismiss(); setSheetTab("changes"); }} />
           )}
       </section>
 

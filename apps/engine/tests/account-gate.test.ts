@@ -27,6 +27,7 @@ test("only the verified workspace owner can run the engine's workspace requests"
   let user = "alice";
   let revoked = false;
   let conflictingEmail = false;
+  let failNextProfile = false;
   let unavailable: "service" | "quota" | "email-delivery" | "email-disabled" | null = null;
   const attempts = new Map<string, { code: string; challenge: string; port: number }>();
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
@@ -65,6 +66,10 @@ test("only the verified workspace owner can run the engine's workspace requests"
     }
     if (revoked || req.headers.authorization !== `Bearer ${token}`) return reply(401, {});
     if (endpoint === "session") return reply(200, { ok: true });
+    if (endpoint === "me" && failNextProfile) {
+      failNextProfile = false;
+      return reply(502, {});
+    }
     if (endpoint === "me") return reply(200, {
       account: { id: user, name: user, handle: user, pro: false, expiresAt, devicesUrl: origin + "/account/devices" },
     });
@@ -186,6 +191,7 @@ test("only the verified workspace owner can run the engine's workspace requests"
     await assert.rejects(signIn("email"), /Continue with the provider you originally used/);
     assert.deepEqual(await call("account.status"), { account: null });
     conflictingEmail = false;
+    failNextProfile = true;
     const connected = await signIn("email") as { account: DesktopAccount };
     assert.equal(connected.account.id, user);
     assert.equal(saved, token);

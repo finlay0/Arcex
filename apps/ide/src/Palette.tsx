@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./shared.tsx";
 import { call } from "./store.ts";
 
@@ -27,6 +27,13 @@ export function Palette(props: { entries: PaletteEntry[]; threadEntry(threadId: 
   const [active, setActive] = useState(0);
   const [said, setSaid] = useState<{ threadId: string; snippet: string }[]>([]);
   const list = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    element.querySelector("input")?.focus();
+    return () => element.close();
+  }, []);
   const needle = query.trim().toLowerCase();
 
   // Messages are searched in the engine, a moment after typing stops.
@@ -75,12 +82,22 @@ export function Palette(props: { entries: PaletteEntry[]; threadEntry(threadId: 
 
   let lastGroup = "";
   return (
-    <div className="palette-back" onMouseDown={(event) => event.target === event.currentTarget && props.close()}>
-      <div className="palette" role="dialog" aria-label="Search and commands">
-        <label className="pfind">
+    <dialog ref={dialog} className="palette-back commands" aria-label="Search and commands"
+      onCancel={(event) => { event.preventDefault(); props.close(); }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") { event.preventDefault(); props.close(); }
+        if (event.key === "Tab") {
+          event.preventDefault();
+          const target = event.target instanceof HTMLInputElement ? "button" : "input";
+          dialog.current?.querySelector(target)?.focus();
+        }
+      }}
+      onMouseDown={(event) => event.target === event.currentTarget && props.close()}>
+      <div className="palette">
+        <div className="pfind">
           <Icon name="search" />
           <input
-            autoFocus
             value={query}
             placeholder="Search threads, projects, settings and actions"
             aria-label="Search threads, projects, settings and actions"
@@ -100,8 +117,8 @@ export function Palette(props: { entries: PaletteEntry[]; threadEntry(threadId: 
               event.stopPropagation();
             }}
           />
-          <kbd>Esc</kbd>
-        </label>
+          <button className="icon" aria-label="Close search" onClick={props.close}><Icon name="x" /></button>
+        </div>
         <div className="plist" id="palette-list" role="listbox" ref={list}>
           {shown.length === 0 && <p className="muted pnone">Nothing matches "{query}".</p>}
           {shown.map((entry, index) => {
@@ -129,6 +146,6 @@ export function Palette(props: { entries: PaletteEntry[]; threadEntry(threadId: 
           })}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

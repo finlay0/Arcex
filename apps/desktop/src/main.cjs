@@ -92,6 +92,15 @@ async function checkForUpdate() {
   return { behind: Number(behind.output.trim()) || 0, changed: launchState !== undefined && state !== launchState };
 }
 
+let working = 0;
+function restartProblem() {
+  if (working || [...remoteWindows.values()].some((entry) => entry.working > 0)) {
+    return { error: "A thread is still working on this or another computer. Wait for it to finish before restarting." };
+  }
+  if (!workspaceAllowed()) return { error: "Reconnect to the workspace before restarting." };
+  return null;
+}
+
 async function updateApp() {
   const status = await run("git", ["status", "--porcelain", "--untracked-files=no"]);
   const steps = [];
@@ -109,6 +118,8 @@ async function updateApp() {
   if (build.code !== 0) return { error: "The new version doesn't build yet, so Arcex kept the current one.", detail: build.output.slice(-2000) };
   const engineCheck = await run("pnpm", ["--filter", "@arcex/engine", "typecheck"]);
   if (engineCheck.code !== 0) return { error: "The new engine has errors, so Arcex kept the current one.", detail: engineCheck.output.slice(-2000) };
+  const problem = restartProblem();
+  if (problem) return problem;
   quitting = true;
   app.relaunch();
   app.exit(0);
@@ -375,8 +386,8 @@ async function openRemote(raw, status) {
     ...sourceWindowsIcon,
     width: 1440,
     height: 900,
-    minWidth: 1100,
-    minHeight: 680,
+    minWidth: 560,
+    minHeight: 480,
     backgroundColor: "#0c0c0e",
     title: `Arcex · ${connection.label}`,
     show: !process.env.ARCEX_HIDDEN,
@@ -494,24 +505,27 @@ const sendLink = () => {
   pendingLink = null;
 };
 if (packaged && !scheduled) app.setAsDefaultProtocolClient("arcex");
+let reopenMain;
+function bringForward(link) {
+  if (quitting || scheduled || !primary) return;
+  if (link) pendingLink = link;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    reopenMain?.();
+    return;
+  }
+  if (!process.env.ARCEX_HIDDEN) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  sendLink();
+}
 app.on("open-url", (event, link) => {
   event.preventDefault();
-  if (!/^arcex:\/\//i.test(link) || link.length >= 8000) return;
-  pendingLink = link;
-  sendLink();
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  if (/^arcex:\/\//i.test(link) && link.length < 8000) bringForward(link);
 });
-app.on("second-instance", (_event, argv) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-  const link = linkOf(argv);
-  if (link) {
-    pendingLink = link;
-    sendLink();
-  }
-});
+app.on("second-instance", (_event, argv) => bringForward(linkOf(argv)));
+app.on("activate", () => bringForward(null));
 
 if (!scheduled && primary) app.whenReady().then(async () => {
   if (!packaged) {
@@ -534,59 +548,7 @@ if (!scheduled && primary) app.whenReady().then(async () => {
       if (result.response !== 0) return app.quit();
     }
   }
-  // D8: the window opens where it was, at the size it was, if that place is still on a screen.
-  const statePath = path.join(app.getPath("userData"), "window-state.json");
-  let saved = null;
-  try {
-    saved = JSON.parse(require("node:fs").readFileSync(statePath, "utf8"));
-  } catch {
-    saved = null;
-  }
-  const onScreen = (bounds) => screen.getAllDisplays().some(({ workArea: area }) =>
-    bounds.x < area.x + area.width - 100 && bounds.x + bounds.width > area.x + 100 && bounds.y >= area.y - 10 && bounds.y < area.y + area.height - 100);
-  const place = saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) && saved.width >= 600 && saved.height >= 400 && onScreen(saved)
-    ? { x: Math.round(saved.x), y: Math.round(saved.y), width: Math.round(saved.width), height: Math.round(saved.height) }
-    : { width: 1440, height: 900 };
-  const win = new BrowserWindow({
-    ...sourceWindowsIcon,
-    ...place,
-    minWidth: 1100,
-    minHeight: 680,
-    backgroundColor: "#0c0c0e",
-    title: "Arcex",
-    // An unattended restart leaves only this first window hidden. The desktop shortcut brings it forward.
-    show: !process.env.ARCEX_HIDDEN && !process.argv.includes("--start-hidden"),
-    // The client draws the title bar. Windows keeps its own minimise, maximise and close buttons on top of it.
-    titleBarStyle: "hidden",
-    // Windows and Linux draw their buttons over the top right; macOS keeps its own, top left, in line with the header.
-    ...(process.platform === "darwin"
-      ? { trafficLightPosition: { x: 20, y: 19 } }
-      : { titleBarOverlay: { color: "#0c0c0e", symbolColor: "#ededef", height: 52 } }),
-    // plugins: Chromium's PDF viewer, for PDF previews in the file viewer (P8).
-    webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
-  });
-  setSourceTaskbarDetails(win);
-  win.setMenuBarVisibility(false);
-  if (saved?.maximized && place.x !== undefined) win.maximize();
-  mainWindow = win;
-  const contentsId = win.webContents.id;
-  win.on("closed", () => { void closeAccountCallback(contentsId); });
-  let saveTimer = null;
-  const writeState = () => {
-    clearTimeout(saveTimer);
-    if (win.isDestroyed() || win.isMinimized()) return;
-    try {
-      require("node:fs").writeFileSync(statePath, JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
-    } catch {
-      // Not saved: the window opens at the usual size next time.
-    }
-  };
-  const saveState = () => {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(writeState, 400);
-  };
-  for (const change of ["resize", "move", "maximize", "unmaximize"]) win.on(change, saveState);
-
+  let win;
   // D8: with "Keep running when closed" on, closing hides the window to the tray, so threads keep working.
   let background = false;
   let tray = null;
@@ -620,7 +582,6 @@ if (!scheduled && primary) app.whenReady().then(async () => {
       tray = null;
     }
   });
-  agentBrowser.watch(win);
 
   ipcMain.handle("ensure-engine", async (event) => {
     const away = remoteOf(event);
@@ -634,19 +595,19 @@ if (!scheduled && primary) app.whenReady().then(async () => {
       return;
     }
     const frame = event.senderFrame;
-    if (event.sender !== win.webContents || !frame || frame.parent !== null || !frame.url.startsWith(engineUrl)) throw new Error("Only the Arcex workspace can reconnect.");
+    if (win.isDestroyed() || event.sender !== win.webContents || !frame || frame.parent !== null || !frame.url.startsWith(engineUrl)) throw new Error("Only the Arcex workspace can reconnect.");
     // The window asking is a fresh start for the crash guard.
     crashes.length = 0;
     await ensureEngine();
   });
   const fromLocalWindow = (event) =>
-    (event.sender === win.webContents || [...panelWindows].some((panel) => !panel.isDestroyed() && panel.webContents === event.sender)) &&
+    (!win.isDestroyed() && event.sender === win.webContents || [...panelWindows].some((panel) => !panel.isDestroyed() && panel.webContents === event.sender)) &&
     event.senderFrame?.parent === null && event.senderFrame.url.startsWith(engineUrl);
   const fromWorkspace = (event) => workspaceAllowed() && fromLocalWindow(event);
   const accountWindow = (event) => {
     const entry = remoteOf(event);
     if (entry) return workspaceAllowed() && entry.connection.alive() ? entry.win : null;
-    return event.sender === win.webContents && fromLocalWindow(event) ? win : null;
+    return !win.isDestroyed() && event.sender === win.webContents && fromLocalWindow(event) ? win : null;
   };
   ipcMain.handle("account-callback-prepare", async (event) => {
     const target = accountWindow(event);
@@ -692,9 +653,14 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   ipcMain.handle("update-check", (event) => (!fromWorkspace(event) ? null : installed ? installed.check() : checkForUpdate()));
   ipcMain.handle("update-app", (event) => {
     if (!fromWorkspace(event)) return { error: "Only the Arcex workspace can update." };
+    const problem = restartProblem();
+    if (problem) return problem;
     if (!installed) return updateApp();
-    quitting = true;
-    return installed.install();
+    return installed.install(() => {
+      const problem = restartProblem();
+      if (!problem) quitting = true;
+      return problem;
+    });
   });
   // The user points at part of the page in the Browser tab (P10). Only the Arcex interface itself may ask.
   // K17: part of the screen, as a PNG for the message box. ARCEX_SNIP_RECT ("x,y,width,height") skips the overlay,
@@ -759,20 +725,13 @@ if (!scheduled && primary) app.whenReady().then(async () => {
   // X7: the client owns the interface size. The window's own zoom keys are passed to it instead (0 means reset),
   // and the drawn title bar's height follows the size so the window buttons stay in line with it.
   ipcMain.on("set-zoom", (event, factor) => {
-    const target = event.sender === win.webContents ? win : remoteOf(event)?.win;
+    const target = !win.isDestroyed() && event.sender === win.webContents ? win : remoteOf(event)?.win;
     if (!target) return;
     const zoom = Math.min(1.75, Math.max(0.7, Number(factor) || 1));
     target.webContents.setZoomFactor(zoom);
     // macOS has no drawn overlay (setTitleBarOverlay throws there); its own buttons move to stay centred instead.
     if (process.platform === "darwin") target.setWindowButtonPosition({ x: 20, y: Math.round((52 * zoom - 14) / 2) });
     else target.setTitleBarOverlay({ height: Math.round(52 * zoom) });
-  });
-  win.webContents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
-    const step = input.key === "=" || input.key === "+" ? 1 : input.key === "-" ? -1 : input.key === "0" ? 0 : null;
-    if (step === null) return;
-    event.preventDefault();
-    win.webContents.send("zoom-key", step);
   });
   ipcMain.on("set-theme", (event, theme) => {
     const target = remoteOf(event)?.win ?? win;
@@ -788,7 +747,6 @@ if (!scheduled && primary) app.whenReady().then(async () => {
     else if (entry) void remoteWorkspaceAllowed(entry).then((allowed) => { if (allowed) openOutside(url); });
   });
   // D7: while threads work, the computer stays awake (the screen may still turn off), and closing asks first.
-  let working = 0;
   let blocker = null;
   workspaceLocked = () => {
     working = 0;
@@ -815,81 +773,154 @@ if (!scheduled && primary) app.whenReady().then(async () => {
       blocker = null;
     }
   });
-  let closeConfirmed = false;
-  win.on("close", (event) => {
-    writeState();
-    if (background && tray && !quitting && !process.env.ARCEX_SHOT) {
-      event.preventDefault();
-      win.hide();
-      return;
-    }
-    if (closeConfirmed || quitFromTray || working === 0 || process.env.ARCEX_SHOT) return;
-    event.preventDefault();
-    void dialog.showMessageBox(win, {
-      type: "question",
-      title: "Arcex",
-      message: working === 1 ? "A thread is still working." : `${working} threads are still working.`,
-      detail: "Quitting stops them. When you open Arcex again, they pick up where they were (unless you turned that off in Settings).",
-      buttons: ["Quit anyway", "Keep working"],
-      defaultId: 1,
-      cancelId: 1,
-      noLink: true,
-    }).then(({ response }) => {
-      if (response !== 0) return;
-      closeConfirmed = true;
-      win.close();
-    });
-  });
-  win.webContents.on("will-navigate", (event, target) => {
-    if (new URL(target).origin === new URL(url).origin) return;
-    event.preventDefault();
-    if (workspaceAllowed() || isAccountPage(target)) openOutside(target);
-  });
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    // P12: a side panel tab in its own window shows the same client, so it gets the same protections.
-    if (workspaceAllowed() && engineUrl && url.startsWith(`${engineUrl}#panel=`)) {
-      return {
-        action: "allow",
-        overrideBrowserWindowOptions: {
-          ...sourceWindowsIcon,
-          width: 560,
-          height: 780,
-          minWidth: 360,
-          minHeight: 420,
-          backgroundColor: "#0c0c0e",
-          title: "Arcex",
-          autoHideMenuBar: true,
-          show: !process.env.ARCEX_HIDDEN,
-          webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
-        },
-      };
-    }
-    if (workspaceAllowed() || isAccountPage(url)) openOutside(url);
-    return { action: "deny" };
-  });
-  win.webContents.on("did-create-window", (child) => {
-    setSourceTaskbarDetails(child);
-    panelWindows.add(child);
-    child.setMenuBarVisibility(false);
-    child.webContents.setWindowOpenHandler(({ url }) => {
-      openOutside(url);
-      return { action: "deny" };
-    });
-    child.webContents.on("will-navigate", (event, url) => {
-      if (!url.startsWith(engineUrl)) event.preventDefault();
-    });
-    agentBrowser.watch(child);
-    child.on("closed", () => panelWindows.delete(child));
-  });
   // The client asks for a link it may have been opened with once it is listening.
   ipcMain.on("links-ready", (event) => {
     if (!fromWorkspace(event)) return;
     windowReady = true;
     sendLink();
   });
-  win.webContents.on("did-start-navigation", (_event, _url, _inPlace, mainFrame) => {
-    if (mainFrame) windowReady = false;
-  });
+  // Install the window listeners on every reopen, keeping application IPC handlers registered once.
+  function createMain(initial) {
+    const statePath = path.join(app.getPath("userData"), "window-state.json");
+    let saved;
+    try {
+      saved = JSON.parse(require("node:fs").readFileSync(statePath, "utf8"));
+    } catch {
+      saved = null;
+    }
+    const onScreen = (bounds) => screen.getAllDisplays().some(({ workArea: area }) =>
+      bounds.x < area.x + area.width - 100 && bounds.x + bounds.width > area.x + 100 && bounds.y >= area.y - 10 && bounds.y < area.y + area.height - 100);
+    const place = saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) && saved.width >= 560 && saved.height >= 480 && onScreen(saved)
+      ? { x: Math.round(saved.x), y: Math.round(saved.y), width: Math.round(saved.width), height: Math.round(saved.height) }
+      : { width: 1440, height: 900 };
+    const win = new BrowserWindow({
+      ...sourceWindowsIcon,
+      ...place,
+      minWidth: 560,
+      minHeight: 480,
+      backgroundColor: "#0c0c0e",
+      title: "Arcex",
+      // An unattended restart leaves only this first window hidden.
+      show: !process.env.ARCEX_HIDDEN && (!initial || !process.argv.includes("--start-hidden")),
+      titleBarStyle: "hidden",
+      ...(process.platform === "darwin"
+        ? { trafficLightPosition: { x: 20, y: 19 } }
+        : { titleBarOverlay: { color: "#0c0c0e", symbolColor: "#ededef", height: 52 } }),
+      webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
+    });
+    setSourceTaskbarDetails(win);
+    win.setMenuBarVisibility(false);
+    if (saved?.maximized && place.x !== undefined && !process.env.ARCEX_HIDDEN) win.maximize();
+    mainWindow = win;
+    windowReady = false;
+    const contentsId = win.webContents.id;
+    let saveTimer = null;
+    win.on("closed", () => { clearTimeout(saveTimer); void closeAccountCallback(contentsId); });
+    const writeState = () => {
+      clearTimeout(saveTimer);
+      if (win.isDestroyed() || win.isMinimized()) return;
+      try {
+        require("node:fs").writeFileSync(statePath, JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
+      } catch {
+        // Not saved: the window opens at the usual size next time.
+      }
+    };
+    const saveState = () => {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(writeState, 400);
+    };
+    for (const change of ["resize", "move", "maximize", "unmaximize"]) win.on(change, saveState);
+    agentBrowser.watch(win);
+    win.webContents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
+      const step = input.key === "=" || input.key === "+" ? 1 : input.key === "-" ? -1 : input.key === "0" ? 0 : null;
+      if (step === null) return;
+      event.preventDefault();
+      win.webContents.send("zoom-key", step);
+    });
+    let closeConfirmed = false;
+    win.on("close", (event) => {
+      writeState();
+      if (background && tray && !quitting && !process.env.ARCEX_SHOT) {
+        event.preventDefault();
+        win.hide();
+        return;
+      }
+      if (closeConfirmed || quitFromTray || working === 0 || process.env.ARCEX_SHOT) return;
+      event.preventDefault();
+      void dialog.showMessageBox(win, {
+        type: "question",
+        title: "Arcex",
+        message: working === 1 ? "A thread is still working." : `${working} threads are still working.`,
+        detail: "Quitting stops them. When you open Arcex again, they pick up where they were (unless you turned that off in Settings).",
+        buttons: ["Quit anyway", "Keep working"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      }).then(({ response }) => {
+        if (response !== 0) return;
+        closeConfirmed = true;
+        win.close();
+      });
+    });
+    win.webContents.on("will-navigate", (event, target) => {
+      if (new URL(target).origin === new URL(engineUrl).origin) return;
+      event.preventDefault();
+      if (workspaceAllowed() || isAccountPage(target)) openOutside(target);
+    });
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      // P12: a side panel tab in its own window shows the same client, so it gets the same protections.
+      if (workspaceAllowed() && engineUrl && url.startsWith(`${engineUrl}#panel=`)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            ...sourceWindowsIcon,
+            width: 560,
+            height: 780,
+            minWidth: 360,
+            minHeight: 420,
+            backgroundColor: "#0c0c0e",
+            title: "Arcex",
+            autoHideMenuBar: true,
+            show: !process.env.ARCEX_HIDDEN,
+            webPreferences: { contextIsolation: true, sandbox: true, plugins: true, preload: path.join(__dirname, "preload.cjs") },
+          },
+        };
+      }
+      if (workspaceAllowed() || isAccountPage(url)) openOutside(url);
+      return { action: "deny" };
+    });
+    win.webContents.on("did-create-window", (child) => {
+      setSourceTaskbarDetails(child);
+      panelWindows.add(child);
+      child.setMenuBarVisibility(false);
+      child.webContents.setWindowOpenHandler(({ url }) => {
+        openOutside(url);
+        return { action: "deny" };
+      });
+      child.webContents.on("will-navigate", (event, url) => {
+        if (!url.startsWith(engineUrl)) event.preventDefault();
+      });
+      agentBrowser.watch(child);
+      child.on("closed", () => panelWindows.delete(child));
+    });
+    win.webContents.on("did-start-navigation", (_event, _url, _inPlace, mainFrame) => {
+      if (mainFrame) windowReady = false;
+    });
+    return win;
+  }
+  win = createMain(true);
+  reopenMain = () => {
+    win = createMain(false);
+    const reopened = win;
+    void ensureEngine().then((address) => {
+      if (!reopened.isDestroyed()) return reopened.loadURL(address);
+    }).catch((error) => {
+      if (reopened.isDestroyed()) return;
+      if (!process.env.ARCEX_HIDDEN) dialog.showErrorBox("Arcex couldn't reopen", error.message);
+      reopened.destroy();
+    });
+  };
   await win.loadURL(url);
   // ARCEX_SHOT=<file.png> saves a picture of the window and quits. Used to check the desktop build. It also writes
   // <file.png>.txt with the start of the page's text, which proves the client drew even where a picture can't be taken

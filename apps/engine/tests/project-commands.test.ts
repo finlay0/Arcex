@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
 import type { Method, Requests } from "@arcex/contracts";
+import { createProcesses } from "../src/processes.ts";
 import { openDb } from "../src/db.ts";
 import { createEngine } from "../src/engine.ts";
 
@@ -60,6 +61,24 @@ test("saved commands stay scoped to their projects and run, stop, and persist wi
   } finally {
     engine.close();
     db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("command preview waits for the full local URL across pipe writes", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "arcex-preview-"));
+  try {
+    await writeFile(path.join(dir, "server.cjs"), 'process.stdout.write("http://local"); setTimeout(() => process.stdout.write("host:51"), 30); setTimeout(() => console.log("73/start"), 80);');
+    const urls: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const processes = createProcesses({
+        emit: (info) => { if (info.state === "exited") resolve(); else if (info.state === "failed") reject(new Error("fixture failed")); },
+        onUrl: (_, url) => urls.push(url),
+      });
+      processes.runCommand("p", dir, { id: "server", name: "server", command: "node server.cjs" });
+    });
+    assert.deepEqual(urls, ["http://localhost:5173/start"]);
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

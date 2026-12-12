@@ -92,3 +92,30 @@ test("late workspace supplements preserve live events and cannot cross accounts"
   assert.deepEqual(useStore().processes, {});
   assert.deepEqual(useStore().limits, {});
 });
+
+test("a failed usage refresh invalidates each account until it has a new reading", async () => {
+  const source = await readFile(new URL("../../ide/src/usage.ts", import.meta.url), "utf8");
+  const { code } = await transform(source, { loader: "ts", format: "cjs" });
+  const module = { exports: {} };
+  const results = ["first", "second"].map((agentId) => ({ agentId, status: "available", checkedAt: 1, resets: { available: 1 } }));
+  let offline = false;
+  const mocks = {
+    call: async () => { if (offline) throw new Error("offline"); return structuredClone(results); },
+    useStore: () => ({}), useEffect() {}, useState: () => [0],
+  };
+  new Function("module", "require", "window", code)(module, () => mocks, { addEventListener() {} });
+  const api = module.exports as typeof import("../../ide/src/usage.ts");
+  await api.checkUsage();
+  const first = api.usePlanUsage().usage![0]!;
+  offline = true;
+  await api.checkUsage(true);
+  assert.equal(api.reserveReset(first), false);
+  offline = false;
+  results[0]!.checkedAt = 2;
+  await api.checkUsage();
+  const [fresh, cached] = api.usePlanUsage().usage!;
+  assert.equal(cached!.status, "stale");
+  assert.equal(api.reserveReset(cached!), false);
+  assert.equal(api.reserveReset(fresh!), true);
+  assert.equal(api.reserveReset(fresh!), false);
+});

@@ -24,7 +24,7 @@ function runnerOf(cwd: string): string {
 // Colour codes and other terminal controls, which mean nothing in a plain text view.
 // eslint-disable-next-line no-control-regex
 const CONTROL = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
-const LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d{2,5})?(?:\/[^\s'"`)\]]*)?/;
+const LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d{2,5})?(?:\/[^\s'"`)\]]*)?(?=[\s'"`)\]])/;
 
 type Running = { info: ProcessInfo; child: ChildProcess | null; output: string; stopping: boolean };
 
@@ -83,20 +83,26 @@ export function createProcesses(options: { emit(info: ProcessInfo): void; onUrl(
     const ended = [...all.values()].filter((other) => other.info.state !== "running");
     for (const old of ended.slice(0, Math.max(0, ended.length - 20))) all.delete(old.info.id);
 
-    const take = (chunk: Buffer) => {
-      const text = chunk.toString("utf8").replace(CONTROL, "");
-      entry.output = (entry.output + text).slice(-OUTPUT_LIMIT);
-      if (!entry.info.url) {
-        const match = LOCAL_URL.exec(text);
+    // Pipe writes can split a hostname or port at any byte. Never join stdout to stderr.
+    for (const pipe of [child.stdout, child.stderr]) {
+      let tail = "";
+      const take = (chunk: string, end = false) => {
+        const text = chunk.replace(CONTROL, "");
+        entry.output = (entry.output + text).slice(-OUTPUT_LIMIT);
+        if (entry.info.url) return;
+        const pending = tail + text + (end ? "\n" : "");
+        const match = LOCAL_URL.exec(pending);
+        tail = pending.slice(-4096);
         if (match) {
           entry.info.url = match[0].replace("0.0.0.0", "localhost").replace("[::1]", "localhost").replace(/[.,]+$/, "");
           publish(entry);
           options.onUrl(projectId, entry.info.url);
         }
-      }
-    };
-    child.stdout?.on("data", take);
-    child.stderr?.on("data", take);
+      };
+      pipe?.setEncoding("utf8");
+      pipe?.on("data", take);
+      pipe?.on("end", () => { if (!entry.info.url && tail) take("", true); });
+    }
     child.on("error", (error) => {
       entry.output += `\n${error.message}\n`;
     });

@@ -44,10 +44,13 @@ function createInstalledUpdates(getWindow) {
       autoUpdater.allowDowngrade = false;
       if (!state.ready) look();
     },
-    install() {
+    async install(beforeRestart) {
       if (!state.ready) return { error: "No update is downloaded yet." };
-      // Silent install, then open Arcex again. Runs after this reply reaches the window.
-      setImmediate(() => autoUpdater.quitAndInstall(true, true));
+      // Let queued working-count messages run. Check again in the same tick as the restart.
+      await new Promise((resolve) => setImmediate(resolve));
+      const problem = beforeRestart();
+      if (problem) return problem;
+      autoUpdater.quitAndInstall(true, true);
       return { ok: true };
     },
   };

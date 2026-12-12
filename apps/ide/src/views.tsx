@@ -602,12 +602,15 @@ function QuestionCard({ thread, item, fail }: { thread: Thread; item: QuestionIt
   const answered = Object.keys(collect()).length > 0;
   const card = useRef<HTMLDivElement>(null);
   // The card takes focus when it appears, so its number keys work straight away.
-  useEffect(() => card.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    if (card.current?.closest(".pane.active") && !card.current.closest("[inert]")) card.current.focus({ preventScroll: true });
+  }, []);
 
   // Number keys pick from the first question, as in the other apps, unless the user is typing.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      if (!card.current?.closest(".pane.active") || card.current.closest("[inert]") || document.querySelector(".palette")) return;
       if (event.ctrlKey || event.metaKey || event.altKey || target?.closest("input, textarea, [contenteditable]")) return;
       const index = Number(event.key) - 1;
       const first = item.questions[0];
@@ -856,12 +859,13 @@ export function Conversation(props: {
     latestDraft.current = next;
   };
   useEffect(() => {
-    // A string goes to the main pane; { text, threadId } goes to that thread's pane (split view has two).
+    // Untargeted additions belong in the active pane, including after a compact tab switch.
     const onAdd = (event: Event) => {
       const detail = (event as CustomEvent<string | { text: string; threadId?: string; files?: File[] }>).detail;
+      const active = !flow.current?.closest(".pane:not(.active)");
       if (typeof detail === "string") {
-        if (!flow.current?.closest(".pane.second")) addLine.current(detail);
-      } else if (detail && (detail.threadId === undefined ? !flow.current?.closest(".pane.second") : detail.threadId === threadIdRef.current)) {
+        if (active) addLine.current(detail);
+      } else if (detail && (detail.threadId === undefined ? active : detail.threadId === threadIdRef.current)) {
         if (detail.text) addLine.current(detail.text);
         if (detail.files?.length) addFiles.current(detail.files);
         focusBox.current();
@@ -931,8 +935,7 @@ export function Conversation(props: {
       if (matches(event, "find") && !document.querySelector(".palette, .keyrecord")) {
         // In split view only the pane the user is in answers.
         const pane = flow.current?.closest(".pane");
-        const other = [...document.querySelectorAll(".pane")].find((entry) => entry !== pane && entry.contains(document.activeElement));
-        if (other || (pane?.classList.contains("second") && !pane.contains(document.activeElement))) return;
+        if (pane?.closest("[inert]") || !pane?.classList.contains("active")) return;
         event.preventDefault();
         if (restoreScroll.current === null) restoreScroll.current = scroller.current?.scrollTop ?? 0;
         setFinding(true);
@@ -983,7 +986,12 @@ export function Conversation(props: {
   // Follow new output unless the user has scrolled up to read something.
   useEffect(() => {
     const el = scroller.current;
-    if (el && !away && !finding) el.scrollTo({ top: el.scrollHeight });
+    if (!el || away || finding) return;
+    const follow = () => el.scrollTo({ top: el.scrollHeight });
+    follow();
+    const resize = new ResizeObserver(follow);
+    resize.observe(el);
+    return () => resize.disconnect();
   }, [items, away, finding, thread?.state]);
 
   const [continuation, setContinuation] = useState<{ threadId: string; source: string; target: string } | null>(null);
@@ -1200,9 +1208,15 @@ export function Conversation(props: {
   }
   const lastTurn = list.at(-1);
   const editTurn = (turn: Turn) => {
-    files.set((current) => [...turn.files, ...current.filter((file) => !turn.files.some((sent) => sent.id === file.id))].slice(0, 10));
-    setDraft([draft, turn.user ?? ""].filter((part) => part.trim()).join("\n\n"));
-    document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+    const merged = [...turn.files, ...files.list.filter((file) => !turn.files.some((sent) => sent.id === file.id))];
+    const text = [draft, turn.user ?? ""].filter(Boolean).join("\n\n");
+    if (files.uploading || merged.length > 10 || text.length > 20_000) {
+      actions.fail("This message won’t fit in the current draft. Finish attaching files or make room first.");
+      return;
+    }
+    files.set(merged);
+    setDraft(text);
+    focusBox.current();
   };
   const retry = () => {
     if (!lastTurn || sending) return;

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 
 import type { Agent, NamedProvider, PlanUsage, PlanUsageWindow, ProviderStatus } from "@arcex/contracts";
 import { Icon, contextMenu } from "./shared.tsx";
 import { call } from "./store.ts";
-import { LENGTHS, checkUsage, leftOf, makerOf, pace, resetsIn, tightest, usePlanUsage } from "./usage.ts";
+import { LENGTHS, reserveReset, checkUsage, leftOf, makerOf, pace, resetsIn, tightest, usePlanUsage } from "./usage.ts";
 import { openProviderLogin, useProviderStatus, checkProvider } from "./providerStatus.ts";
 import "./plan-usage.css";
 
@@ -122,8 +122,9 @@ export function WindowRow({ window }: { window: PlanUsageWindow }) {
 }
 
 /** Spends one earned reset after the user confirms, and says what happened. */
-export async function applyReset(agent: Agent, fail: (error: unknown) => void): Promise<string | null> {
+async function applyReset(agent: Agent, entry: PlanUsage, fail: (error: unknown) => void): Promise<string | null> {
   try {
+    if (entry.agentId !== agent.id || !reserveReset(entry)) throw new Error("Refresh usage and review this account before using a reset.");
     const { outcome } = await call("agents.applyReset", { agentId: agent.id });
     return outcome === "reset" ? `Reset applied to ${agent.name}.` : outcome === "nothingToReset" ? `${agent.name} has nothing to reset right now, so no reset was used.` : outcome === "noCredit" ? `${agent.name} has no resets left.` : "That reset was already applied.";
   } catch (error) {
@@ -134,7 +135,8 @@ export async function applyReset(agent: Agent, fail: (error: unknown) => void): 
 
 /** What an account has in resets, and the button to use one where the maker allows it. */
 function ResetsLine({ agent, usage, fail, notify }: { agent: Agent; usage: PlanUsage | undefined; fail(error: unknown): void; notify(text: string): void }) {
-  const [armed, setArmed] = useState(false);
+  const [armed, setArmed] = useState<PlanUsage | null>(null);
+  const { checking } = usePlanUsage();
   const [busy, setBusy] = useState(false);
   const family = agent.providerFamily ?? agent.id;
   if (usage?.status !== "available") return null;
@@ -147,12 +149,12 @@ function ResetsLine({ agent, usage, fail, notify }: { agent: Agent; usage: PlanU
     <div className="qresets">
       <span>{resets.available ? `${resets.available} ${resets.available === 1 ? "reset" : "resets"} available${next ? ` · next expires ${day(next)}` : ""}` : "No resets available"}</span>
       {resets.available > 0 && family === "codex" && (
-        <button className={armed ? "btn primary" : "btn"} disabled={busy} onBlur={() => setArmed(false)} onClick={() => {
-          if (!armed) return setArmed(true);
-          setArmed(false);
+        <button className={armed === usage ? "btn primary" : "btn"} disabled={busy || checking} onBlur={() => setArmed(null)} onClick={() => {
+          if (armed !== usage) return setArmed(usage);
+          setArmed(null);
           setBusy(true);
-          void applyReset(agent, fail).then((text) => { if (text) notify(text); }).finally(() => setBusy(false));
-        }}>{busy ? "Resetting…" : armed ? "Click again to use one" : "Use a reset"}</button>
+          void applyReset(agent, usage, fail).then((text) => { if (text) notify(text); }).finally(() => setBusy(false));
+        }}>{busy ? "Resetting…" : armed === usage ? "Click again to use one" : "Use a reset"}</button>
       )}
     </div>
   );
@@ -268,7 +270,7 @@ export function SideUsage({ agents, open, fail }: { agents: Agent[]; open(): voi
           { label: "Open usage", run: open },
           { label: "Check again now", run: () => void checkUsage(true) },
           ...(entry?.status === "available" && entry.resets?.available && (agent.providerFamily ?? agent.id) === "codex"
-            ? [{ label: `Use a reset (${entry.resets.available} left)`, danger: true, run: () => void applyReset(agent, fail).then((text) => { if (text) notify(text); }) }]
+            ? [{ label: `Review resets (${entry.resets.available} left)`, run: open }]
             : []),
           ...(agent.providerFamily ? [{ label: signedOut ? "Sign in" : "Sign in again", run: () => void openProviderLogin(agent.id).catch(fail) }] : []),
         ];
@@ -287,7 +289,7 @@ export function SideUsage({ agents, open, fail }: { agents: Agent[]; open(): voi
           >
             <StackRings windows={windows} size={20} signedOut={signedOut} />
             <span className="trunc">{accountTitle(agent, entry)}</span>
-            <span className="sideval">{signedOut ? "Sign in" : entry?.status === "unsupported" ? "Not reported" : left === null ? "–" : `${left}%`}</span>
+            <span className="sideval">{entry?.status === "stale" && "Last reported "}{signedOut ? "Sign in" : entry?.status === "unsupported" ? "Not reported" : left === null ? "–" : `${left}%`}</span>
           </button>
         );
       })}

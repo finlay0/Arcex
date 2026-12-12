@@ -5,8 +5,9 @@ import type { PlanUsage, PlanUsageWindow } from "@arcex/contracts";
 
 // A fresh reading for one account, sent by the engine after a turn on it or a reset.
 window.addEventListener("arcex:plan-usage", (event) => {
-  const usage = (event as CustomEvent<PlanUsage>).detail;
-  if (!usage?.agentId) return;
+  const detail = (event as CustomEvent<PlanUsage>).detail;
+  if (!detail?.agentId) return;
+  const usage = reading(detail);
   const list = state.usage ?? [];
   set({ usage: list.some((entry) => entry.agentId === usage.agentId) ? list.map((entry) => entry.agentId === usage.agentId ? usage : entry) : [...list, usage] });
 });
@@ -15,7 +16,7 @@ let lastCheck = 0;
 window.addEventListener("focus", () => {
   if (listeners.size && Date.now() - lastCheck > 60_000) void checkUsage();
 });
-import { call } from "./store.ts";
+import { call, useStore } from "./store.ts";
 
 type State = { usage: PlanUsage[] | null; checking: boolean; failed: boolean; notice: string | null };
 let state: State = { usage: null, checking: false, failed: false, notice: null };
@@ -23,10 +24,34 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let request = 0;
+let owner: string | undefined;
 
 function set(next: Partial<State>) {
   state = { ...state, ...next };
   for (const listener of listeners) listener();
+}
+
+// A failed refresh must not re-enable a reset from an older cached response.
+const invalidated = new Map<string, number>();
+function lastReported(entry: PlanUsage): PlanUsage {
+  if (entry.status !== "available") return entry;
+  invalidated.set(entry.agentId, Math.max(entry.checkedAt, invalidated.get(entry.agentId) ?? 0));
+  return { ...entry, status: "stale", resets: undefined };
+}
+
+function reading(entry: PlanUsage): PlanUsage {
+  const previous = invalidated.get(entry.agentId);
+  if (previous === undefined) return entry;
+  if (entry.checkedAt <= previous) return lastReported(entry);
+  if (entry.status === "available") invalidated.delete(entry.agentId);
+  return entry;
+}
+
+// An open menu or a second click must still point to the same fresh account reading.
+export function reserveReset(entry: PlanUsage): boolean {
+  if (state.checking || entry.status !== "available" || !entry.resets?.available || !state.usage?.includes(entry)) return false;
+  set({ usage: state.usage.map((item) => item === entry ? lastReported(item) : item) });
+  return true;
 }
 
 export async function checkUsage(refresh = false) {
@@ -35,9 +60,12 @@ export async function checkUsage(refresh = false) {
   set({ checking: true, failed: false });
   try {
     const usage = await call("agents.planUsage", refresh ? { refresh: true } : {});
-    if (id === request) set({ usage, checking: false });
+    if (id === request) set({ usage: usage.map((entry) => {
+      const live = state.usage?.find((item) => item.agentId === entry.agentId);
+      return live && live.checkedAt > entry.checkedAt ? live : reading(entry);
+    }), checking: false });
   } catch {
-    if (id === request) set({ checking: false, failed: true });
+    if (id === request) set({ checking: false, failed: true, usage: state.usage?.map(lastReported) ?? null });
   }
 }
 
@@ -50,8 +78,16 @@ export function notify(text: string) {
 }
 
 export function usePlanUsage(): State & { refresh(): void; notify(text: string): void } {
+  const account = useStore().account?.id;
   const [, render] = useState(0);
   useEffect(() => {
+    if (owner !== account) {
+      owner = account;
+      ++request;
+      invalidated.clear();
+      clearTimeout(noticeTimer);
+      set({ usage: null, checking: false, failed: false, notice: null });
+    }
     const listener = () => render((count) => count + 1);
     listeners.add(listener);
     if (!state.usage && !state.checking) void checkUsage();
@@ -61,10 +97,12 @@ export function usePlanUsage(): State & { refresh(): void; notify(text: string):
       if (!listeners.size && timer) {
         clearInterval(timer);
         timer = null;
+        ++request;
+        state = { usage: null, checking: false, failed: false, notice: null };
       }
     };
-  }, []);
-  return { ...state, refresh: () => void checkUsage(true), notify };
+  }, [account]);
+  return { ...state, usage: owner === account ? state.usage : null, refresh: () => void checkUsage(true), notify };
 }
 
 /** How much of a window is left, as a whole percent. */

@@ -4,7 +4,8 @@ import type { Agent } from "@arcex/contracts";
 import { Art } from "./Art.tsx";
 import { setupGuides } from "./Settings.tsx";
 import { Icon } from "./shared.tsx";
-import { call } from "./store.ts";
+import { usePlanUsage, tightest, leftOf } from "./usage.ts";
+import { call, useStore } from "./store.ts";
 
 /**
  * The first screen a new user sees: which agents are already on this computer, a sign-in for any that need one, and
@@ -12,6 +13,9 @@ import { call } from "./store.ts";
  */
 export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[]; defaultAgent: string; done(): void; fail(error: unknown): void }) {
   const status = useProviderStatus();
+  const { account } = useStore();
+  const { usage } = usePlanUsage();
+  const [more, setMore] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<{ agentId: string; message: string } | null>(null);
   const [checkingAgain, setCheckingAgain] = useState(false);
@@ -48,12 +52,15 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
       <div className="inner">
         <img className="mark logo" src="./mark.png" alt="" />
         <h2>Welcome to Arcex</h2>
-        <p className="lead">Set up an AI agent to start working on a project. Each agent uses its own sign-in.</p>
+        <p className="lead">Signed in to Arcex{account?.handle ? ` as ${account.handle}` : ""}. Each agent uses its own sign-in.</p>
         <div className="wagents" aria-busy={checking}>
           {builtins.map((agent) => {
             const state = status?.find((entry) => entry.id === agent.id);
             const guide = Object.hasOwn(setupGuides, agent.id) ? setupGuides[agent.id] : undefined;
-            const label = !state ? checkFailed ? "Status unknown" : "Checking…" : !state.installed ? "Not installed" : state.signedIn === false ? "Sign-in required" : state.signedIn === true ? "Ready" : "Sign-in status unknown";
+            const entry = usage?.find((item) => item.agentId === agent.id);
+            const window = entry?.status === "available" ? tightest(entry.windows) : null;
+            const left = window && leftOf(window);
+            const label = !state ? checkFailed ? "Status unknown" : "Checking…" : !state.installed ? "Not installed" : state.signedIn === false ? "Installed · Sign-in required" : state.signedIn === true ? `Ready · Signed in · ${left === null ? "Allowance unknown" : `${window?.label} · ${left}% left`}` : "Installed · Sign-in status unknown";
             return (
               <div key={agent.id} className="wagent">
                 <div className="wname">
@@ -68,10 +75,10 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
                   )}
                   {state?.installed && state.signedIn === false &&
                     ((state.signInMethods?.length ?? 0) > 0 ? (
-                      state.signInMethods!.slice(0, 1).map((method) => (
+                      state.signInMethods!.slice(0, more === agent.id ? undefined : 1).map((method, index) => (
                         <button
                           key={method.id}
-                          className="btn"
+                          className={index === 0 ? "btn primary" : "btn"}
                           disabled={signingIn !== null}
                           onClick={() => {
                             setSigningIn(agent.id);
@@ -89,6 +96,10 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
                         Sign in using terminal
                       </button>
                     ))}
+                  {state?.installed && state.signedIn === false && (state.signInMethods?.length ?? 0) > 1 &&
+                    <button className="link" aria-expanded={more === agent.id} onClick={() => setMore(more === agent.id ? null : agent.id)}>
+                      {more === agent.id ? "Show fewer options" : "Other ways to sign in"}
+                    </button>}
                 </div>
                 {signInError?.agentId === agent.id && !ready(agent.id) && <p role="alert">{signInError.message}</p>}
               </div>

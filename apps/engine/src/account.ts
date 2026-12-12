@@ -123,7 +123,7 @@ export function createAccountClient(
       const isDailyLimit = response.status === 503 && code === "sign_in_daily_limit";
       const error = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : "";
       const now = Date.now();
-      const retryAt = response.status === 429 || response.status === 503 ? serverRetryAt(response.headers.get("retry-after"), now) : undefined;
+      const retryAt = response.status === 429 || response.status >= 500 ? serverRetryAt(response.headers.get("retry-after"), now) : undefined;
       const waitUntil = retryAt ?? (isDailyLimit ? nextUtcMidnight(now) : undefined);
       const time = retryAt === undefined ? null : new Date(retryAt).toLocaleString(undefined, {
         month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
@@ -312,7 +312,14 @@ export function createAccountClient(
       if (!result.success) throw new Error(UNAVAILABLE);
       const { token: connected } = result.data;
       try {
-        const account = await readProfile(connected);
+        // The exchange code is single-use. Only repeat the read, once, while the workspace stays locked.
+        const account = await readProfile(connected).catch(async (error: unknown) => {
+          const transient = error instanceof NetworkError ||
+            (error instanceof AccountError && [500, 502, 503, 504].includes(error.status) && error.retryAt === undefined);
+          if (!transient) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          return readProfile(connected);
+        });
         await saveToken(connected);
         verifyOwner(account);
         notify(account);
