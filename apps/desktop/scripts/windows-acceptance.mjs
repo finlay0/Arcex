@@ -41,9 +41,16 @@ async function launch(label, script) {
   return body;
 }
 function installedVersion() {
-  return execFileSync("powershell.exe", ["-NoProfile", "-Command", "(Get-Item -LiteralPath $env:ARCEX_TEST_EXE).VersionInfo.ProductVersion"], {
+  // NSIS can replace Arcex.exe before resources/ide is extracted. It writes the
+  // per-user uninstall entry after extraction, so wait for both versions to agree.
+  return execFileSync("powershell.exe", ["-NoProfile", "-Command", String.raw`
+    $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+      Where-Object { $_.DisplayIcon -eq ($env:ARCEX_TEST_EXE + ',0') }
+    $version = (Get-Item -LiteralPath $env:ARCEX_TEST_EXE).VersionInfo.ProductVersion -replace '^(\d+\.\d+\.\d+)\.0$', '$1'
+    if ($entry.DisplayVersion -eq $version) { $version }
+  `], {
     env: { ...env, ARCEX_TEST_EXE: exe }, windowsHide: true, encoding: "utf8",
-  }).trim().replace(/^(\d+\.\d+\.\d+)\.0$/, "$1");
+  }).trim();
 }
 try {
   execFileSync(path.join(temp, from, 'Arcex-Setup-' + from + '.exe'), ["/S", "/D=" + install], { env, windowsHide: true, timeout: 120000 });

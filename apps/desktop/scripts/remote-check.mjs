@@ -102,6 +102,12 @@ async function signIn(rpc, win) {
   const listener = win ? null : await listenForAccountCallback((data) => { callback = data; });
   const run = (source) => win.webContents.executeJavaScript(source);
   try {
+    // The renderer restores pending flows on startup and finishes their callbacks.
+    // Let that check finish before the fixture starts a flow it will redeem itself.
+    if (win) await eventually(
+      () => run("!!document.querySelector('.auth-providers button:enabled')"),
+      "The desktop did not finish checking its initial account status",
+    );
     const port = listener?.port ?? await run(`(() => {
       window.fixtureAccountCallback = new Promise((resolve) => {
         const unsubscribe = window.arcex.onAccountCallback((data) => {
