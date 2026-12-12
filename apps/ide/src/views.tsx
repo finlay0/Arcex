@@ -1936,6 +1936,7 @@ function SaveVersion({ projectId, message, turn, fail, className = "btn" }: {
       {state === "loading" ? "Reviewing…" : state === "saved" ? "Saved" : "Save a version"}
     </button>
     {review && <VersionDialog projectId={projectId} message={turn ? message : ""} review={review} close={() => setReview(null)} refresh={open}
+      // Refresh the parent list after dismissal so a clean folder cannot unmount its receipt.
       saved={() => {
         setReview(null);
         setState("saved");

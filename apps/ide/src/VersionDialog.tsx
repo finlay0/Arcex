@@ -18,6 +18,19 @@ export function VersionDialog({ projectId, message, review, close, saved, refres
   const [title, setTitle] = useState(message);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [version, setVersion] = useState("");
+  const [remaining, setRemaining] = useState<string[] | null>(null);
+  const finish = version ? saved : close;
+  async function refreshRemaining() {
+    setError("");
+    setRemaining(null);
+    try {
+      const latest = await call("project.reviewVersion", { projectId });
+      setRemaining([...new Set(latest.files.map(file => file.path))]);
+    } catch (err) {
+      setError("Your version was saved. Couldn’t refresh the remaining changes. " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
   useLayoutEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -70,16 +83,38 @@ export function VersionDialog({ projectId, message, review, close, saved, refres
   async function save() {
     setSaving(true);
     try {
-      await call("project.saveVersion", { projectId, message: title, selection: { token: review.token, picks: choices } });
+      const { id } = await call("project.saveVersion", { projectId, message: title, selection: { token: review.token, picks: choices } });
+      setVersion(id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
       return;
     }
-    saved();
+    setSaving(false);
+    void refreshRemaining();
   }
   return <dialog className="version-review" ref={dialog} aria-labelledby="review-title"
-    onCancel={event => { event.preventDefault(); if (!saving) close(); }} onKeyDown={event => event.stopPropagation()}>
+    onCancel={event => { event.preventDefault(); if (!saving) finish(); }} onKeyDown={event => event.stopPropagation()}>
+    {version ? <>
+      <h2 id="review-title" role="status">Saved version <code>{version}</code></h2>
+      <div className="version-receipt">
+        <h3>Saved · {choices.length} {choices.length === 1 ? "file" : "files"}</h3>
+        <ul>{choices.map(choice => <li key={choice.path}>{choice.path}
+          {choice.hunks && <span> · {choice.hunks.length} selected {choice.hunks.length === 1 ? "section" : "sections"}</span>}
+          {choice.staged && <span> · staged</span>}
+        </li>)}</ul>
+        <h3>Still unsaved{remaining && " · " + remaining.length}</h3>
+        {error ? <p role="alert">{error}</p> : !remaining ? <p role="status">Checking the project…</p>
+          : remaining.length ? <ul>{remaining.map(path => <li key={path}>{path}</li>)}</ul>
+          : <p>No changes left in this project.</p>}
+        <h3>Checks</h3>
+        <p>Arcex verified the selected changes before saving. It didn’t run project tests or collect test results from Git hooks.</p>
+      </div>
+      <footer>
+        {!!error && <button className="btn" onClick={() => void refreshRemaining()}>Refresh changes</button>}
+        <button className="btn primary" onClick={finish}>Done</button>
+      </footer>
+    </> : <>
     <h2 id="review-title">Save a version</h2>
     <input type="text" placeholder="Version name (optional)" aria-label="Version name" maxLength={500} value={title} disabled={saving} onChange={e => setTitle(e.target.value)} />
     <fieldset disabled={saving}>
@@ -91,10 +126,11 @@ export function VersionDialog({ projectId, message, review, close, saved, refres
     {error && <p role="alert">{error}</p>}
     <footer>
       <button className="btn ghost" disabled={saving} onClick={close}>Cancel</button>
-      <button className="btn" disabled={saving} onClick={refresh}>Refresh</button>
+      <button className="btn" disabled={saving} onClick={refresh}>Refresh review</button>
       <button className="btn primary" disabled={!choices.length || saving || !!error} onClick={() => void save()}>
         {saving ? "Saving…" : "Save " + choices.length + (choices.length === 1 ? " file" : " files")}
       </button>
     </footer>
+    </>}
   </dialog>;
 }
