@@ -58,7 +58,14 @@ export function previewFile(token: string): { file: string; mime: string } | nul
 export type ZipEntry = { name: string; size: number; folder: boolean };
 
 /** The entries of a ZIP file, read from its central directory. Up to 2,000. */
+export type ZipPart = ZipEntry & { flags: number; method: number; crc: number; packed: number; offset: number };
+
 export async function zipEntries(file: string, size: number): Promise<{ entries: ZipEntry[]; total: number }> {
+  const { entries, total } = await zipDirectory(file, size);
+  return { entries: entries.map(({ name, size, folder }) => ({ name, size, folder })), total };
+}
+
+export async function zipDirectory(file: string, size: number, maxDirectory = 64 * 1024 * 1024) {
   const handle = await open(file, "r");
   try {
     // The end record sits in the last 22 bytes plus up to 64 KB of comment.
@@ -71,10 +78,10 @@ export async function zipEntries(file: string, size: number): Promise<{ entries:
     const total = tail.readUInt16LE(end + 10);
     const directorySize = tail.readUInt32LE(end + 12);
     const directoryAt = tail.readUInt32LE(end + 16);
-    if (directoryAt === 0xffffffff || directorySize > 64 * 1024 * 1024) throw new Error("this ZIP file is too large to list");
+    if (directoryAt === 0xffffffff || directorySize > maxDirectory || directoryAt + directorySize > size) throw new Error("this ZIP file is too large to list");
     const directory = Buffer.alloc(directorySize);
     await handle.read(directory, 0, directorySize, directoryAt);
-    const entries: ZipEntry[] = [];
+    const entries: ZipPart[] = [];
     let at = 0;
     while (at + 46 <= directory.length && directory.readUInt32LE(at) === 0x02014b50 && entries.length < 2000) {
       const flags = directory.readUInt16LE(at + 8);
@@ -83,7 +90,10 @@ export async function zipEntries(file: string, size: number): Promise<{ entries:
       const extra = directory.readUInt16LE(at + 30);
       const comment = directory.readUInt16LE(at + 32);
       const name = directory.subarray(at + 46, at + 46 + nameLength).toString((flags & 0x800) === 0 ? "latin1" : "utf8");
-      entries.push({ name, size: unpacked, folder: name.endsWith("/") });
+      if (at + 46 + nameLength + extra + comment > directory.length) throw new Error("Incomplete ZIP directory.");
+      entries.push({ name, size: unpacked, folder: name.endsWith("/"), flags,
+        method: directory.readUInt16LE(at + 10), crc: directory.readUInt32LE(at + 16),
+        packed: directory.readUInt32LE(at + 20), offset: directory.readUInt32LE(at + 42) });
       at += 46 + nameLength + extra + comment;
     }
     return { entries, total };

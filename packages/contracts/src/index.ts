@@ -305,7 +305,13 @@ export type StorageKind = ClearableStorage | "agents" | "database";
 export type WorkspaceBackups = { entries: { id: string; bytes: number; savedAt: number }[]; pending: boolean; failed: boolean };
 export type StorageEntry = { kind: StorageKind; bytes: number; files: number; freeable: number };
 
+export type TextPage = {
+  start: number; end: number; size: number; text: string; previous: number;
+  search?: { found: boolean; next: number };
+};
+export type OfficePreview = { kind: "office"; parts: { name: string; xml: string }[]; limited: boolean };
 export type FilePreview =
+  | OfficePreview
   | { kind: "image" | "pdf" | "audio" | "video" | "font"; url: string }
   | { kind: "zip"; entries: { name: string; size: number; folder: boolean }[]; total: number };
 
@@ -746,6 +752,8 @@ export const requests = {
   "terminal.resize": req(z.object({ id: line(80), cols: size(500), rows: size(200) })).returns<Ok>(),
   "terminal.close": req(z.object({ id: line(80) })).returns<Ok>(),
   /** One project file for the side panel, at most 1 MB. `text` is missing for binary files and files too large to show. */
+  "project.textPage": req(z.object({ ...project, path, offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    query: z.string().min(1).max(256).optional() })).returns<TextPage>(),
   "project.readFile": req(z.object({ ...project, path })).returns<FileRead>(),
   /** Saves a file edited by hand. With `expect`, refuses (`changed: true`) when the file no longer matches that hash. */
   "project.writeFile": req(z.object({ ...project, path, text: z.string().max(1024 * 1024), expect: z.string().max(80).optional() })).returns<{ changed?: true; hash?: string }>(),

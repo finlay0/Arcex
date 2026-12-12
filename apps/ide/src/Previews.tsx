@@ -1,3 +1,4 @@
+import { OfficeDocument } from "./DocumentPreview.tsx";
 import { useEffect, useMemo, useState } from "react";
 import type { FilePreview } from "@arcex/contracts";
 import { Md } from "./md.tsx";
@@ -7,6 +8,7 @@ import { Md } from "./md.tsx";
 const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`);
 
 export function MediaPreview({ preview, name }: { preview: FilePreview; name: string }) {
+  if (preview.kind === "office") return <OfficeDocument preview={preview} />;
   if (preview.kind === "image") return <div className="pvmedia pvimage"><img src={preview.url} alt={name} /></div>;
   if (preview.kind === "pdf") return <iframe className="pvpdf" src={preview.url} title={name} />;
   if (preview.kind === "audio") return <div className="pvmedia"><audio controls src={preview.url} aria-label={name} /></div>;

@@ -1,3 +1,4 @@
+import { TextPages } from "./DocumentPreview.tsx";
 import { VersionDialog } from "./VersionDialog.tsx";
 import { chooseFolder } from "./FolderPicker.tsx";
 import { RunCard, SELECT_STEP } from "./Rail.tsx";
@@ -1792,7 +1793,7 @@ function FileView({ project, path, line: focus, refresh, back, fail }: { project
       </div>
       {!file ? <p className="muted fvnote">Loading…</p>
         : "error" in file ? <p className="muted fvnote">Couldn't open this file: {file.error}</p>
-        : file.tooLarge ? <p className="muted fvnote">This file is {Math.round(file.size / 1024 / 1024 * 10) / 10} MB, too large to show here.</p>
+        : file.tooLarge ? <TextPages key={project.id + path + refresh} projectId={project.id} path={path} />
         : file.preview ? <MediaPreview preview={file.preview} name={name} />
         : file.binary ? <p className="muted fvnote">This file isn't text, so it can't be shown here.</p>
         : edit ? (

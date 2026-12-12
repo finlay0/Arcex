@@ -1,3 +1,4 @@
+import { officePreview, textPage } from "./documentPreview.ts";
 // A project's folder as the app shows it: creating projects, browsing and editing their files, instructions and preview.
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
@@ -16,7 +17,7 @@ import { projectFile, type ProjectDeps } from "./projectDeps.ts";
 type FileHandlers = Pick<
   Handlers,
   | "project.create" | "project.probePreview" | "project.setPreview" | "project.update" | "project.files" | "project.instructions"
-  | "project.saveInstructions" | "project.editors" | "project.openIn" | "project.readFile" | "project.writeFile" | "project.grep"
+  | "project.saveInstructions" | "project.editors" | "project.openIn" | "project.readFile" | "project.textPage" | "project.writeFile" | "project.grep"
   | "project.search" | "project.previewSuggestions"
 >;
 
@@ -49,6 +50,9 @@ async function readProjectFile(root: string, file: string) {
   const stats = statSync(file);
   if (!stats.isFile()) throw new Error("that isn't a file");
   const relative = path.relative(root, file).split(path.sep).join("/");
+  if (/\.(?:docx|xlsx|pptx)$/i.test(file)) {
+    return { path: relative, size: stats.size, binary: true, preview: await officePreview(file, stats.size) };
+  }
   const preview = previewKind(file);
   if (preview && stats.size <= MAX_PREVIEW) {
     if (preview.kind === "zip") return { path: relative, size: stats.size, binary: true, preview: { kind: "zip" as const, ...(await zipEntries(file, stats.size)) } };
@@ -161,6 +165,10 @@ export function projectFileHandlers({ about, db, emit, projects, threads, projec
       const project = projectOf(params.projectId);
       const target = params.path === undefined ? project.cwd : (await projectFile(project, params.path)).file;
       return ok(await openIn(params.editor, target, target !== project.cwd && statSync(target).isFile()));
+    },
+    async "project.textPage"(params) {
+      const { file } = await projectFile(projectOf(params.projectId), params.path);
+      return textPage(file, params.offset, params.query);
     },
     async "project.readFile"(params) {
       const { root, file } = await projectFile(projectOf(params.projectId), params.path);
