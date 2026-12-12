@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import type { Item, Requests, Thread } from "@arcex/contracts";
 import { openDb } from "../src/db.ts";
 import { createEngine } from "../src/engine.ts";
-import { snapshot } from "../src/git.ts";
+import { reviewVersion, saveVersion, snapshot } from "../src/git.ts";
 import { createCopy, type Copy } from "../src/worktrees.ts";
 
 function setup(t: TestContext) {
@@ -135,4 +135,38 @@ test("turn restore and rewind keep unrelated edits and require the reviewed conv
   assert.equal(readFileSync(path.join(cwd, "manual.txt"), "utf8"), "later manual edit\n");
   assert.deepEqual(await call("thread.items", { threadId }), []);
   assert.equal(git(cwd, "diff", "--cached", "--name-only"), "");
+});
+
+test("save a reviewed hunk in a subfolder without consuming staged siblings, mixed files or later edits", async t => {
+  const { cwd, git, write, commit } = setup(t);
+  const sub = path.join(cwd, "sub");
+  mkdirSync(sub);
+  const lines = Array.from({ length: 30 }, (_, n) => String(n) + "\n").join("");
+  const edited = lines.replace("0\n", "first\n").replace("29\n", "last\n");
+  write("sub/a", lines);
+  write("sub/b", lines);
+  write("sibling", "outside");
+  commit();
+  write("sibling", "outside staged");
+  write("sub/b", edited);
+  git(cwd, "add", "-A");
+  write("sub/b", edited + "extra\n");
+  write("sub/a", edited);
+  const review = await reviewVersion(sub);
+  assert.equal(review.files.find(file => file.path === "a")?.hunks.length, 2);
+  assert.ok(review.files.find(file => file.path === "b" && file.staged)?.mixed);
+  const selection = { token: review.token, picks: [{ path: "a", staged: false, hunks: [1] }, { path: "b", staged: true, hunks: [0] }] };
+  write("sub/later", "unreviewed");
+  await assert.rejects(saveVersion(sub, "stale", undefined, selection), /Review them again/);
+  await saveVersion(sub, "selected", undefined, { ...selection, token: (await reviewVersion(sub)).token });
+  assert.equal(git(cwd, "show", "HEAD:sub/a"), lines.replace("29\n", "last\n"));
+  assert.equal(git(cwd, "show", "HEAD:sub/b"), lines.replace("0\n", "first\n"));
+  assert.equal(git(cwd, "show", ":sub/b"), edited);
+  assert.equal(git(cwd, "show", "HEAD:sibling"), "outside");
+  assert.equal(git(cwd, "show", ":sibling"), "outside staged");
+  assert.equal(git(cwd, "status", "--porcelain").replaceAll("\r", ""), "M  sibling\n M sub/a\nMM sub/b\n?? sub/later\n");
+  await saveVersion(sub, "folder only");
+  assert.equal(git(cwd, "show", "HEAD:sub/later"), "unreviewed");
+  assert.equal(git(cwd, "show", "HEAD:sibling"), "outside");
+  assert.equal(git(cwd, "show", ":sibling"), "outside staged");
 });

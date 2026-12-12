@@ -14,7 +14,7 @@ type ToolHandlers = Pick<Handlers, Extract<keyof Handlers, `terminal.${string}` 
   | "project.scripts" | "project.saveCommand" | "project.removeCommand" | "project.publishState" | "project.branch" | "project.push"
   | "project.createPr" | "project.pullRequests" | "project.pullRequest" | "project.pullRequestDiff" | "project.issues" | "project.issue"
   | "project.githubSetup" | "project.createRepository" | "project.checkoutPr" | "project.skills" | "project.toggleHook" | "project.toggleSkill"
-  | "project.changes" | "project.branchChanges" | "project.branchDiff" | "project.saveVersion" | "project.versions" | "project.restoreVersion"
+  | "project.changes" | "project.branchChanges" | "project.branchDiff" | "project.reviewVersion" | "project.saveVersion" | "project.versions" | "project.restoreVersion"
   | "project.diff">>;
 
 const more = (count: number, shown: number) => (count > shown ? ` and ${count - shown} more` : "");
@@ -124,21 +124,24 @@ export function projectToolHandlers({ about, db, settings, threads, projectOf, i
       if (!base) throw new Error("this branch has nothing to compare with");
       return { text: await git.branchDiff(cwd, base, params.path) };
     },
+    async "project.reviewVersion"({ projectId, turn }) {
+      const project = idleProject(projectId);
+      const thread = turn && threads.get(turn.threadId);
+      const result = thread && thread.projectId === project.id && !thread.worktree
+        ? db.items(thread.id).find(item => item.id === turn?.itemId) : undefined;
+      const snapshots = result?.kind === "result" && !result.snapshots?.copyPath ? result.snapshots : undefined;
+      return git.reviewVersion(project.cwd, snapshots);
+    },
     async "project.saveVersion"(params) {
       // A turn still writing could leave half its work in the version.
       const project = idleProject(params.projectId);
       const given = params.message.replace(/\s+/g, " ");
-      const since = await git.lastSaved(project.cwd).catch(() => 0);
-      const worked = [...threads.values()].filter((thread) => thread.projectId === project.id && !thread.worktree && thread.updatedAt > since);
-      const recaps = worked.flatMap((thread) => {
-        const wrap = db.items(thread.id).findLast((entry) => entry.kind === "wrap" && Boolean(entry.recap));
-        return wrap?.kind === "wrap" ? [{ title: thread.title, recap: wrap.recap }] : [];
-      });
+      if (!params.selection) throw new Error("Review the changes before saving.");
       let subject = given;
-      return git.saveVersion(project.cwd, () => subject || "Save a version", (files) => {
-        if (!subject || /^Save \d+ changed files?$/.test(subject)) subject = subjectFor(worked, files);
-        return bodyFor(recaps, files);
-      });
+      return withFileOperation([project.cwd], () => git.saveVersion(project.cwd, () => subject, (files) => {
+        if (!subject || /^Save \d+ changed files?$/.test(subject)) subject = subjectFor([], files);
+        return bodyFor([], files);
+      }, params.selection));
     },
     "project.versions": (params) => git.versions(cwdOf(params.projectId)),
     async "project.restoreVersion"(params) {

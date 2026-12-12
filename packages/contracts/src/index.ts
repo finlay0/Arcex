@@ -333,6 +333,23 @@ export type Question = {
 };
 
 export type Change ={ path: string; status: "added" | "changed" | "removed"; added: number; removed: number };
+export type VersionFile = {
+  path: string;
+  how: "added" | "changed" | "removed";
+  staged: boolean;
+  mixed: boolean;
+  fromTurn: boolean;
+  header: string;
+  hunks: string[];
+};
+export type VersionReview = { token: string; files: VersionFile[] };
+const versionSelection = z.object({
+  token: z.string().regex(/^[a-f0-9]{64}$/),
+  picks: z.array(z.object({
+    path: z.string().min(1).max(4096), staged: z.boolean(),
+    hunks: z.array(z.number().int().nonnegative()).min(1).max(5000).optional(),
+  })).min(1).max(500),
+});
 
 /** One entry in the curated toolbox. No prices: they change too often to be trusted. */
 export type Tool = { id: string; name: string; category: string; what: string; goodFor: string; tradeoffs: string; url: string };
@@ -740,7 +757,8 @@ export const requests = {
   "project.branchChanges": req(z.object(project)).returns<Change[]>(),
   "project.branchDiff": req(z.object({ ...project, path })).returns<{ text: string }>(),
   /** Saves everything in the project folder as a version (a Git commit, kept out of sight). */
-  "project.saveVersion": req(z.object({ ...project, message: z.string().trim().max(2000).default("") })).returns<{ id: string }>(),
+  "project.reviewVersion": req(z.object({ ...project, turn: z.object({ threadId: key, itemId: key }).optional() })).returns<VersionReview>(),
+  "project.saveVersion": req(z.object({ ...project, message: z.string().trim().max(2000).default(""), selection: versionSelection.optional() })).returns<{ id: string }>(),
   /** Saved versions, newest first. */
   "project.versions": req(z.object(project)).returns<Commit[]>(),
   /** Puts the folder back the way it was in a saved version. The difference shows as unsaved changes. */

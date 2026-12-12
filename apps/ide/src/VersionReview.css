@@ -1,0 +1,16 @@
+.version-review { width: min(660px, 94vw); max-height: 90vh; padding: 20px; border: 0; border-radius: var(--r-lg); box-shadow: var(--sh-pop); color: var(--ink); background: var(--page); text-align: left; font: 14px/1.5 "Geist", sans-serif; white-space: normal; }
+.version-review[open] { display: flex; flex-direction: column; gap: 12px; }
+.version-review::backdrop { background: rgb(0 0 0 / .45); }
+.version-review h2 { font-size: 18px; margin: 0; }
+.version-review h3 { font-size: 14px; margin: 12px 0 6px; }
+.version-review fieldset { border: 0; min-width: 0; margin: 0; padding: 0 6px 0 0; overflow: auto; }
+.version-review input[type=text] { padding: 6px 9px; background: var(--raised); border-radius: var(--r-sm); box-shadow: var(--sh-ctl); }
+.version-review input[type=checkbox] { width: 15px; height: 15px; flex: none; margin: 3px 0 0; accent-color: var(--live); }
+.version-review article { padding: 9px 3px; border-top: 1px solid var(--line-2); }
+.version-review label { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; overflow-wrap: anywhere; }
+.version-review strong { flex: 1; font-weight: 500; white-space: pre-wrap; }
+.version-review span, .version-review summary, .version-review p { font-size: 13px; color: var(--ink-2); margin: 3px 0; }
+.version-review p[role=alert] { color: var(--stop); }
+.version-review summary { cursor: pointer; margin-left: 24px; }
+.version-review pre { margin: 4px 0; padding: 8px; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--chrome); border-radius: var(--r-sm); font: 12px/1.5 var(--mono); }
+.version-review footer { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }

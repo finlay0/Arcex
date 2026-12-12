@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync } from "node:fs";
-import { lstat, open, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rename, writeFile, lstat, open, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Change } from "@arcex/contracts";
+import type { Change, Params, VersionFile, VersionReview } from "@arcex/contracts";
 import { lstatOrNull, numberOf } from "./inputs.ts";
 import { runBytes, runFile, type Ran } from "./run.ts";
 
@@ -272,32 +273,176 @@ export async function undoTurn(cwd: string, before: string, after: string, file:
   return { undone: result.restored, changedSince: result.changedSince };
 }
 
-/**
- * Saves everything in the project folder as a new version (a Git commit), so the user can come back to it. It uses
- * the user's own Git name and email; on a computer where Git has none, the computer's user name stands in, so a
- * first-time user isn't stopped by Git setup.
- */
-export async function saveVersion(cwd: string, message: string | (() => string), body?: (files: SavedFile[]) => string): Promise<{ id: string }> {
-  const status = await git(cwd, ["status", "--porcelain", "-uall", "--", "."]);
-  if (!status.trim()) throw new Error("there's nothing new to save");
-  const files: SavedFile[] = status.split(/\r?\n/).filter((line) => line.length > 3).map((line) => {
-    const code = line.slice(0, 2);
-    const name = line.slice(3).replace(/^.* -> /, "").replace(/^"|"$/g, "");
-    return { path: name, how: code.includes("?") || code.includes("A") ? "added" : code.includes("D") ? "removed" : "changed" };
-  });
-  const details = body?.(files).trim();
-  const configured = (await git(cwd, ["config", "user.email"], { allowExit1: true })).trim();
-  const name = (() => {
-    try {
-      return os.userInfo().username.replace(/[^\w .-]/g, "").slice(0, 60) || "Arcex user";
-    } catch {
-      return "Arcex user";
+
+type Selection = NonNullable<Params<"project.saveVersion">["selection"]>;
+type Turn = { before: string; after: string };
+
+async function withScratch<T>(cwd: string, run: (dir: string, gitDir: string) => Promise<T>) {
+  const gitDir = (await git(cwd, ["rev-parse", "--absolute-git-dir"])).trimEnd();
+  const dir = await mkdtemp(path.join(gitDir, "arcex-save-"));
+  try { return await run(dir, gitDir); } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+async function headOf(cwd: string) {
+  const head = (await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowExit1: true })).trim();
+  const branch = (await git(cwd, ["symbolic-ref", "-q", "HEAD"], { allowExit1: true })).trim();
+  return { head, branch };
+}
+
+// Snapshot the working folder over HEAD, never over the user's index. Rebuilding from
+// a fresh read-tree also avoids trusting cached worktree mtimes during validation.
+async function versionState(cwd: string, dir: string, gitDir: string) {
+  const { head, branch } = await headOf(cwd);
+  const index = path.join(dir, "working");
+  const original = path.join(dir, "original");
+  await git(cwd, ["read-tree", head || "--empty"], { index });
+  const base = head || (await git(cwd, ["write-tree"], { index })).trim();
+  if (existsSync(path.join(gitDir, "index"))) await copyFile(path.join(gitDir, "index"), original);
+  else await git(cwd, ["read-tree", "--empty"], { index: original });
+  const staged = (await git(cwd, ["write-tree"], { index: original })).trim();
+  const working = await treeOf(cwd, index);
+  const token = createHash("sha256").update(JSON.stringify([cwd, head, branch, staged, working])).digest("hex");
+  return { head, branch, base, staged, working, token, original };
+}
+
+async function changedPaths(cwd: string, base: string, tree: string) {
+  if (base === tree) return new Map<string, SavedFile["how"]>();
+  const names = await git(cwd, ["diff", "--no-renames", "--relative", "--name-status", "-z", base, tree, "--", "."]);
+  if (names.includes("�")) throw new Error("Git couldn't read a file name.");
+  const parts = names.split("\0");
+  const files = new Map<string, SavedFile["how"]>();
+  for (let i = 0; i + 1 < parts.length; i += 2) files.set(parts[i + 1]!, statusOf(parts[i]!));
+  if (files.size > 500) throw new Error("Review up to 500 changes at a time. Reduce the changes in this folder first.");
+  return files;
+}
+
+async function reviewFiles(cwd: string, state: Awaited<ReturnType<typeof versionState>>, turn?: Turn) {
+  const { base, working, staged } = state;
+  const stagedPaths = await changedPaths(cwd, base, staged);
+  const unstaged = await changedPaths(cwd, staged, working);
+  // A snapshot match identifies an interval, never the author. A missing tree means unknown.
+  const differences = turn && TREE.test(turn.before) && TREE.test(turn.after)
+    ? await Promise.all([changedPaths(cwd, base, turn.before), changedPaths(cwd, turn.after, working)]).catch(() => null)
+    : null;
+  const files: VersionFile[] = [];
+  for (const tree of new Set([staged, working])) {
+    const names = tree === staged ? stagedPaths : await changedPaths(cwd, base, working);
+    if (!names.size) continue;
+    const raw = await git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+      "--relative", "--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+", "--output-indicator-old=-",
+      "--output-indicator-context= ", "-U3", base, tree, "--", "."], { maxBuffer: 4_000_000 });
+    const patches = raw.split(/(?=^diff --git )/m);
+    if (patches.length !== names.size) throw new Error("Git couldn't pair the changes with their files.");
+    let at = 0;
+    for (const [file, how] of names) {
+      const patch = patches[at++]!;
+      const mixed = stagedPaths.has(file) && unstaged.has(file);
+      if (tree !== staged && stagedPaths.has(file) && !mixed) continue;
+      const [header = "", ...hunks] = patch.split(/(?=^@@ -)/m);
+      const partial = how === "changed" && hunks.length > 1 && (tree === staged || !mixed)
+        && !patch.includes("�") && !/^(?:old mode|new mode|index .* 160000)/m.test(header);
+      files.push({ path: file, how, staged: tree === staged, mixed,
+        fromTurn: !!differences && !mixed && differences.every(paths => !paths.has(file)),
+        header: partial ? header : patch, hunks: partial ? hunks : [] });
     }
-  })();
-  const identity = configured ? [] : ["-c", `user.name=${name}`, "-c", `user.email=${name.replace(/\s+/g, ".").toLowerCase()}@localhost`];
-  await git(cwd, ["add", "-A", "--", "."]);
-  await git(cwd, [...identity, "commit", "-q", "-m", (typeof message === "function" ? message() : message).slice(0, 500), ...(details ? ["-m", details.slice(0, 8000)] : [])]);
-  return { id: (await git(cwd, ["rev-parse", "--short", "HEAD"])).trim() };
+  }
+  return files;
+}
+
+export async function reviewVersion(cwd: string, turn?: Turn): Promise<VersionReview> {
+  return withScratch(cwd, async (dir, gitDir) => {
+    const state = await versionState(cwd, dir, gitDir);
+    return { token: state.token, files: await reviewFiles(cwd, state, turn) };
+  });
+}
+
+// A NUL-delimited literal path list keeps whitespace and pathspec punctuation intact,
+// and avoids the Windows command-line length limit.
+async function copyPaths(cwd: string, dir: string, index: string, tree: string, files: string[]) {
+  if (!files.length) return;
+  const list = path.join(dir, "paths");
+  await writeFile(list, files.join("\0") + "\0");
+  await git(cwd, ["reset", "-q", tree, "--pathspec-from-file=" + list, "--pathspec-file-nul"], { index });
+}
+
+/** Commit only reviewed objects. The worktree is never written. */
+export async function saveVersion(cwd: string, message: string | (() => string), body?: (files: SavedFile[]) => string, selection?: Selection): Promise<{ id: string }> {
+  return withScratch(cwd, async (dir, gitDir) => {
+    if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].some(name => existsSync(path.join(gitDir, name)))) {
+      throw new Error("Finish the current Git operation before saving a version.");
+    }
+    const real = path.join(gitDir, "index");
+    const lock = real + ".lock";
+    const handle = await open(lock, "wx").catch(() => { throw new Error("Git is busy. Try saving again."); });
+    let locked = true;
+    try {
+      await handle.close();
+      const state = await versionState(cwd, dir, gitDir);
+      const { head, base, staged, working, original } = state;
+      const stale = "Changes have moved on. Review them again before saving.";
+      if (selection && state.token !== selection.token) throw new Error(stale);
+      const available = await reviewFiles(cwd, state);
+      const picks: Selection["picks"] = selection?.picks ?? available.filter(file => !file.staged && !file.mixed).map(({ path, staged }) => ({ path, staged }));
+      if (!picks.length) throw new Error("Choose changes to save.");
+      const selected = new Map<string, VersionFile>();
+      const patches: string[] = [];
+      const whole = { staged: [] as string[], working: [] as string[] };
+      for (const pick of picks) {
+        const file = available.find(f => f.path === pick.path && f.staged === pick.staged);
+        if (!file || selected.has(file.path)) throw new Error(stale);
+        selected.set(file.path, file);
+        if (pick.hunks) {
+          const keep = new Set(pick.hunks);
+          if (!keep.size || pick.hunks.some(i => !file.hunks[i])) throw new Error(stale);
+          patches.push(file.header + file.hunks.filter((_, i) => keep.has(i)).join(""));
+        } else whole[file.staged ? "staged" : "working"].push(file.path);
+      }
+      const index = path.join(dir, "selected");
+      await git(cwd, ["read-tree", base], { index });
+      await copyPaths(cwd, dir, index, staged, whole.staged);
+      await copyPaths(cwd, dir, index, working, whole.working);
+      if (patches.length) {
+        const patch = path.join(dir, "selected.patch");
+        await writeFile(patch, patches.join(""));
+        const root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trimEnd();
+        const prefix = (await git(cwd, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, "");
+        await git(root, ["apply", "--cached", "--whitespace=nowarn", ...(prefix ? ["--directory=" + prefix] : []), patch], { index });
+      }
+      const tree = (await git(cwd, ["write-tree"], { index })).trim();
+      if (tree === base) throw new Error("There's nothing new to save.");
+      // Staged selections already have the right index (including unselected staged
+      // hunks). Only update the index entries selected from the working folder.
+      const update = [...selected.values()].filter(file => !file.staged).map(file => file.path);
+      await copyPaths(cwd, dir, original, tree, update);
+      if (update.length) await copyFile(original, lock);
+      const details = body?.([...selected.values()]).trim();
+      const subject = (typeof message === "function" ? message() : message).slice(0, 500);
+      const configured = (await git(cwd, ["config", "user.email"], { allowExit1: true })).trim();
+      const name = os.userInfo().username.replace(/[^\w .-]/g, "").slice(0, 60) || "Arcex user";
+      const identity = configured ? [] : ["-c", "user.name=" + name, "-c", "user.email=" + name.replace(/\s+/g, ".").toLowerCase() + "@localhost"];
+      // Use the normal commit hooks with the private index. A hook may reject a
+      // save, but cannot silently add more changes to the reviewed tree.
+      const msg = path.join(dir, "message");
+      await writeFile(msg, subject + (details ? "\n\n" + details.slice(0, 8000) : "") + "\n");
+      const hook = (name: string, ...args: string[]) => git(cwd, ["hook", "run", "--ignore-missing", name, "--", ...args], { index });
+      await hook("pre-commit");
+      await hook("prepare-commit-msg", msg, "message");
+      await hook("commit-msg", msg);
+      if ((await git(cwd, ["write-tree"], { index })).trim() !== tree) throw new Error(stale);
+      const sign = (await git(cwd, ["config", "--bool", "commit.gpgsign"], { allowExit1: true })).trim() === "true";
+      const id = (await git(cwd, [...identity, "commit-tree", ...(sign ? ["-S"] : []), tree, ...(head ? ["-p", head] : []), "-F", msg], { index })).trim();
+      const current = await headOf(cwd);
+      if (current.branch !== state.branch || current.head !== head) throw new Error(stale);
+      await git(cwd, ["update-ref", "-m", "commit: " + subject.replace(/[\r\n]/g, " "), "HEAD", id, head || "0".repeat(id.length)]);
+      if (update.length) {
+        try { await rename(lock, real); locked = false; } catch { throw new Error("Version saved, but Git could not refresh staging. Review staged files before continuing."); }
+      }
+      await hook("post-commit").catch(() => {});
+      return { id: id.slice(0, 8) };
+    } finally {
+      if (locked) await rm(lock, { force: true });
+    }
+  });
 }
 
 export type Version = { id: string; message: string; time: number };

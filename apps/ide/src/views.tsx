@@ -1,3 +1,4 @@
+import { VersionDialog } from "./VersionDialog.tsx";
 import { chooseFolder } from "./FolderPicker.tsx";
 import { RunCard, SELECT_STEP } from "./Rail.tsx";
 import { ConnectorApp } from "./ConnectorApp.tsx";
@@ -1905,31 +1906,28 @@ export function prDraft(pr: { number: number; title: string; body: string; branc
   return `${parts.filter(Boolean).join("\n\n")}\n\n`;
 }
 
-/** "Save a version": commits the project's changes, out of sight. Says "Saved" for a moment afterwards. */
-function SaveVersion({ projectId, message, fail, className = "btn" }: { projectId: string; message: string; fail(error: unknown): void; className?: string }) {
-  const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
-  return (
-    <button
-      className={className}
-      disabled={state !== "idle"}
-      title="Save everything in this project as a version you can come back to"
-      onClick={() => {
-        setState("saving");
-        call("project.saveVersion", { projectId, message })
-          .then(() => {
-            setState("saved");
-            window.dispatchEvent(new Event(FILES_CHANGED));
-            setTimeout(() => setState("idle"), 2000);
-          })
-          .catch((error) => {
-            setState("idle");
-            fail(error);
-          });
-      }}
-    >
-      {state === "saving" ? "Saving…" : state === "saved" ? "Saved" : "Save a version"}
+function SaveVersion({ projectId, message, turn, fail, className = "btn" }: {
+  projectId: string; message: string; turn?: { threadId: string; itemId: string }; fail(error: unknown): void; className?: string;
+}) {
+  const [state, setState] = useState<"idle" | "loading" | "saved">("idle");
+  const [review, setReview] = useState<import("@arcex/contracts").VersionReview | null>(null);
+  function open() {
+    setReview(null);
+    setState("loading");
+    call("project.reviewVersion", { projectId, turn }).then(setReview).catch(fail).finally(() => setState("idle"));
+  }
+  return <>
+    <button className={className} disabled={state !== "idle"} title="Choose files and sections to save" onClick={open}>
+      {state === "loading" ? "Reviewing…" : state === "saved" ? "Saved" : "Save a version"}
     </button>
-  );
+    {review && <VersionDialog projectId={projectId} message={turn ? message : ""} review={review} close={() => setReview(null)} refresh={open}
+      saved={() => {
+        setReview(null);
+        setState("saved");
+        window.dispatchEvent(new Event(FILES_CHANGED));
+        setTimeout(() => setState("idle"), 2000);
+      }} />}
+  </>;
 }
 
 /**
@@ -2629,7 +2627,7 @@ function TurnChanges({ thread, item, last, preview, fail }: { thread: Thread; it
           <span className="stat">+{added} <i>−{removed}</i></span>
           <Icon name="chev" />
         </button>
-        {idle && last && !allUndone && !thread.copy && <SaveVersion className="link" projectId={thread.projectId} message={thread.title} fail={fail} />}
+        {idle && last && !allUndone && !thread.copy && <SaveVersion key={item.id} turn={{ threadId: thread.id, itemId: item.id }} className="link" projectId={thread.projectId} message={thread.title} fail={fail} />}
         {last && preview && !busy(thread) && <button className="link" onClick={() => window.dispatchEvent(new Event(OPEN_PREVIEW))}>Open preview</button>}
       </div>
       {ask?.step === "working" && <p className="note">Restoring file...</p>}
@@ -2738,7 +2736,7 @@ function Changes({ project, refresh, fail, review }: { project: Project; refresh
       </header>
       {changes && changes.length > 0 && (
         <div className="changeacts">
-          <SaveVersion projectId={project.id} message={`Save ${plural(changes.length, "changed file")}`} fail={fail} className="btn savever" />
+          <SaveVersion key={project.id} projectId={project.id} message={`Save ${plural(changes.length, "changed file")}`} fail={fail} className="btn savever" />
           <button className="btn" title="Start a thread where the agent checks these changes for problems, without changing anything" onClick={() => review()}>Review changes</button>
         </div>
       )}
