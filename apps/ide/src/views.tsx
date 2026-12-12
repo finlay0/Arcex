@@ -2778,7 +2778,7 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
   const [diff, setDiff] = useState<{ text: string; error?: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [doing, setDoing] = useState<"bring" | "discard" | null>(null);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<Requests["thread.copyReview"]["result"] | null>(null);
   const [transfer, setTransfer] = useState<Requests["thread.bringIn"]["result"] | null>(null);
   const [changesError, setChangesError] = useState<string | null>(null);
   const busyNow = thread.state === "working" || thread.state === "starting" || thread.state === "needs_you" || thread.state === "stopping";
@@ -2800,11 +2800,11 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
   }, [thread.id, open, refresh, attempt]);
   const act = (kind: "bring" | "discard") => {
     setDoing(kind);
-    setConfirm(false);
+    setConfirm(null);
     setTransfer(null);
     const action = kind === "bring"
       ? call("thread.bringIn", { threadId: thread.id }).then((result) => { if (result.blocked.length) setTransfer(result); })
-      : call("thread.discardCopy", { threadId: thread.id });
+      : call("thread.discardCopy", { threadId: thread.id, token: confirm?.token ?? "" });
     action.then(() => window.dispatchEvent(new Event(FILES_CHANGED)))
       .catch(fail)
       .finally(() => setDoing(null));
@@ -2817,7 +2817,7 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
         <b>Separate copy</b>
         {changes && changes.length > 0 && <span className="stat">+{added} <i>−{removed}</i></span>}
       </header>
-      <p className="folderhint" title={thread.copy?.path}>This thread works in its own copy of the project, so other threads can't collide with it.</p>
+      <p className="folderhint" title={thread.copy?.path}>Returning brings changes into the project. Returning or discarding starts a fresh agent session with a recap on your next message.</p>
       {changesError ? <p className="oops">{changesError}</p> : !changes ? <p className="muted">Looking…</p> : changes.length === 0 ? <p className="folderhint">No changes in the copy yet.</p> : (
         <div className="files">
           {changes.map((change) => (
@@ -2840,16 +2840,16 @@ function CopySection({ thread, refresh, fail }: { thread: Thread; refresh: strin
       )}
       {confirm ? (
         <div className="changeacts">
-          <span className="folderhint">Discard the copy and its changes?</span>
+          <span className="folderhint">Delete the folder, ignored files, branch{confirm.commits ? " and its commits" : ""} and {confirm.changed} changed files? This cannot be undone.</span>
           <button className="btn danger" disabled={doing !== null} onClick={() => act("discard")}>Discard</button>
-          <button className="btn" onClick={() => setConfirm(false)}>Keep</button>
+          <button className="btn" onClick={() => setConfirm(null)}>Keep</button>
         </div>
       ) : (
         <div className="changeacts">
-          <button className="btn savever" disabled={busyNow || doing !== null || !changes?.length} title="Apply these changes to the project folder as unsaved changes, then remove the copy" onClick={() => act("bring")}>
-            {doing === "bring" ? "Bringing in…" : "Bring changes in"}
+          <button className="btn savever" disabled={busyNow || doing !== null || !changes} title="Apply these changes to the project folder as unsaved changes, then remove the copy" onClick={() => act("bring")}>
+            {doing === "bring" ? "Bringing in…" : changes?.length ? "Bring changes in" : "Return to project"}
           </button>
-          <button className="btn" disabled={busyNow || doing !== null} onClick={() => setConfirm(true)}>{doing === "discard" ? "Discarding…" : "Discard copy"}</button>
+          <button className="btn" disabled={busyNow || doing !== null} onClick={() => void call("thread.copyReview", { threadId: thread.id }).then(setConfirm).catch(fail)}>{doing === "discard" ? "Discarding…" : "Discard copy"}</button>
         </div>
       )}
     </section>

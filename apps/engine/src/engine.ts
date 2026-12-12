@@ -16,7 +16,7 @@ import { findServers, findSessions, readSession, type FoundServer, type FoundSes
 import { openCodeSeesImages } from "./modelInputs.ts";
 import { cleanConnector, connectorServers, MAX_CONNECTORS } from "./connectors.ts";
 import { builtinServers } from "./builtinTools.ts";
-import { bringIn, copyChanges, copyDiff, createCopy, removeCopy, setUpCopy } from "./worktrees.ts";
+import { bringIn, copyChanges, copyDiff, createCopy, removeCopy, reviewCopy, setUpCopy } from "./worktrees.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -241,7 +241,7 @@ export function createEngine(
   };
   const threadOf = (id: unknown): ThreadRow => {
     const thread = threads.get(String(id));
-    if (!thread) throw new Error("thread not found");
+    if (!thread || thread.deletedAt) throw new Error("thread not found");
     return thread;
   };
 
@@ -534,13 +534,13 @@ export function createEngine(
     if (!copy) return;
     const live = liveOf(thread.id);
     closeSession(live);
-    await removeCopy(project.cwd, copy);
+    const kept = await removeCopy(project.cwd, copy, what === "discarded");
     thread.worktree = null;
     thread.carry = freshStart(`you were working in a separate copy of the project. Its changes were ${what}, and you now work in the project folder, ${project.cwd}. You are starting fresh.`, db.items(thread.id));
     thread.sessionId = null;
     thread.context = undefined;
     db.saveThread(thread);
-    note(thread, told);
+    note(thread, kept ? told + " " + kept : told);
     showThread(thread);
   }
 
@@ -1233,10 +1233,10 @@ export function createEngine(
       const project = projectOf(params.projectId);
       const own = [...threads.values()].filter((thread) => thread.projectId === project.id);
       for (const folder of [project.cwd, ...own.map((thread) => where(thread, project))]) notDuringFileOperation(folder);
-      for (const thread of own) {
-        if (thread.worktree) void removeCopy(project.cwd, thread.worktree).catch(() => {});
-        dropThread(thread);
-      }
+      if (own.some(busyState)) throw new Error("Stop active threads before removing the project.");
+      if (own.some(t => t.deletedAt)) throw new Error("Restore or permanently delete this project's threads in Recently deleted first.");
+      if (own.some(t => t.worktree)) throw new Error("This project has separate copies. Bring them in or explicitly discard them from Changes first.");
+      for (const thread of own) dropThread(thread);
       processes.stopProject(project.id);
       terminals.closeProject(project.id);
       schedules.pauseProject(project.id);
@@ -1420,19 +1420,42 @@ export function createEngine(
       return publicThread(thread);
     },
 
-    "thread.remove"(params) {
-      const thread = threadOf(params.threadId);
+    "thread.remove"({ threadId }) {
+      const thread = threadOf(threadId);
       notDuringFileOperation(where(thread, projectOf(thread.projectId)));
-      if (thread.worktree) void removeCopy(projectOf(thread.projectId).cwd, thread.worktree).catch(() => {});
-      dropThread(thread);
+      if (busyState(thread)) throw new Error("Stop this thread before deleting it.");
+      stopAsidesOf(thread.id);
+      wrapping.get(thread.id)?.abort();
+      closeSession(liveOf(thread.id));
+      const deleted = { ...thread, archived: true, deletedAt: Date.now() };
+      db.saveThread(deleted);
+      threads.set(thread.id, deleted);
+      showThread(deleted);
+      return { ok: true };
+    },
+    "thread.restoreDeleted"({ threadId }) {
+      const thread = threads.get(threadId);
+      if (!thread?.deletedAt) throw new Error("This thread is no longer in Recently deleted.");
+      const restored = { ...thread, deletedAt: null, archived: false };
+      db.saveThread(restored);
+      threads.set(thread.id, restored);
+      showThread(restored);
+      return publicThread(restored);
+    },
+    "thread.purge"({ threadId, deletedAt }) {
+      const thread = threads.get(threadId);
+      if (!thread || thread.deletedAt !== deletedAt) throw new Error("Review this deletion again.");
+      if (thread.worktree) throw new Error("Restore this thread and bring in or discard its separate copy first.");
+      notDuringFileOperation(projectOf(thread.projectId).cwd);
       db.removeThread(thread.id);
+      dropThread(thread);
       emit({ event: "gone", kind: "thread", id: thread.id });
       return { ok: true };
     },
 
     async "thread.search"(params) {
       if (params.query.length < 2) return [];
-      return (await search.global(params.query)).filter((row) => threads.has(row.threadId));
+      return (await search.global(params.query)).filter((row) => threads.has(row.threadId) && !threads.get(row.threadId)?.deletedAt);
     },
 
     "thread.find"(params) {
@@ -1584,6 +1607,36 @@ ${question}`;
       if (card?.kind === "suggest" && !card.started) put(thread, { ...card, dismissed: true });
       return { ok: true as const };
     },
+    async "thread.copyReview"({ threadId }) {
+      const thread = threadOf(threadId);
+      return reviewCopy(projectOf(thread.projectId).cwd, thread.worktree);
+    },
+    async "thread.moveToCopy"({ threadId, token }) {
+      const thread = threadOf(threadId);
+      const project = projectOf(thread.projectId);
+      if (thread.worktree || thread.archived || thread.handoffContext || thread.queued.length || changingModels.has(threadId)) {
+        throw new Error("Finish pending changes and empty the queue before moving this thread.");
+      }
+      return withFileOperation([project.cwd], async () => {
+        const review = await reviewCopy(project.cwd, null);
+        if (review.changed || token !== review.token) throw new Error("The project changed. Save local changes and review the move again.");
+        const copy = await copyFor(project, thread);
+        if (copy.base !== token) {
+          await removeCopy(project.cwd, copy);
+          throw new Error("The project changed. Review the move again.");
+        }
+        stopAsidesOf(thread.id);
+        wrapping.get(thread.id)?.abort();
+        closeSession(liveOf(thread.id));
+        thread.worktree = copy;
+        thread.sessionId = null;
+        thread.context = undefined;
+        thread.carry = freshStart("You are starting a new session in a separate copy at " + copy.path + ". Work there instead of the original project.", db.items(thread.id));
+        saveThread(thread);
+        note(thread, "Moved to a separate copy. Your next message starts a fresh agent session with a recap of this conversation.");
+        return { ok: true as const };
+      });
+    },
     async "thread.copyChanges"(params) {
       const thread = threadOf(params.threadId);
       return thread.worktree ? copyChanges(thread.worktree) : [];
@@ -1611,7 +1664,9 @@ ${question}`;
       const thread = threadOf(params.threadId);
       if (!thread.worktree) return { ok: true as const };
       const project = projectOf(thread.projectId);
-      return withFileOperation([thread.worktree.path], async () => {
+      const copy = thread.worktree;
+      return withFileOperation([project.cwd, copy.path], async () => {
+        if ((await reviewCopy(project.cwd, copy)).token !== params.token) throw new Error("The copy changed. Review it again before discarding.");
         await leaveCopy(thread, project, "Discarded the separate copy and its changes. This thread now works in the project folder.", "discarded");
         return { ok: true as const };
       });

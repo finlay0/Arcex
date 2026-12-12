@@ -1,12 +1,12 @@
 import { isUtf8 } from "node:buffer";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Change } from "@arcex/contracts";
-import { changesBetween, diffBetween, fileInside, gitBytes, runGit, treeOf } from "./git.ts";
+import { git as checkedGit, changesBetween, diffBetween, fileInside, gitBytes, runGit, treeOf } from "./git.ts";
 import { lstatOrNull } from "./inputs.ts";
 import { TOO_MUCH_OUTPUT } from "./run.ts";
 
@@ -32,7 +32,7 @@ export async function createCopy(cwd: string, dir: string, id: string): Promise<
   const head = await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   if (!head.ok || !head.out.trim()) throw new Error("save a version of this project first. A separate copy starts from the last saved version");
   const base = head.out.trim();
-  const branch = `arcex/${id.replace(/[^a-z0-9]/gi, "").slice(0, 12) || "copy"}`;
+  const branch = `arcex/${id.replace(/[^a-z0-9]/gi, "").slice(0, 12) || "copy"}-${randomUUID().slice(0, 8)}`;
   const added = await git(cwd, ["worktree", "add", "--quiet", "-b", branch, dir, base]);
   if (!added.ok) throw new Error(added.err.split(/\r?\n/).pop()?.slice(0, 300) || "Git couldn't make a separate copy");
   return { path: dir, branch, base };
@@ -253,9 +253,42 @@ export async function bringIn(cwd: string, copy: Copy): Promise<BringInResult> {
   }
 }
 
-/** Removes the copy and its branch. */
-export async function removeCopy(cwd: string, copy: Copy): Promise<void> {
+/** Review the full tree and index including entries beyond the 500-file display limit. */
+export async function reviewCopy(cwd: string, copy: Copy | null) {
+  const folder = copy?.path ?? cwd;
+  const head = (await checkedGit(folder, ["rev-parse", "--verify", "HEAD"])).trim();
+  const branch = (await checkedGit(folder, ["symbolic-ref", "--short", "HEAD"])).trim();
+  if (copy && branch !== copy.branch) throw new Error("The copy switched branches. Return to its original branch first.");
+  if (!copy) {
+    if ((await checkedGit(cwd, ["rev-parse", "--show-prefix"])).trim()) throw new Error("Open the repository root before moving this thread.");
+    const status = await checkedGit(cwd, ["status", "--porcelain", "-z", "-uall", "--no-renames"]);
+    return { token: head, changed: status.split("\0").filter(Boolean).length, commits: false };
+  }
+  const { working, staged } = await copyTree(copy);
+  const changed = new Set<string>();
+  for (const tree of new Set([working, staged, head])) {
+    for (const item of await changedPaths(copy, tree)) changed.add(item.path);
+  }
+  const token = createHash("sha256").update(JSON.stringify([folder, branch, head, working, staged])).digest("hex");
+  return { changed: changed.size, token, commits: head !== copy.base };
+}
+
+/** Remove only the worktree we created. Preserve committed history on bring-in. */
+export async function removeCopy(cwd: string, copy: Copy, discard = false): Promise<string | undefined> {
+  const branch = (await checkedGit(copy.path, ["symbolic-ref", "--short", "HEAD"])).trim();
+  if (branch !== copy.branch) throw new Error("The separate copy changed branches. It was kept.");
+  const head = (await checkedGit(copy.path, ["rev-parse", "--verify", "HEAD"])).trim();
+  // Ignored files (including local settings) are outside the transfer. Preserve
+  // the entire worktree when any remain or when its branch has its own history.
+  if (!discard && (head !== copy.base || await checkedGit(copy.path, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]))) {
+    const kept = path.join(path.dirname(copy.path), path.basename(copy.path) + "-kept-" + randomUUID());
+    await checkedGit(cwd, ["worktree", "move", copy.path, kept]);
+    return "The original copy with its local files and history was kept at " + kept + ".";
+  }
   const removed = await git(cwd, ["worktree", "remove", "--force", copy.path]);
   if (!removed.ok) throw new Error(removed.err || "Git couldn\'t remove the separate copy");
-  await git(cwd, ["branch", "-D", copy.branch]);
+  if (discard || head === copy.base) {
+    const result = await git(cwd, ["update-ref", "-d", "refs/heads/" + copy.branch, head]);
+    if (!result.ok) return "The folder was removed, but Git kept the branch " + copy.branch + ". " + result.err;
+  }
 }

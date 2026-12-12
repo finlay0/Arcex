@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ThreadDialog, type ThreadAction } from "./ThreadDialog.tsx";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import { checkProvider, clearProviderStatus, useProviderStatus } from "./providerStatus.ts";
 import type { Thread } from "@arcex/contracts";
 import type { Choice } from "./ModelPicker.tsx";
@@ -146,10 +147,8 @@ export function App() {
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  // C24: deleting or archiving a thread offers Undo for a few seconds. A delete archives first and removes for good
-  // when the time is up, so Undo just brings it back.
+  const [threadAction, setThreadAction] = useState<ThreadAction | null>(null);
   const [undo, setUndo] = useState<{ text: string; undo(): void } | null>(null);
-  const pendingDeletes = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const lastClosed = useRef<string | null>(null);
   const [palette, setPalette] = useState(false);
   // The feedback dialog, about a thread or about Arcex in general (null).
@@ -419,13 +418,6 @@ export function App() {
     const timer = setTimeout(() => setUndo(null), 8000);
     return () => clearTimeout(timer);
   }, [undo]);
-  // Deletes waiting on their Undo go through when the window closes.
-  useEffect(() => {
-    const flush = () => { for (const [id, timer] of pendingDeletes.current) { clearTimeout(timer); void call("thread.remove", { threadId: id }).catch(() => {}); } };
-    window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
-  }, []);
-
   const overlayRef = useRef(overlay);
   overlayRef.current = overlay;
   const backRef = useRef(back);
@@ -442,8 +434,9 @@ export function App() {
   reopenRef.current = () => {
     const t = store.threads.find((entry) => entry.id === lastClosed.current);
     if (!t) return;
-    if (t.archived && !pendingDeletes.current.has(t.id)) void call("thread.update", { threadId: t.id, archived: false }).catch(fail);
-    if (!pendingDeletes.current.has(t.id)) openThread(t);
+    if (t.deletedAt) void call("thread.restoreDeleted", { threadId: t.id }).then(openThread).catch(fail);
+    else if (t.archived) void call("thread.update", { threadId: t.id, archived: false }).then(openThread).catch(fail);
+    else openThread(t);
   };
   const leftThread = useRef<string | null>(null);
   useEffect(() => {
@@ -653,27 +646,14 @@ export function App() {
     }
   };
   const deleteThread = async (t: Thread) => {
-    // A working thread can't be archived, so it is removed at once, as before.
-    if (busy(t)) return void call("thread.remove", { threadId: t.id }).catch(fail);
     try {
-      if (!t.archived) await call("thread.update", { threadId: t.id, archived: true });
+      await call("thread.remove", { threadId: t.id });
       leaveIfOpen(t);
-      const wasArchived = t.archived;
-      pendingDeletes.current.set(t.id, setTimeout(() => {
-        pendingDeletes.current.delete(t.id);
-        void call("thread.remove", { threadId: t.id }).catch(fail);
-      }, 8000));
       setUndo({
-        text: `Deleted “${t.title}”.`,
-        undo: () => {
-          clearTimeout(pendingDeletes.current.get(t.id));
-          pendingDeletes.current.delete(t.id);
-          if (!wasArchived) void call("thread.update", { threadId: t.id, archived: false }).then(() => openThread(t)).catch(fail);
-        },
+        text: `Moved “${t.title}” to Recently deleted.`,
+        undo: () => void call("thread.restoreDeleted", { threadId: t.id }).then(openThread).catch(fail),
       });
-    } catch (error) {
-      fail(error);
-    }
+    } catch (error) { fail(error); }
   };
   const threadMenu = (t: Thread) => [
     {
@@ -693,13 +673,14 @@ export function App() {
         ]),
     ...(t.folders.length < 5 ? [{ label: "Add a folder…", run: () => void addThreadFolder(t, fail) }] : []),
     { label: "Fork", run: () => void forkThread(t.id).catch(fail) },
+    ...(!t.copy ? [{ label: "Move to a separate copy…", run: () => setThreadAction({ thread: t, kind: "move" }) }] : []),
     { label: "Fork into a separate copy", run: () => void forkThread(t.id, undefined, true).catch(fail) },
     { label: "Copy as Markdown", run: () => void copyThread(t, projectName(t.projectId)).catch(fail) },
     { label: "Save as Markdown…", run: () => void saveThread(t, projectName(t.projectId)).catch(fail) },
     { label: "Send feedback about this thread…", run: () => setFeedback({ threadId: t.id }) },
     { label: t.pinned ? "Unpin" : "Pin to top", run: () => void call("thread.update", { threadId: t.id, pinned: !t.pinned }).catch(fail) },
     { label: "Archive", run: () => void archiveThread(t) },
-    { label: "Delete", danger: true, run: () => void deleteThread(t) },
+    { label: "Delete…", danger: true, run: () => setThreadAction({ thread: t, kind: "delete" }) },
   ];
 
   // Everything Ctrl+K can reach. Threads waiting on the user come first, so one place lists them all.
@@ -1204,6 +1185,9 @@ export function App() {
           close={() => setPalette(false)}
         />
       )}
+      {threadAction && <ThreadDialog action={threadAction} close={() => setThreadAction(null)}
+        archive={() => { setThreadAction(null); void archiveThread(threadAction.thread); }}
+        remove={() => { setThreadAction(null); void deleteThread(threadAction.thread); }} />}
       {feedback && <Feedback threadId={feedback.threadId} close={() => setFeedback(null)} />}
       <FolderPickerHost />
       {fileSearch && project && <SearchFiles projectId={project.id} projectName={project.name} close={() => setFileSearch(false)} />}

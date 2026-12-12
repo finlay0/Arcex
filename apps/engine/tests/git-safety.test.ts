@@ -23,7 +23,7 @@ function setup(t: TestContext) {
     git(cwd, "add", "-A");
     git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Base");
   };
-  const db = openDb(folder);
+  let db = openDb(folder);
   const projectId = "project";
   const threadId = "thread";
   db.insertProject({ id: projectId, cwd, name: "Project", goal: "", previewUrl: null, createdAt: 1 });
@@ -42,11 +42,20 @@ function setup(t: TestContext) {
     db.insertThread(thread);
     db.saveThread(thread);
     for (const item of items) db.saveItem(threadId, item);
+    return launch();
+  }
+  function restart() {
+    close?.();
+    db.close();
+    db = openDb(folder);
+    return launch();
+  }
+  function launch() {
     const engine = createEngine(db, { version: "test", dataDir: folder, projectsDir: folder }, { script: "unused", toolboxFile: "unused" }, () => {});
     close = () => engine.close();
     return engine.handle;
   }
-  return { cwd, folder, git, write, commit, start, threadId };
+  return { cwd, folder, git, write, commit, start, restart, threadId, row: () => db.threads()[0]! };
 }
 
 test("bring-in checks conflicts before writing and transfers every file beyond the preview limit", async (t) => {
@@ -169,4 +178,40 @@ test("save a reviewed hunk in a subfolder without consuming staged siblings, mix
   assert.equal(git(cwd, "show", "HEAD:sub/later"), "unreviewed");
   assert.equal(git(cwd, "show", "HEAD:sibling"), "outside");
   assert.equal(git(cwd, "show", ":sibling"), "outside staged");
+});
+
+test("moving and deleting the same thread protects local edits, copy recovery and fresh session context", async t => {
+  const { cwd, write, commit, start, restart, threadId, row } = setup(t);
+  write("base", "saved");
+  commit();
+  let call = start(null, [{ kind: "user", text: "Keep this context", id: "prompt" }]);
+  const review = () => call("thread.copyReview", { threadId }) as Promise<Requests["thread.copyReview"]["result"]>;
+  const { token } = await review();
+  write("base", "unsaved");
+  await assert.rejects(call("thread.moveToCopy", { threadId, token }), /local changes/);
+  assert.equal(readFileSync(path.join(cwd, "base"), "utf8"), "unsaved");
+  write("base", "saved");
+  await call("thread.moveToCopy", { threadId, token });
+  const copy = row().worktree!;
+  assert.equal(row().sessionId, null);
+  assert.match(row().carry!, /Keep this context/);
+  const before = await review();
+  write("base", "new content", copy.path);
+  await assert.rejects(call("thread.discardCopy", { threadId, token: before.token }), /changed/);
+  await assert.rejects(call("project.remove", { projectId: "project" }), /separate copies/);
+  await call("thread.remove", { threadId });
+  call = restart();
+  assert.ok(row().deletedAt);
+  await assert.rejects(call("thread.purge", { threadId, deletedAt: row().deletedAt }), /separate copy/);
+  await call("thread.restoreDeleted", { threadId });
+  assert.equal(readFileSync(path.join(copy.path, "base"), "utf8"), "new content");
+  await call("thread.bringIn", { threadId });
+  assert.equal(row().id, threadId);
+  assert.equal(row().worktree, null);
+  assert.match(row().carry!, /Keep this context/);
+  assert.equal(readFileSync(path.join(cwd, "base"), "utf8"), "new content");
+  await call("thread.remove", { threadId });
+  const deletedAt = row().deletedAt;
+  await call("thread.restoreDeleted", { threadId });
+  await assert.rejects(call("thread.purge", { threadId, deletedAt }), /again/);
 });

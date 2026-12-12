@@ -187,6 +187,7 @@ export type Thread = {
   state: ThreadState;
   /** Archived threads are hidden from the sidebar and the board but keep their history. */
   archived: boolean;
+  deletedAt?: number | null;
   /** Short reason for the last failure, for the sidebar. */
   failureReason?: string;
   /** Pinned threads stay at the top of their project in the sidebar. */
@@ -799,7 +800,9 @@ export const requests = {
   /** Brings a separate copy's changes into the project folder as unsaved changes, then removes the copy. */
   "thread.bringIn": req(z.object(thread)).returns<{ files: string[]; overlaps: string[]; blocked: { path: string; reason: string }[] }>(),
   /** Removes a separate copy without bringing its changes in. */
-  "thread.discardCopy": req(z.object(thread)).returns<Ok>(),
+  "thread.copyReview": req(z.object(thread)).returns<{ changed: number; token: string; commits: boolean }>(),
+  "thread.moveToCopy": req(z.object({ ...thread, token: key })).returns<Ok>(),
+  "thread.discardCopy": req(z.object({ ...thread, token: key })).returns<Ok>(),
   "thread.update": req(z.object({
     ...thread, title: line(80).optional(), archived: z.boolean().optional(), pinned: z.boolean().optional(),
     folders: z.array(path).max(5).optional(), model: ModelRef.nullable().optional(), choices: choices.optional(),
@@ -807,6 +810,8 @@ export const requests = {
   /** Explicitly send a continuation to a different agent in the same thread. */
   "thread.continue": req(z.object({ ...thread, source: line(80), target: line(80), text: message, attachments })).returns<Ok>(),
   "thread.remove": req(z.object(thread)).returns<Ok>(),
+  "thread.restoreDeleted": req(z.object(thread)).returns<Thread>(),
+  "thread.purge": req(z.object({ ...thread, deletedAt: z.number().int().positive() })).returns<Ok>(),
   /** Threads whose messages contain `query`, with a snippet around the first match. */
   "thread.search": req(z.object({ query: z.string().trim().max(200) })).returns<{ threadId: string; snippet: string }[]>(),
   "thread.find": req(z.object({ ...thread, query: z.string().trim().max(200) })).returns<{ matches: { itemId: string; count: number }[]; limited: boolean }>(),

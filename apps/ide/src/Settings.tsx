@@ -443,9 +443,9 @@ export function SettingsView(props: {
             <>
               <h2>Archived threads</h2>
               <p className="sdesc">Archived threads are hidden from the sidebar and the board. Restore one to pick it back up.</p>
-              {props.threads.filter((t) => t.archived).length === 0 && <p className="muted">Nothing archived.</p>}
+              {props.threads.filter((t) => t.archived && !t.deletedAt).length === 0 && <p className="muted">Nothing archived.</p>}
               <div className="card list">
-                {props.threads.filter((t) => t.archived).map((thread) => (
+                {props.threads.filter((t) => t.archived && !t.deletedAt).map((thread) => (
                   <div key={thread.id} className="srow">
                     <div>
                       <b>{thread.title}</b>
@@ -455,7 +455,24 @@ export function SettingsView(props: {
                     </div>
                     <div className="control">
                       <button className="btn" onClick={() => call("thread.update", { threadId: thread.id, archived: false }).catch(fail)}>Restore</button>
-                      <Confirm label="Delete" sure="Delete forever" run={() => call("thread.remove", { threadId: thread.id }).catch(fail)} />
+                      <Confirm label="Delete" sure={thread.copy ? "Delete and keep copy" : "Move to Recently deleted"} run={() => call("thread.remove", { threadId: thread.id }).catch(fail)} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <h2>Recently deleted</h2>
+              <p className="sdesc">Threads and their separate copies stay here until you restore them or delete them permanently.</p>
+              <div className="card list">
+                {props.threads.filter(t => t.deletedAt).map(thread => (
+                  <div key={thread.id} className="srow">
+                    <div>
+                      <b>{thread.title}</b>
+                      <p>{props.projects.find(p => p.id === thread.projectId)?.name} · Deleted {ago(thread.deletedAt!)} ago</p>
+                      {thread.copy && <p>Separate copy kept. Restore to bring in or discard its changes first.</p>}
+                    </div>
+                    <div className="control">
+                      <button className="btn" onClick={() => call("thread.restoreDeleted", { threadId: thread.id }).catch(fail)}>Restore</button>
+                      {!thread.copy && <Confirm label="Delete permanently" sure="Delete forever" run={() => call("thread.purge", { threadId: thread.id, deletedAt: thread.deletedAt! }).catch(fail)} />}
                     </div>
                   </div>
                 ))}

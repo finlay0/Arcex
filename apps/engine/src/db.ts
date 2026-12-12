@@ -43,6 +43,7 @@ const thread = (row: Row): ThreadRow => ({
   title: asText(row.title),
   state: THREAD_STATES.find((state) => state === row.state) ?? "idle",
   archived: row.archived === 1,
+  deletedAt: row.deleted_at == null ? null : Number(row.deleted_at),
   pinned: row.pinned === 1,
   folders: stored<string[]>(row.folders, []),
   worktree: stored<Copy | null>(row.copy, null),
@@ -113,6 +114,7 @@ export function openDb(dataDir: string) {
   `);
   // Added after the first build. Older databases get the column here.
   const columns = db.prepare("PRAGMA table_info(threads)").all().map((row) => row.name);
+  if (!columns.includes("deleted_at")) db.exec("ALTER TABLE threads ADD COLUMN deleted_at INTEGER");
   if (!columns.includes("archived")) db.exec("ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
   if (!columns.includes("model")) db.exec("ALTER TABLE threads ADD COLUMN model TEXT");
   if (!columns.includes("queued")) db.exec("ALTER TABLE threads ADD COLUMN queued TEXT");
@@ -227,8 +229,8 @@ export function openDb(dataDir: string) {
       ).run(t.id, t.projectId, t.provider, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.title, t.sessionId, t.createdAt, t.updatedAt, t.state);
     },
     saveThread(t: ThreadRow) {
-      db.prepare("UPDATE threads SET title = ?, archived = ?, pinned = ?, folders = ?, copy = ?, carry = ?, parent = ?, named = ?, goal = ?, model = ?, choices = ?, queued = ?, session_id = ?, updated_at = ?, state = ?, provider = ?, handoff_context = ? WHERE id = ?").run(
-        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length > 0 ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.goal ? JSON.stringify(t.goal) : null, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.provider, t.handoffContext ?? null, t.id,
+      db.prepare("UPDATE threads SET title = ?, archived = ?, pinned = ?, folders = ?, copy = ?, carry = ?, parent = ?, named = ?, goal = ?, model = ?, choices = ?, queued = ?, session_id = ?, updated_at = ?, state = ?, provider = ?, handoff_context = ?, deleted_at = ? WHERE id = ?").run(
+        t.title, t.archived ? 1 : 0, t.pinned ? 1 : 0, t.folders.length > 0 ? JSON.stringify(t.folders) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.carry, t.parentId ?? null, t.named ? 1 : 0, t.goal ? JSON.stringify(t.goal) : null, t.model ? JSON.stringify(t.model) : null, JSON.stringify(t.choices), JSON.stringify(t.queued), t.sessionId, t.updatedAt, t.state, t.provider, t.handoffContext ?? null, t.deletedAt ?? null, t.id,
       );
     },
     startHandoff(t: ThreadRow, { note, user, draft }: { note: Item; user: Item; draft: string }) {
