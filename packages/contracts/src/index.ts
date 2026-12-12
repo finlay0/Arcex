@@ -427,7 +427,11 @@ export const ScheduleWhen = z.discriminatedUnion("kind", [
 export type ScheduleWhen = z.output<typeof ScheduleWhen>;
 
 export type PhoneStatus = { host: string; threadId: string; paired: boolean; expiresAt: number; port: number };
+export type ScheduleStepState = "pending" | "running" | "completed" | "failed" | "stopped" | "interrupted";
 export type ScheduleEntry = {
+  steps?: ScheduleStepState[];
+  copyPath?: string | null;
+  overridden?: boolean;
   id: string;
   at: number;
   revision?: string;
@@ -439,6 +443,8 @@ export type ScheduleEntry = {
   review?: { base: string; head: string; findings: string[] };
 };
 export type Schedule = {
+  followUps?: string[];
+  ownerHash?: string;
   history?: ScheduleEntry[];
   lastSuccess?: ScheduleEntry;
   separate?: boolean;
@@ -654,12 +660,13 @@ export const requests = {
   "schedules.list": req(none).returns<Schedule[]>(),
   "schedules.save": req(z.object({
     schedule: z.object({
+      followUps: z.array(line(20_000)).max(4).optional(),
       separate: z.boolean().optional(), threadId: key.nullable().optional(), pullRequest: z.int().positive().max(999999999).nullable().optional(),
       id: key.optional(), name: line(80).optional(), projectId: key.optional(), prompt: line(20_000).optional(), provider: line(80).optional(), model: ModelRef.nullable().optional(), when: ScheduleWhen.optional(), on: z.boolean().optional() }),
   })).returns<Schedule[]>(),
   "schedules.remove": req(z.object({ id: key })).returns<Schedule[]>(),
   "schedules.retry": req(z.object({ id: key, entryId: key, confirmRepeat: z.literal(true) })).returns<Thread | null>(),
-  "schedules.runNow": req(z.object({ id: key })).returns<Thread | null>(),
+  "schedules.runNow": req(z.object({ id: key, confirmedRevision: key.optional() })).returns<Thread | null>(),
   /** H13: the page of a step's connector app. */
   "app.page": req(z.object(item)).returns<ConnectorAppPage>(),
   /** H13: a tool call made by a connector app, on that same connector. Returns the MCP result. */

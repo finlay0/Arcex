@@ -166,3 +166,75 @@ test("restart leaves interrupted scheduled work for explicit retry, even after p
   assert.ok(db.threads().every((thread) => thread.state === "interrupted"));
   await assert.rejects(runner.run("one"), /paused/);
 });
+
+test("a scheduled sequence reuses its copy, retries only the failed step and respects pauses and overrides", async (t) => {
+  const project = { id: "p" } as Project;
+  const thread = { id: "original", projectId: "p", provider: "agent", model: null, copy: { path: "copy" }, queued: [] } as unknown as Thread;
+  const sent: string[] = [];
+  let stored: Schedule | undefined;
+  let account = "owner";
+  const open = () => createScheduleRunner({
+    db: { schedules: () => stored ? [structuredClone(stored)] : [], saveSchedule(s: Schedule) { stored = structuredClone(s); } } as Db,
+    settings: () => ({ defaultProvider: "agent", defaultModel: null }) as Settings,
+    projects: new Map([["p", project]]), projectOf: () => project, accountId: () => account,
+    enabledAgent: () => true, canRun: () => true, stillRunning: () => null, emit() {}, launch: undefined,
+    targetThread: () => thread,
+    async startRun(schedule, _manual, check, bind) {
+      if (schedule.prompt !== "first") {
+        assert.equal(schedule.threadId, thread.id);
+        assert.equal(schedule.copyPath, "copy");
+        assert.equal(schedule.separate, false);
+      }
+      check();
+      bind(thread);
+      sent.push(schedule.prompt);
+      return thread;
+    },
+  });
+  let runner = open();
+  t.after(() => runner.stop());
+  const [schedule] = await runner.handlers["schedules.save"]({ schedule: {
+    projectId: "p", name: "Fixture", prompt: "first", followUps: ["second", "third"], when: { kind: "hourly", every: 1 },
+  } });
+  const id = schedule!.id;
+  const run = () => runner.handlers["schedules.runNow"]({ id });
+  const latest = () => stored!.history![0]!;
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  await run();
+  assert.equal(runner.finish("original", "idle"), true);
+  await settle();
+  runner.finish("original", "failed");
+  assert.deepEqual(latest().steps, ["completed", "failed", "pending"]);
+  const failed = latest().id;
+  thread.queued.push({ id: "q", text: "user message", attachments: [] });
+  assert.throws(() => runner.handlers["schedules.retry"]({ id, entryId: failed, confirmRepeat: true }), /waiting work/);
+  thread.queued = [];
+  await runner.handlers["schedules.retry"]({ id, entryId: failed, confirmRepeat: true });
+  runner.finish("original", "idle");
+  await settle();
+  assert.deepEqual(sent, ["first", "second", "second", "third"]);
+  runner.stop();
+  runner = open();
+  assert.deepEqual(latest().steps, ["completed", "completed", "interrupted"]);
+  assert.equal(sent.length, 4);
+  await runner.handlers["schedules.retry"]({ id, entryId: latest().id, confirmRepeat: true });
+  runner.finish("original", "idle");
+  assert.deepEqual(latest().steps, ["completed", "completed", "completed"]);
+  assert.equal(sent.at(-1), "third");
+
+  await run();
+  runner.override("original");
+  assert.equal(runner.finish("original", "idle"), false);
+  assert.equal(latest().state, "stopped");
+  await run();
+  account = "changed";
+  assert.equal(runner.finish("original", "idle"), false);
+  account = "owner";
+  await run();
+  await runner.handlers["schedules.save"]({ schedule: { id, on: false } });
+  assert.equal(runner.finish("original", "idle"), false);
+  assert.throws(run, /Confirm/);
+  await runner.handlers["schedules.runNow"]({ id, confirmedRevision: stored!.revision });
+  assert.equal(runner.finish("original", "idle", false), false);
+  assert.deepEqual(sent.slice(5), ["first", "first", "first", "first"]);
+});

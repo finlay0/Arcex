@@ -805,6 +805,7 @@ export function createEngine(
     const started = Date.now();
     setState(thread, live.session ? "working" : "starting");
     if (!recorded) put(thread, attached.length > 0 ? { id: randomUUID(), kind: "user", text: prompt, attachments: attached } : { id: randomUUID(), kind: "user", text: prompt });
+    let cleanCompletion = false;
     let outcome: ThreadState = "idle";
     let turnTokens: { input: number | null; output: number | null; total: number | null } | null = null;
     const snapshotFile = path.join(snapshotsDir, `${thread.id}.index`);
@@ -843,6 +844,7 @@ export function createEngine(
         db.saveThread(thread);
       }
       const result: acp.PromptResponse & { usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null } = await session.prompt([...(undoNote ? [{ type: "text" as const, text: undoNote }] : []), ...files.blocks(prompt, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), prompt, session.promptCapabilities), ...threadContext(thread, prompt)]);
+      cleanCompletion = result.stopReason === "end_turn";
       if (result.stopReason === "cancelled") outcome = "stopped";
       // H15: tokens, when the agent reports them (an ACP addition not every agent sends yet).
       const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null);
@@ -911,7 +913,6 @@ export function createEngine(
     setState(thread, ended);
     tellParent(thread, ended);
     agents.afterTurn(thread.provider);
-    if (ended === "idle" && thread.queued.length === 0) void wrapTurn(thread, project);
     if (thread.goal?.state === "working" && threads.has(thread.id)) afterGoalTurn(thread, ended, (Date.now() - started) / 1000);
     else if (thread.goal?.state === "paused" && threads.has(thread.id)) {
       thread.goal.seconds += Math.round((Date.now() - started) / 1000);
@@ -920,8 +921,9 @@ export function createEngine(
     if (thread.goal?.state !== "working" && scheduledTurns.delete(thread.id)) {
       db.scheduledTurn(thread.id, false);
       const goalStopped = thread.goal?.state === "limit" || thread.goal?.state === "paused" || thread.goal?.state === "stopped";
-      schedules.finish(thread.id, ended === "idle" && goalStopped ? "stopped" : ended);
+      if (schedules.finish(thread.id, ended === "idle" && goalStopped ? "stopped" : ended, cleanCompletion && !thread.queued.length)) return;
     }
+    if (ended === "idle" && thread.queued.length === 0) void wrapTurn(thread, project);
     // The next waiting message goes out only after a clean finish. After a stop or a failure the user decides.
     const [next, ...rest] = thread.queued;
     if (ended === "idle" && next && threads.has(thread.id)) {
@@ -990,6 +992,7 @@ export function createEngine(
       if (command.kind === "answer") return handlers["ask.answer"]({ threadId, itemId: command.itemId, optionId: command.optionId });
       const thread = threadOf(threadId);
       if (!busyState(thread) || thread.queued.length >= 10) throw new Error("Cannot queue this message.");
+      schedules.override(thread.id);
       thread.queued = [...thread.queued, { id: randomUUID(), text: command.text, attachments: [] }];
       saveThread(thread);
       return ok();
@@ -997,13 +1000,13 @@ export function createEngine(
   });
 
   const schedules = createScheduleRunner({
-    db, emit, settings: () => settings, projects, projectOf, enabledAgent, canRun, launch: extras.launch,
+    db, emit, settings: () => settings, projects, projectOf, enabledAgent, canRun, accountId: () => account.current()?.id ?? null, launch: extras.launch,
     stillRunning(threadId) {
       const previous = threads.get(threadId);
       return previous && (busyState(previous) || previous.goal?.state === "working") ? publicThread(previous) : null;
     },
     targetThread: (id) => publicThread(threadOf(id)),
-    async startRun(schedule, byHand, check) {
+    async startRun(schedule, byHand, check, bind) {
       const project = projectOf(schedule.projectId);
       const thread = schedule.threadId ? threadOf(schedule.threadId) : newThread({
         projectId: project.id, provider: schedule.provider, model: schedule.model, title: schedule.name, named: true, state: "idle",
@@ -1029,6 +1032,7 @@ export function createEngine(
         db.saveThread(thread);
       }
       // A crash at any await from here on must leave this attempt for explicit retry.
+      bind(publicThread(thread));
       db.scheduledTurn(thread.id, true);
       scheduledTurns.add(thread.id);
       const goal = goalCommand(schedule.prompt);
@@ -1782,6 +1786,7 @@ ${question}`;
       if (params.steer && session?.steering && live?.turn && !live.turn.signal.aborted && (thread.state === "working" || thread.state === "needs_you")) {
         const text = message(params.text, attached);
         const project = projectOf(thread.projectId);
+        schedules.override(thread.id);
         const outcome = await session.steer([...files.blocks(text, attached, session.promptCapabilities), ...mentionLinks(where(thread, project), text, session.promptCapabilities), ...threadContext(thread, text)]).catch(() => "later" as const);
         if (outcome === "steered" && lives.get(thread.id)?.session === session) {
           // The reply so far ends here, so what the agent says next shows after the new message.
@@ -1792,6 +1797,7 @@ ${question}`;
       }
       if (busyState(thread) && (params.queue || params.steer)) {
         if (thread.queued.length >= 10) throw new Error("ten messages are already waiting. Remove one first");
+        schedules.override(thread.id);
         thread.queued = [...thread.queued, { id: randomUUID(), text: message(params.text, attached), attachments: attached }];
         saveThread(thread);
         return sent({ queued: true });
