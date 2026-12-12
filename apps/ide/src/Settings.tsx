@@ -6,6 +6,7 @@ import type { RemoteTarget } from "./shared.tsx";
 import type { About, Agent, AgentMemory, Connector, DirectoryAgent, HookEntry, MemoryNote, InstructionFile, NamedProvider, Project, Settings as Prefs, SkillEntry, SpeechState, StorageEntry, StorageKind, Thread, Diagnostics } from "@arcex/contracts";
 import { Icon, ZOOM_STEPS, ago, limitText, nameOf, plural } from "./shared.tsx";
 import { call, useStore } from "./store.ts";
+import { PhoneSettings } from "./PhoneSettings.tsx";
 import { Account } from "./Account.tsx";
 import { KEY_ACTIONS, changed, comboOf, refusal, resetKeys, setKey, shown, useKeys, type KeyAction } from "./keys.ts";
 import { OPEN_FEEDBACK, diagnosticsReport } from "./Feedback.tsx";
@@ -382,6 +383,7 @@ export function SettingsView(props: {
                   </Row>
                 )}
               </div>
+              {!props.about.machine && <PhoneSettings threads={props.threads} projects={props.projects} fail={fail} />}
             </>
           )}
 

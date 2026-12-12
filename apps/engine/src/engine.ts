@@ -36,6 +36,7 @@ import type { ProjectDeps } from "./projectDeps.ts";
 import { projectFileHandlers } from "./projectFiles.ts";
 import { projectToolHandlers } from "./projectTools.ts";
 import { workspaceHandlers } from "./workspaceHandlers.ts";
+import { createPhone } from "./phone.ts";
 import { createScheduleRunner } from "./scheduleHandlers.ts";
 import type { BrowserRequest, SideRequest } from "./agentCalls.ts";
 import { isRecord, COMPACTION, FULL_ACCESS, NARROW_MODE, PLAN_MODE, describe, mcpCallOf, mcpInputOf, mcpResultOf, planOptions, readContent, shortModel, usageLimit, type McpCall, type Step } from "./steps.ts";
@@ -65,7 +66,7 @@ type Live = {
   steps: Map<string, { item: Step; kind: string; title: string; agent?: boolean; mcp?: McpCall; appChecked?: boolean }>;
   /** Notes for the agent summarising older messages, by the agent's compaction id. */
   compactions: Map<string, Item & { kind: "note" }>;
-  asks: Map<string, { item: Ask; resolve(response: acp.RequestPermissionResponse): void }>;
+  asks: Map<string, { item: Ask; localOnly?: boolean; resolve(response: acp.RequestPermissionResponse): void }>;
   /** The agent's questions waiting on the user, with the form they came in. */
   questions: Map<string, { item: QuestionItem; schema: Parameters<typeof questionsOf>[0]; resolve(response: acp.CreateElicitationResponse): void }>;
   /** Told to the agent with the next message, after the user undoes a turn. */
@@ -105,7 +106,7 @@ const metaOf = (update: object): Record<string, unknown> => ("_meta" in update &
 export function createEngine(
   db: Db, about: About, connector: { script: string; toolboxFile: string }, emit: (message: EventMessage) => void,
   account = createAccountClient(),
-  extras: { browser?: BrowserBridge; connectorEnv?(): { name: string; value: string }[]; launch?: Launch; canRun?(): boolean; startSession?: typeof startSession; planUsage?: ReturnType<typeof createPlanUsage> } = {},
+  extras: { scheduledLaunch?: boolean; browser?: BrowserBridge; connectorEnv?(): { name: string; value: string }[]; launch?: Launch; canRun?(): boolean; startSession?: typeof startSession; planUsage?: ReturnType<typeof createPlanUsage> } = {},
 ) {
   const canRun = () => extras.canRun?.() ?? true;
   let settings = db.settings();
@@ -502,7 +503,7 @@ export function createEngine(
         options: planOptions(plan !== null, request.options),
         answer: null,
       };
-      live.asks.set(item.id, { item, resolve });
+      live.asks.set(item.id, { item, resolve, localOnly: plan !== null });
       put(thread, item);
       setState(thread, "needs_you");
     });
@@ -740,7 +741,7 @@ export function createEngine(
   const GOAL_MARK = /(^|\n)\s*\**GOAL MET\**\s*$/i;
   const goalCommand = (text: string) => (settings.goals ? /^\/goal\s+([\s\S]{3,})$/i.exec(text.trim())?.[1]?.trim() ?? null : null);
 
-  function goalTurn(thread: ThreadRow, first: boolean) {
+  function goalTurn(thread: ThreadRow, first: boolean, beforePrompt?: () => void) {
     const goal = thread.goal;
     if (!goal) return;
     goal.turns += 1;
@@ -748,12 +749,12 @@ export function createEngine(
     thread.carry = [thread.carry, note].filter(Boolean).join("\n\n");
     db.saveThread(thread);
     if (!canRun()) return;
-    void run(thread, first ? `Goal: ${goal.text}` : `Keep going toward the goal (turn ${goal.turns} of ${goal.maxTurns})`);
+    void run(thread, first ? `Goal: ${goal.text}` : `Keep going toward the goal (turn ${goal.turns} of ${goal.maxTurns})`, [], false, beforePrompt);
   }
 
-  function startGoal(thread: ThreadRow, text: string) {
+  function startGoal(thread: ThreadRow, text: string, beforePrompt?: () => void) {
     thread.goal = { text: text.slice(0, 2000), state: "working", turns: 0, maxTurns: settings.goalTurns, startedAt: Date.now(), seconds: 0 };
-    goalTurn(thread, true);
+    goalTurn(thread, true, beforePrompt);
   }
 
   function afterGoalTurn(thread: ThreadRow, ended: ThreadState, seconds: number) {
@@ -788,7 +789,7 @@ export function createEngine(
       return other ? `"${other.title}"` : token;
     });
 
-  async function run(thread: ThreadRow, prompt: string, attached: Attachment[] = [], recorded = false) {
+  async function run(thread: ThreadRow, prompt: string, attached: Attachment[] = [], recorded = false, beforePrompt?: () => void) {
     const project = projectOf(thread.projectId);
     let pending = fileOperations.get(folderKey(where(thread, project)));
     while (pending) {
@@ -811,6 +812,7 @@ export function createEngine(
     try {
       if (thread.worktree && !thread.worktree.ready) await prepareCopy(thread, project, turn.signal);
       before = await git.snapshot(where(thread, project), snapshotFile);
+      beforePrompt?.();
       const session = await ensureSession(thread, project, live, turn.signal);
       if (thread.model && thread.model.value !== session.models?.current) {
         try {
@@ -832,6 +834,7 @@ export function createEngine(
         const one = images === 1;
         note(thread, `${model} can't see images, so ${one ? "the image was" : "the images were"} sent as ${one ? "a file" : "files"} it may not open. Choose a model that sees images to have ${one ? "it" : "them"} looked at.`);
       }
+      beforePrompt?.();
       // Files the message mentions with "@" go along as links the agent can open.
       const undoNote = [thread.handoffContext ?? thread.carry, live.undoNote].filter(Boolean).join("\n\n");
       live.undoNote = undefined;
@@ -906,7 +909,6 @@ export function createEngine(
       // The record is a convenience; a turn never fails over it.
     }
     setState(thread, ended);
-    schedules.finish(thread.id, ended);
     tellParent(thread, ended);
     agents.afterTurn(thread.provider);
     if (ended === "idle" && thread.queued.length === 0) void wrapTurn(thread, project);
@@ -914,6 +916,11 @@ export function createEngine(
     else if (thread.goal?.state === "paused" && threads.has(thread.id)) {
       thread.goal.seconds += Math.round((Date.now() - started) / 1000);
       db.saveThread(thread);
+    }
+    if (thread.goal?.state !== "working" && scheduledTurns.delete(thread.id)) {
+      db.scheduledTurn(thread.id, false);
+      const goalStopped = thread.goal?.state === "limit" || thread.goal?.state === "paused" || thread.goal?.state === "stopped";
+      schedules.finish(thread.id, ended === "idle" && goalStopped ? "stopped" : ended);
     }
     // The next waiting message goes out only after a clean finish. After a stop or a failure the user decides.
     const [next, ...rest] = thread.queued;
@@ -962,22 +969,51 @@ export function createEngine(
     }
   }
 
+  const scheduledTurns = new Set<string>();
+  const phone = createPhone({
+    accountId: () => !about.machine && canRun() ? account.current()?.id ?? null : null,
+    view(id) {
+      const thread = threads.get(id);
+      if (!thread || thread.archived || thread.handoffContext) return null;
+      const live = lives.get(id);
+      const pending = live?.asks.size === 1 ? [...live.asks.values()][0] : undefined;
+      return {
+        title: thread.title.slice(0, 160), project: projectOf(thread.projectId).name.slice(0, 120),
+        agent: agentList(settings).find((agent) => agent.id === thread.provider)?.name.slice(0, 120) ?? thread.provider,
+        state: thread.state, queued: thread.queued.length, files: db.recentResultFiles(id),
+        turn: live?.turn && !live.turn.signal.aborted ? live.turn : null,
+        ask: pending?.localOnly ? undefined : pending?.item,
+      };
+    },
+    apply(threadId, command) {
+      if (command.kind === "stop") return handlers["thread.cancel"]({ threadId });
+      if (command.kind === "answer") return handlers["ask.answer"]({ threadId, itemId: command.itemId, optionId: command.optionId });
+      const thread = threadOf(threadId);
+      if (!busyState(thread) || thread.queued.length >= 10) throw new Error("Cannot queue this message.");
+      thread.queued = [...thread.queued, { id: randomUUID(), text: command.text, attachments: [] }];
+      saveThread(thread);
+      return ok();
+    },
+  });
+
   const schedules = createScheduleRunner({
     db, emit, settings: () => settings, projects, projectOf, enabledAgent, canRun, launch: extras.launch,
     stillRunning(threadId) {
       const previous = threads.get(threadId);
-      return previous && busyState(previous) ? publicThread(previous) : null;
+      return previous && (busyState(previous) || previous.goal?.state === "working") ? publicThread(previous) : null;
     },
     targetThread: (id) => publicThread(threadOf(id)),
     async startRun(schedule, byHand, check) {
       const project = projectOf(schedule.projectId);
       const thread = schedule.threadId ? threadOf(schedule.threadId) : newThread({
-        projectId: project.id, provider: schedule.provider, model: schedule.model, title: schedule.name, named: true, state: "starting",
+        projectId: project.id, provider: schedule.provider, model: schedule.model, title: schedule.name, named: true, state: "idle",
       });
       if (schedule.threadId) {
         if (thread.projectId !== project.id || thread.archived || thread.handoffContext || (thread.worktree?.path ?? null) !== schedule.copyPath ||
           thread.provider !== schedule.provider || thread.model?.value !== schedule.model?.value) throw new Error("The chat changed. Review its account, model and folder before rescheduling.");
-        if (busyState(thread) || changingModels.has(thread.id) || thread.queued.length || thread.goal?.state === "working") throw new Error("This chat is busy or has waiting messages.");
+        if (busyState(thread) || changingModels.has(thread.id) || thread.queued.length || (thread.goal && thread.goal.state !== "met")) {
+          throw new Error("This chat is busy, has waiting messages or has an unfinished goal.");
+        }
         notDuringFileOperation(where(thread, project));
       } else {
         notDuringFileOperation(project.cwd);
@@ -992,7 +1028,12 @@ export function createEngine(
         threads.set(thread.id, thread);
         db.saveThread(thread);
       }
-      void run(thread, message(schedule.prompt, []));
+      // A crash at any await from here on must leave this attempt for explicit retry.
+      db.scheduledTurn(thread.id, true);
+      scheduledTurns.add(thread.id);
+      const goal = goalCommand(schedule.prompt);
+      if (goal) startGoal(thread, goal, check);
+      else void run(thread, message(schedule.prompt, []), [], false, check);
       note(thread, byHand ? `Started by hand from the schedule “${schedule.name}”.` : `A scheduled run of “${schedule.name}”.`);
       showThread(thread);
       return publicThread(thread);
@@ -1008,7 +1049,7 @@ export function createEngine(
   // brings the engine down can't keep restarting itself.
   const RESUME_PROMPT = "Arcex closed while you were working on this. Carry on from where you stopped: check what is already done in the project first, then finish the task.";
   setTimeout(() => {
-    if (!settings.resume || !canRun()) return;
+    if (extras.scheduledLaunch || !settings.resume || !canRun()) return;
     for (const id of db.resumable) {
       const thread = threads.get(id);
       if (!thread || thread.archived || busyState(thread) || !projects.has(thread.projectId)) continue;
@@ -1092,6 +1133,8 @@ export function createEngine(
 
   /** Stops a thread's agent and forgets it in memory. The caller removes it from the database. */
   function dropThread(thread: ThreadRow) {
+    if (phone.status()?.threadId === thread.id) phone.revoke();
+    scheduledTurns.delete(thread.id);
     schedules.finish(thread.id, "interrupted");
     stopAsidesOf(thread.id);
     wrapping.get(thread.id)?.abort();
@@ -1118,6 +1161,9 @@ export function createEngine(
     about, db, emit, settings: () => settings, projects, threads, projectOf, idleProject, withFileOperation, processes, terminals, snapshotsDir,
   };
   const handlers: Handlers = {
+    "phone.start": ({ threadId, host }) => phone.start(threadId, host),
+    "phone.status": phone.status,
+    "phone.revoke": () => { phone.revoke(); return ok(); },
     ...schedules.handlers,
     ...workspaceHandlers({
       about, db, settings: () => settings, saveSettings, projectIds: () => new Set(projects.keys()), projectOf, enabledAgent, canRun, withFileOperation, inUse, speech,
@@ -1168,6 +1214,10 @@ export function createEngine(
           goalTurn(thread, false);
           return publicThread(thread);
         }
+      }
+      if (!busyState(thread) && goal.state !== "working" && scheduledTurns.delete(thread.id)) {
+        db.scheduledTurn(thread.id, false);
+        schedules.finish(thread.id, "stopped");
       }
       saveThread(thread);
       return publicThread(thread);
@@ -1403,6 +1453,7 @@ export function createEngine(
         thread.title = params.title;
         thread.named = true;
       }
+      if (params.archived && phone.status()?.threadId === thread.id) phone.revoke();
       thread.archived = params.archived ?? thread.archived;
       thread.pinned = params.pinned ?? thread.pinned;
       if (params.folders !== undefined) {
@@ -1427,6 +1478,7 @@ export function createEngine(
       stopAsidesOf(thread.id);
       wrapping.get(thread.id)?.abort();
       closeSession(liveOf(thread.id));
+      if (phone.status()?.threadId === thread.id) phone.revoke();
       const deleted = { ...thread, archived: true, deletedAt: Date.now() };
       db.saveThread(deleted);
       threads.set(thread.id, deleted);
@@ -1859,9 +1911,10 @@ ${question}`;
   return {
     browse,
     suggest,
+    revokePhone: phone.revoke,
     runSchedule: (id: string) => schedules.run(id),
     /** True while any thread is working or a wrap-up is being written; a scheduled run waits for this before exiting. */
-    busy: () => [...threads.values()].some(busyState) || wrapping.size > 0,
+    busy: () => schedules.busy() || [...threads.values()].some(busyState) || wrapping.size > 0,
     /** An agent's icon from the directory, as SVG text, or null. */
     agentIcon: (id: string) => directory.icon(id),
     /** A stored image for a thumbnail, or null. */
@@ -1875,6 +1928,7 @@ ${question}`;
     /** Checks a request against its schema, then runs it. */
     handle: async (method: string, raw: unknown) => runRequest(parseRequest(method, raw)),
     close() {
+      phone.revoke();
       schedules.stop();
       closeApps();
       speech.close();

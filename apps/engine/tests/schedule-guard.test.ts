@@ -37,8 +37,10 @@ test("old and overlapping schedule deliveries cannot launch, including after fai
   const current = taskTrigger(stored);
   assert.ok(taskXml(stored, launch).includes(current) && agentPlist(stored, launch).includes(current));
   const first = runner.run(current);
+  assert.equal(runner.busy(), true);
   await assert.rejects(runner.run(current), /due/);
   await first;
+  assert.equal(runner.busy(), false);
   runner.pauseProject(project.id);
   assert.equal(stored.on, false);
   assert.equal(stored.nextRun, null);
@@ -69,4 +71,98 @@ test("local review pins both commits and stores only rule matches without patch 
   assert.deepEqual(result, { base, head, findings: ["test.js:9 · Focused test may skip the rest of the suite"] });
   assert.equal(commands.length, 2);
   assert.equal(commands[1]![1], `repos/{owner}/{repo}/compare/${base}...${head}`);
+});
+
+test("pausing during agent setup blocks the scheduled prompt and preserves a failed attempt", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { openDb } = await import("../src/db.ts");
+  const { createEngine } = await import("../src/engine.ts");
+  const { createPlanUsage } = await import("../src/planUsage.ts");
+  const dir = await mkdtemp(join(tmpdir(), "arcex-schedule-"));
+  const db = openDb(dir);
+  db.insertProject({ id: "p", name: "Fixture", cwd: dir, goal: "", previewUrl: null, createdAt: 1 });
+  db.insertThread({
+    id: "t", projectId: "p", provider: "claude", title: "Fixture", state: "idle", model: null,
+    choices: {}, queued: [], sessionId: null, createdAt: 1, updatedAt: 1, archived: false,
+    pinned: false, folders: [], worktree: null, carry: null,
+  });
+  db.saveItem("t", { id: "result", kind: "result", files: ["fixture.ts"] });
+  assert.deepEqual(db.recentResultFiles("t"), ["fixture.ts"]);
+  db.saveSchedule({
+    id: "one", name: "Test", prompt: "Fixture", provider: "claude", projectId: "p", model: null, threadId: "t", copyPath: null,
+    on: true, createdAt: 1, nextRun: 2, lastRun: null, background: "task", when: { kind: "hourly", every: 1 },
+  });
+  let prompts = 0;
+  const opening = Promise.withResolvers<void>();
+  const paused = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  const engine = createEngine(db, { version: "fixture", dataDir: dir, projectsDir: dir }, { script: "", toolboxFile: "" }, (event) => {
+    if (event.event === "schedules" && event.schedules[0]?.history?.[0]?.state === "failed") finished.resolve();
+  }, undefined, {
+    async startSession() {
+      opening.resolve();
+      await paused.promise;
+      const noOp = async () => {};
+      return {
+        sessionId: "fixture", resumed: false, models: null, defaultModel: null, pid: undefined, choices: [], commands: [],
+        setModel: noOp, setChoice: noOp, noteChoices() {}, commandsReady: noOp, promptCapabilities: {},
+        steering: false, folders: true, steer: async () => "later", cancel: noOp, stopTask: async () => false, close() {},
+        async prompt() { prompts++; throw new Error("unexpected prompt"); },
+      };
+    },
+    planUsage: { ...createPlanUsage(dir), read: async (agentId) => ({ agentId, accountId: null, status: "unsupported", windows: [], checkedAt: 0 }) },
+  });
+  t.after(async () => {
+    paused.resolve();
+    engine.close();
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  assert.equal((await engine.runSchedule("one"))?.id, "t");
+  await opening.promise;
+  await engine.handle("schedules.save", { schedule: { id: "one", on: false } });
+  paused.resolve();
+  await finished.promise;
+  assert.equal(prompts, 0);
+  assert.equal(db.schedules()[0]!.on, false);
+});
+
+test("restart leaves interrupted scheduled work for explicit retry, even after pause or removal", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { openDb } = await import("../src/db.ts");
+  const dir = await mkdtemp(join(tmpdir(), "arcex-schedule-restart-"));
+  let db = openDb(dir);
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const project: Project = { id: "p", name: "Fixture", cwd: dir, goal: "", previewUrl: null, createdAt: 1 };
+  db.insertProject(project);
+  for (const id of ["manual", "prior", "latest", "removed"]) {
+    db.insertThread({
+      id, projectId: "p", provider: "claude", title: id, state: id === "removed" ? "starting" : "working", model: null,
+      choices: {}, queued: [], sessionId: null, createdAt: 1, updatedAt: Date.now(), archived: false,
+      pinned: false, folders: [], worktree: null, carry: null,
+    });
+  }
+  db.scheduledTurn("removed", true);
+  db.saveSchedule({
+    id: "one", name: "Test", prompt: "Fixture", provider: "claude", projectId: "p", model: null,
+    on: false, createdAt: 1, nextRun: null, lastRun: { at: 10, threadId: "latest" }, background: "failed",
+    when: { kind: "hourly", every: 1 },
+    history: ["latest", "prior"].map((id) => ({ id, at: 10, state: "running", threadId: id, manual: false })),
+  });
+  db.close();
+  db = openDb(dir);
+  const runner = createScheduleRunner({
+    db, settings: db.settings, projects: new Map([[project.id, project]]), projectOf: () => project, launch: undefined,
+    enabledAgent: () => true, canRun: () => true, stillRunning: () => null, emit() {},
+    targetThread() { throw new Error("unexpected"); }, async startRun() { throw new Error("unexpected"); },
+  });
+  t.after(runner.stop);
+  assert.deepEqual(db.resumable, ["manual"]);
+  assert.deepEqual(db.schedules()[0]?.history?.map((entry) => entry.state), ["interrupted", "interrupted"]);
+  assert.ok(db.threads().every((thread) => thread.state === "interrupted"));
+  await assert.rejects(runner.run("one"), /paused/);
 });

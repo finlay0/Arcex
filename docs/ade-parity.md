@@ -32,7 +32,7 @@ November 26, 2026, a second pass: T3 Code at `60375a5` (November 25; `apps/web/s
 
 ## Handoff: start here
 
-State on November 21, 2026, at commit `5b850fb` on `main`. Everything listed as done is pushed. The working tree is clean apart from `.claude/` and `branding-concepts/`, which stay untracked on purpose.
+Updated December 11, 2026. Use the dated work log for the scope of each check. Earlier observations describe their own build. Verify the current checkout and release separately.
 
 **Where things live**
 
@@ -49,23 +49,17 @@ State on November 21, 2026, at commit `5b850fb` on `main`. Everything listed as 
 - Claude's task tools only appear with env `CLAUDE_CODE_ENABLE_TODO_TOOLS=true` plus the prompt note. Both are already set.
 - Both adapters report modes and effort as ACP `configOptions`, set with `session/set_config_option`. Claude sends its slash commands (`available_commands_update`) just after a session opens.
 
-**Unverified or known gaps** (fix or verify before calling parity done)
+**Evidence and remaining gaps**
 
-- C5: thinking never seen live.
-- Codex re-run on November 21 after its limit reset: full access (wrote a file with no prompt), K3 "@" mention (read the mentioned file), K2 pasted image ("Orange"), the K9 meter (Codex sends usage too) and H2 all work. November 22: a project skill in `.agents/skills` ran from `$say-pelican` ("I'm using the say-pelican skill", then the skill's exact reply).
-- Plan first with Claude: the switch is shown, but a plan approved into full access has not been run since the mode menu was removed.
-- C5: thinking now seen live with OpenCode. Still never seen with Claude.
-- K7: effort and fast picks reset for new threads after a restart.
-- New files show +0 −0 in the Details changes list (G1).
-- Nothing has been run with Codex in this stretch, including K2 attachments.
-- K3: not tried with Codex. Mentions stay plain text in the box (no chip yet).
-- K2: a PDF or other binary file (sent as `resource_link`) is untested, and stored attachments are never pruned.
+- Historical provider runs covered folded thinking with Claude and OpenCode (C5), Codex images and mentions (K2 and K3), and a Codex project skill. A binary attachment via `resource_link` still needs a provider check. Mentions insert text, with chip styling still open.
+- The November 21 checks covered effort persistence across restart (K7) and line counts for new files (G1). See the December 11 restore checks for attachment retention.
+- The old Claude plan approval check used Auto mode. The current Plan first to full-access transition still needs a live check (A2).
 
-**Finlay's running copy** gets new builds when he presses Update in Arcex, and only when no thread is working. Tell him in each summary when there is something to update.
+**Release evidence** belongs to a named build. Hosted runner and local fixture passes do not establish that a public release exists or that a running desktop has updated.
 
 ## Status key
 
-`done` shipped on main and checked in the in-app browser · `partial` some of it shipped, the note says what's left · `open` not started · `decide` needs Finlay's call first
+`done` means implemented. `partial` means a feature or required acceptance check remains. `open` means unbuilt, `decide` needs an owner choice and `later` is intentionally deferred. Fixture checks use disposable data or doubles. Provider checks involve a real agent. A desktop check applies only to the platform and build tested. Treat release and deployment as separate evidence.
 
 ## Feature ledger
 
@@ -127,8 +121,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | ID | Feature | Behaviour | Pri | Status | Notes |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Approval cards | Allow once, Always allow, Deny, with the exact command or diff | P0 | done | With full access they appear only for plans and for whatever an agent still asks. Verified with Claude in Manual before modes were removed: Yes wrote the file, No refused it and Claude said so. Plan cards now offer only "Yes, go ahead" (or start fresh with just the plan) and keep planning. A refused edit no longer reads "Edited +1 −0": it reads "Couldn't edit" with no line counts |
-| A2 | Plan mode approval |
- Agent proposes a plan, the user approves, then it executes | P0 | done | Claude `ExitPlanMode` arrives as a permission request with `rawInput.plan`; the card reads "Here's the plan. Go ahead?" with Claude's own options. Verified: approving into Auto moves the mode chip to Auto |
+| A2 | Plan mode approval | Show the proposed plan and ask before execution | P0 | partial | Claude `ExitPlanMode` supplies `rawInput.plan`. The desktop offers full-access execution or continued planning through the adapter’s own options. Historical approval into Auto was verified. Live approval into full access remains open. |
 | A3 | MCP input requests | Forms an MCP server asks the user to fill in mid-turn (Codex `mcp_server_elicitation`) | P2 | done | Already covered by the question form (C-row for the agent's own questions): the Claude adapter turns an MCP server's form request into ACP `elicitation/create`, which Arcex shows as a "Claude has a question" card and answers back. Verified November 22 with a test MCP server whose tool asked "Which colour do you like best?" (Red, Green, Purple): the card showed mid-turn, picking Purple returned it to the server, and Claude replied Purple. URL requests (an MCP server asking the user to open a sign-in page) are not offered; Arcex advertises forms only |
 | A4 | Approvals across threads | One place listing every thread waiting on the user (Codex `pending_thread_approvals`, Claude "needs you") | P1 | done | Threads waiting on you are the first group, "Needs you", in Ctrl+K, as well as the sidebar dots (S1). Not yet seen with a real waiting thread, since full access makes them rare |
 
@@ -180,7 +173,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | S7 | Thread titles that fit | Titles written from the conversation, renamed as it develops (T3 title regeneration) | P1 | done | Finlay decided November 22: the thread's own agent writes it in the K12 follow-up, after the 1st, 3rd and 8th turns, until the user renames the thread (side threads keep their suggested title). Verified: "Multiplying Twelve by Twelve", "Listing the project folder" |
 | S8 | Pin and snooze | Pin projects and threads; snooze a thread until later (T3 `ProjectPinButton`, `Sidebar.snooze`) | P2 | done | Projects have a menu (Pin to top / Unpin, New thread, Project settings); pinned projects lead the list with a pin mark. Threads can snooze for an hour or until 9 AM tomorrow: they leave the sidebar behind a "N snoozed threads" line (which shows them, marked snoozed) and come back when the time is up or the thread needs you; "Wake now" ends it early. Both are kept on this computer. Verified November 22 |
 | S9 | Parallel sessions with linked status | Start a side session for separate work and see its state from the parent (Claude side sessions) | P2 | done | Agents get a `suggest_side_thread` tool on the Arcex connector: it puts a card in the conversation (title, prompt, Start side thread, Dismiss; at most three waiting). Nothing runs until the user starts it, which opens the side thread beside the parent, in its own copy of the project (in the project folder when there is no saved version yet). The side panel's Side threads section lists each one with its live state and has Start one for the user's own side work; a side thread links back to its parent. Side threads sit indented under their parent in the sidebar. When one finishes, the parent shows a note and its agent hears the last reply with the user's next message there, so no usage is spent unseen. Verified November 22 with Haiku: suggested, started, wrote hello.txt in its copy only, parent showed Finished and answered from the report. The user-started path shares the same code and was not run separately |
-| S10 | Follow from another device | Watch and answer a thread from a phone (Claude Remote Control, T3 device pairing) | P2 | later | Finlay decided November 22: not now; after desktop parity |
+| S10 | Follow from another device | Supervise one selected chat from a phone | P2 | partial | Opt-in private companion with one-time pairing, status, recent filenames, Stop, Queue and eligible one-time permissions. Local HTTP fixtures passed. Physical phone and Tailscale Serve acceptance remain open. See setup below. |
 | S11 | Sidebar filters | Show only working, needs-you or unread threads, or one project; saved views (Claude's April redesign, T3 `SavedViewsMenu`) | P2 | done | Filter menu on the Projects heading: all, working, needs you, unread, and only the open project; the choice is remembered. No named views |
 | S12 | Add a project by dropping a folder | Drop a folder on the sidebar to add it; projects show their site's icon (T3 `SidebarFolderDrop`, `ProjectFavicon`) | P2 | done | In the desktop app, drop folders on the sidebar to add them as projects (a folder that already is one opens instead). Projects show their own favicon (public/, app/, static/ or the root) in place of the folder icon. Drop checked with a stubbed bridge in the browser pane |
 
@@ -197,7 +190,7 @@ Priority: **P0** core parity people notice in the first session · **P1** expect
 | H7 | Agent memory | View and edit what the agent remembers across sessions (Codex `memories_settings_view`, Claude memory) | P2 | done | Settings › Memory: each set-up agent's personal instructions file, read in every project (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`), with word count, path and an editor (only those three paths can be written). Below, per project, the notes Claude Code saved for itself (its auto memory under `~/.claude/projects/<project>/memory`), index first, each folding open, read only. Verified November 22: the section in the test app, and the notes reader on this repository (26 notes, MEMORY.md first). Codex's own memories feature isn't read yet |
 | H8 | Extra folders | Let a thread read and write a second folder (Codex `additional_dirs`, Claude added directories) | P2 | done | Each thread keeps up to five folders outside the project ("Add a folder…" in the thread menu, or Other folders in the side panel, each removable). They go to the agent as ACP `additionalDirectories` on new and reopened sessions when it advertises `sessionCapabilities.additionalDirectories`. A change reopens an idle session (the conversation resumes), or waits for a running turn to finish. An agent without the capability shows "This agent can't use extra folders". Verified November 22: Haiku read a note from the added folder by name only, the folder survived a reload, and removing it worked. Codex not tried |
 | H9 | Agent CLI updates | Notice when Claude or Codex has an update and offer it (T3 `ProviderUpdatesAction`) | P1 | done | Settings › Agents compares each built-in agent's installed version with the maker's latest npm release (public registry, cached six hours, nothing about the user sent) and shows "Update to x.y.z" with "Update <agent>" (opens a terminal running the maker's own command: `claude update`, `opencode upgrade`, or npm for Codex and Gemini) and the command to copy. Verified November 22: all four showed updates. Not pressed in testing (opens a window). Note: Claude and Codex threads run through adapters bundled with Arcex, so their CLI updates matter mostly for sign-in; Arcex's own dependency updates move the bundled versions |
-| H10 | Scheduled and recurring runs | Run a prompt on a schedule (Claude routines and `/loop`, T3 `ThreadAutomationsPanel`) | P2 | done | Schedules page: daily, weekdays, weekly or every few hours, each run a normal thread titled with the schedule's name, so its usage shows. On Windows each schedule is a Task Scheduler task that starts the engine with no window; it hands the run to an open Arcex, otherwise runs it alone and exits when idle. Elsewhere, or if the task can't be made, the open engine runs it. Verified November 22: a forwarded run and a closed-app run both answered OK, no window, task removed with the schedule |
+| H10 | Scheduled and recurring runs | Run a prompt or local PR check on a schedule | P2 | done | Windows and macOS can register tasks. Registration failures fall back to the open engine. Historical November 22 Windows launch checks predate revision guards. December 11 fixture coverage includes pause during setup, deduplication and retry. New OS registration and provider behavior still need live checks. |
 | H11 | Write the instructions for me | Ask the agent to look at the project and write its AGENTS.md (Codex `/init`, Claude `/init`) | P1 | done | When a project has no AGENTS.md, Settings › Projects offers "Have an agent write them" beside "Write them yourself". It starts a visible thread with the default agent (so its usage shows like any thread) that looks at the project and writes a short AGENTS.md from what it finds, plus a one-line CLAUDE.md (@AGENTS.md) when there is none, changing nothing else. Verified November 29 with Claude Haiku on a small Vite and React folder: an accurate AGENTS.md (scripts, layout, how to check a change, conventions) and the CLAUDE.md import |
 | H12 | Bring over existing setup | Import MCP servers, instructions and recent sessions from Claude Code or Codex (Codex `/import`) | P2 | done | Settings › Bring over. MCP servers from `~/.claude.json` and `~/.codex/config.toml` become connectors; values of secret-looking variables and headers are left blank and the connector stays off until filled in. Recent conversations (not app-made ones: Agent SDK, Arcex's own, Codex helpers) become threads with the full history that reopen the same agent session. Instructions need no import: each agent's CLI already reads its own CLAUDE.md/AGENTS.md. Checked on real files in a test engine (one connector, one Codex and one Claude Code conversation shown at once); replying in a brought-over thread is untested because it spends usage. Read only from the user's own config files; never credentials |
 | H13 | Connector sign-in and apps | MCP servers that need an OAuth sign-in, and MCP apps that draw their own UI in the thread (T3 `McpSignInAction`, `McpAppFrame`) | P2 | done | The sign-in must stay with the agent or the server, not Arcex (Finlay confirmed December 2). Sign-in is built: Settings › Connectors marks a web connector that answers 401 as needing a sign-in. For Codex, Sign in for Codex runs Codex's own `codex mcp login` under the connector's name and address (passed with `-c`, so Codex's settings are untouched); Codex opens the browser and keeps the token, and the row then says Signed in for Codex (read from `codex mcp list`). For Claude, the row says to add it in Claude Code and sign in with /mcp, since Claude Code signs in only there. Checked on real servers: needs-sign-in and Codex's signed-in and signed-out states were read correctly, including a connector only Arcex knows, and Codex's login started for it (run with --no-browser, so no browser opened). Not tried: a full browser sign-in, and whether a Claude thread here picks up a sign-in made in Claude Code. Connector apps (MCP Apps) are built (`connectorApps.ts`, `ConnectorApp.tsx`): the agents' adapters don't pass a tool's app on, so when a step calls a connector tool (Claude's `mcp__<name>__<tool>`, Codex's `mcp.<name>.<tool>`) Arcex asks that connector itself, with the address, command and headers set in Arcex, whether the tool names a `ui://` page, and keeps the call's input and result (Claude passes the content, Codex the full result with structured data). The page shows under the step in a sealed frame (scripts only, no same origin, only the origins it declares, at most 720 px tall) and speaks MCP Apps 2026-01-26 with Arcex: it gets the input, the result and Arcex's theme and colours; its links open in the browser; its messages go in the message box, never sent; its tool calls go to the same connector, only for tools it may call. Verified December 2 with a test connector whose page uses the official `@modelcontextprotocol/ext-apps` App, and a stand-in agent reporting a Claude-style and a Codex-style call (no model): both apps opened in a hidden window with input, result and the dark theme, an app's tool call changed the count, and its message landed in the box unsent. Not covered: connectors that need a browser sign-in (Arcex has no token, so their steps stay plain), fullscreen and picture-in-picture modes, file downloads, and a real third-party app |
@@ -277,7 +270,7 @@ Finlay, November 26, 2026: parity is more than features. This section covers how
 
 - 2026-12-05 · Windows release acceptance now builds two disposable NSIS versions on a hosted Windows runner. It checks first launch, update download and installation on quit, then reopens the updated executable and checks the existing project database.
 
-Newest first. One line per shipped change, with its commit.
+Historical implementation notes and test evidence follow. A log entry alone does not establish publication.
 
 - 2026-12-04 · D12 hidden desktop check waits for the main window to finish loading its engine URL before exercising sign-in and the SSH window.
 
@@ -429,29 +422,40 @@ Newest first. One line per shipped change, with its commit.
 
 ## Next up
 
-Work these in order unless Finlay redirects:
-
-1. Every major model maker (Finlay, November 21): try a binary-download agent from the directory (M3), connect a real provider to OpenCode and check grouped models (M2, needs Finlay). Run Gemini (M1) once Finlay has signed in. Image warning per model: done November 22 for OpenCode, which lists each model's inputs in `opencode models --verbose` (read hourly; verified Beam Free and Big Pickle as text-only, Nemotron Super VL as seeing images). The warning path with a real image was not rerun.
-2. Remaining partial rows: X5 limits for Gemini and OpenCode (nothing to read yet).
-3. From the November 26 pass, every P0 and P1 row is built. D4 macOS still needs one run on a real Mac (and D3 signing for updates there). Then P2 (H12, P11, G11, P12 done; H13 done; D12 done): D5 needs a real Linux desktop run.
-4. Waiting on Finlay: C22 goals, K15 predictions, D3 signing.
-
-Finlay's November 22 decisions: K12, S7 and the C14 recap (done) are written by the thread's own agent (visible, with a switch); H10 runs even when Arcex is closed; X4 is a GitHub issue; S10 waits until after parity.
+1. Rehearse current desktop changes with disposable data. Exercise compact layouts, keyboard focus, reconnect, save review, copy recovery and stale actions. Verify real OS task registration and cancellation separately in an authorized test environment.
+2. With authorized provider access, verify Claude Plan first through execution (A2), Gemini after sign-in (M1), OpenCode grouped models with a configured provider (M2), and binary attachments (K2). X5 marks unavailable limits explicitly. Do not estimate remaining cloud allowance from local tokens.
+3. Check S10 on a physical phone through private HTTPS, including host sleep, account lock, revocation and a stale approval.
+4. Verify D4 on a physical Mac and D5 with a real Linux desktop keyring. D3 signing requires the owner's certificates and account. Verify the release feed and installer against a named build before making a release claim.
+5. Keep K15 model-backed predictions off pending a usage decision. C22 goals were implemented November 29. M3 binary and uvx installation have Windows runner evidence from December 2 and 5. These checks did not send prompts.
 
 ## How to verify a change
 
-- `pnpm -C apps/ide exec tsc --noEmit -p .`, `pnpm -C apps/engine exec tsc --noEmit -p .`, and `pnpm -C apps/ide build`.
-- Start the `ade-engine` launch config in the in-app browser pane. It uses an isolated data dir and serves the built IDE on port 4517. Run a short real prompt with Claude Haiku in "Smoke test project" and check the change on screen.
-- Use the smoke project at `C:\Users\finla\Arcex Projects\smoke-test-project` and delete any test files the agent makes there. Clear test text from the message box afterwards, so it is never sent with a later prompt.
-- Restart the `ade-engine` preview after engine changes. IDE changes need only a rebuild and reload.
+- Type-check the affected packages with `pnpm -C apps/ide typecheck` and `pnpm -C apps/engine typecheck`. Build the IDE when needed.
+- Use a disposable `ARCEX_DATA_DIR`, isolated projects and focused fixture tests. Keep windows hidden. Record the scope of each run. Provider prompts, account access, real OS tasks, physical devices and release publication each need their own evidence.
+- Check agent and browser restrictions in AGENTS.md before attempting desktop or live verification.
+
+## December 11, 2026 · Private phone companion (S10)
+
+The companion is off by default. In Settings → General → Phone companion, share one chat with one phone. Keep the desktop awake, signed in and running. The phone sees status, agent, queue count, up to 20 filenames from a recent change report and eligible permission cards. It can stop the current turn or queue a message. Queued prompts use plan allowance with full access. Only explicit one-time options on a single current native request with bounded details are offered. Plan approvals and forms stay on desktop.
+
+**Private setup**
+
+1. Use an untagged phone and trusted computer on your own private tailnet. Enable HTTPS. Use a dedicated Tailscale hostname with no other web apps. Do not expose the workspace port or use public Funnel.
+2. Run `tailscale serve http://127.0.0.1:4519` on the desktop and keep it running. Enter only the displayed DNS hostname in Arcex. Select the chat and create a code. See [Serve command](https://tailscale.com/docs/reference/tailscale-cli/serve) and [identity headers](https://tailscale.com/docs/features/tailscale-serve).
+3. Visit the displayed HTTPS address on the phone. Enter the eight-digit code within two minutes. Five failed attempts end pairing. The session expires after eight hours. Use Revoke access on desktop to disconnect immediately. Stop the proxy with Ctrl+C when finished.
+
+**Verification** used a disposable loopback port and synthetic Serve headers. Tests covered HTTPS and origin checks, Funnel rejection, single-use pairing, identity binding, replay and stale-turn rejection, one-time options, Queue, Stop and revocation. No private network, physical phone, live agent or real sign-in was exercised. Pairing secrets stay out of URLs and logs. The companion stores a session hash in memory and binds it to the verified Arcex account and paired Tailscale login.
 
 ### December 11, 2026 · Scheduled runs (H10)
+
+Restart recovery skips active scheduled attempts, including older entries in retained history. A durable thread marker covers launch and schedule removal. An interrupted attempt needs explicit action. A headless task does not resume unrelated chats. Even after a stale initial trigger, shutdown waits for accepted handoffs, copy preparation and local review to drain. Disposable database and runner fixtures cover restart exclusion and launch activity. Live OS concurrency remains unverified.
 
 New agent schedules default to a fresh Git copy. Choose a shared folder or continue an existing chat with its own folder, account and model. Legacy schedules retain their shared folder. The last 25 attempts and latest completed run persist. Retry repeats the whole prompt after confirmation and requires the same schedule revision. Pausing invalidates the trigger immediately. Project removal also queues OS cleanup and retains the paused schedule for reassignment.
 
 Optional local PR checks compare immutable base and head revisions through the user's GitHub CLI. They scan the returned patch for selected warning signs without checkout, comments or an agent. This is limited static analysis. Agent review of untrusted PRs remains manual.
 
 Isolated fixture checks passed for failed cleanup, paused and stale triggers, concurrent delivery, explicit manual runs, retry and immutable revision checks. No live OS registration, agent prompts, GitHub calls or signed-in UI checks in this pass.
+
 ## 2026-12-11 · Backup retention and reviewed saves
 
 - **Restore safety, fixture-tested.** Daily backups, pending restores and the before-restore database have checked reference manifests. Both automatic and manual storage cleanup protect referenced attachments, snapshot indexes and separate copies. Missing, changed or unreadable manifests stop those deletions. The daily worker backfills older backups. The backup is a SQLite workspace snapshot. Attachments, snapshot indexes, Git objects, project folders and separate copies stay on the original disk. A database copy alone cannot recreate deleted files or undo changes in those folders. A disposable restore and undo recovered identical bytes and still reclaimed an expired orphan.

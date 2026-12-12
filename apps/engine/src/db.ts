@@ -114,6 +114,7 @@ export function openDb(dataDir: string) {
   `);
   // Added after the first build. Older databases get the column here.
   const columns = db.prepare("PRAGMA table_info(threads)").all().map((row) => row.name);
+  if (!columns.includes("scheduled_turn")) db.exec("ALTER TABLE threads ADD COLUMN scheduled_turn INTEGER NOT NULL DEFAULT 0");
   if (!columns.includes("deleted_at")) db.exec("ALTER TABLE threads ADD COLUMN deleted_at INTEGER");
   if (!columns.includes("archived")) db.exec("ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
   if (!columns.includes("model")) db.exec("ALTER TABLE threads ADD COLUMN model TEXT");
@@ -140,8 +141,22 @@ export function openDb(dataDir: string) {
     db.prepare("UPDATE threads SET queued = ? WHERE id = ?").run(JSON.stringify(upgraded), asText(row.id));
   }
 
-  const resumable = db.prepare("SELECT id FROM threads WHERE state IN ('starting', 'working') AND archived = 0 AND handoff_context IS NULL AND updated_at > ?").all(Date.now() - 24 * 3600_000).map((row) => asText(row.id));
+  // Capture all in-flight ids before the runner marks its history interrupted.
+  // Old builds recorded only lastRun, or a running entry before it had a thread id.
+  const scheduled = new Set<string>();
+  for (const row of db.prepare("SELECT json FROM schedules").all()) {
+    const schedule = parsed<Schedule>(row.json);
+    if (!schedule.history?.length && schedule.lastRun?.threadId) scheduled.add(schedule.lastRun.threadId);
+    for (const entry of schedule.history ?? []) {
+      if (entry.state !== "running") continue;
+      const id = entry.threadId ?? schedule.threadId ?? schedule.lastRun?.threadId;
+      if (id) scheduled.add(id);
+    }
+  }
+  const resumable = db.prepare("SELECT id FROM threads WHERE state IN ('starting', 'working') AND archived = 0 AND handoff_context IS NULL AND scheduled_turn = 0 AND updated_at > ?")
+    .all(Date.now() - 24 * 3600_000).map((row) => asText(row.id)).filter((id) => !scheduled.has(id));
   db.exec("UPDATE threads SET state = 'interrupted' WHERE state IN ('starting', 'working', 'needs_you', 'stopping')");
+  db.exec("UPDATE threads SET scheduled_turn = 0 WHERE scheduled_turn = 1");
 
   const nextSeq = db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE thread_id = ?");
   const upsertItem = db.prepare(
@@ -158,6 +173,14 @@ export function openDb(dataDir: string) {
 
   return {
     resumable,
+    // Keep this mark independent of the schedule definition, which may be removed mid-turn.
+    scheduledTurn(threadId: string, active: boolean) {
+      if (active) {
+        const index = resumable.indexOf(threadId);
+        if (index >= 0) resumable.splice(index, 1);
+      }
+      db.prepare("UPDATE threads SET scheduled_turn = ? WHERE id = ?").run(active ? 1 : 0, threadId);
+    },
     close: () => db.close(),
     drafts: () => Object.fromEntries(db.prepare("SELECT * FROM drafts").all().map((row) => [asText(row.thread_id) || asText(row.project_id), asText(row.text)])),
     saveDraft(projectId: string, threadId: string, text: string) {
@@ -293,6 +316,13 @@ export function openDb(dataDir: string) {
          WHERE json_extract(json, '$.kind') = 'error' ORDER BY seq DESC LIMIT 1`,
       ).get(threadId);
       return typeof row?.text === "string" ? row.text : undefined;
+    },
+    recentResultFiles(threadId: string) {
+      return db.prepare(`SELECT substr(value, 1, 240) AS path FROM json_each((
+        SELECT json_extract(json, '$.files')
+        FROM (SELECT seq, json FROM items WHERE thread_id = ? ORDER BY seq DESC LIMIT 64)
+        WHERE json_extract(json, '$.kind') = 'result' ORDER BY seq DESC LIMIT 1
+      )) WHERE type = 'text' LIMIT 20`).all(threadId).map((row) => String(row.path));
     },
     previewTexts(threadId: string) {
       return db.prepare(

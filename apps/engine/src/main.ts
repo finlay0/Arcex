@@ -32,6 +32,7 @@ const dataDir = flag("--data-dir") ?? process.env.ARCEX_DATA_DIR ?? path.join(pr
 // A scheduled task starts the engine with --run-schedule <id>. If Arcex is open, its engine runs the schedule, so two
 // engines never share the database; otherwise this one runs it with no window and exits when the run is done.
 const scheduleRun = flag("--run-schedule");
+let pendingHandoffs = 0;
 const handoffFile = path.join(dataDir, "engine.json");
 // Never write the user's data from inside another app's sandbox, where Windows splits the database between two folders.
 const sandbox = foreignPackage(dataDir);
@@ -172,7 +173,7 @@ const account = createAccountClient(process.send ? {
     if (process.connected) process.send?.({ channel: "workspace-lease", until }, () => {});
   },
   changed: (account, problem, recovery) => {
-    if (!account) accessVersion++;
+    if (!account) { accessVersion++; engine?.revokePhone(); }
     const data = JSON.stringify({ event: "accountChanged", account, problem, recovery });
     for (const socket of sockets) {
       if (!account) legacyTimelines.get(socket)?.clear();
@@ -245,6 +246,7 @@ async function openWorkspace() {
       }
     }
   }, account, {
+    scheduledLaunch: !!scheduleRun,
     browser: browserBridge,
     canRun: () => !!account.current(),
     // On Windows and macOS, schedules get a task (Task Scheduler or launchd) that starts this engine the same way it runs
@@ -331,7 +333,22 @@ const server = createServer((request, response) => {
     return;
   }
   if (pathname === "/agent/browser" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).browse(BrowserRequest.parse(body)));
-  if (pathname === "/schedule/run" && request.method === "POST") return agentRoute(request, response, async (body) => (await (await workspace()).runSchedule(ScheduleRun.parse(body).id))?.id ?? "local-review", handoffKey);
+  if (pathname === "/schedule/run" && request.method === "POST") {
+    // Drain handoffs through account verification and launch even if the sender times out.
+    pendingHandoffs++;
+    request.once("close", () => { pendingHandoffs--; });
+    return agentRoute(request, response, async (body) => {
+      const { id } = ScheduleRun.parse(body);
+      pendingHandoffs++;
+      try {
+        const authorized = await workspace();
+        if (closing) throw new Error("The workspace is closing.");
+        return (await authorized.runSchedule(id))?.id ?? "local-review";
+      } finally {
+        pendingHandoffs--;
+      }
+    }, handoffKey);
+  }
   if (pathname === "/agent/side" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).suggest(SideRequest.parse(body)));
   const protectedAsset = /^\/(agent-icons|preview|project-icons|attachments)\//.test(pathname);
   if (protectedAsset && request.method === "GET") {
@@ -453,12 +470,11 @@ async function runAndExit(id: string) {
   } catch (error) {
     console.error("[engine] scheduled run failed:", error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-    shutdown();
-    return;
+    // A stale initial trigger must not terminate another accepted scheduled run.
   }
   let quiet = 0;
   const check = setInterval(() => {
-    quiet = engine?.busy() ? 0 : quiet + 1;
+    quiet = pendingHandoffs || engine?.busy() ? 0 : quiet + 1;
     const expired = Date.now() - started > 3 * 3_600_000;
     if (quiet >= 2 || expired) {
       if (expired) process.exitCode = 1;

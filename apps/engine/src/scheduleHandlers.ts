@@ -25,7 +25,7 @@ type Deps = {
   /** The run's thread, if it is still working. */
   stillRunning: (threadId: string) => Thread | null;
   targetThread: (threadId: string) => Thread;
-  /** Starts the prompt as a new thread named for the schedule, and says how it started. */
+  /** Recheck the revision after asynchronous preparation, before sending the prompt. */
   startRun: (schedule: Schedule, byHand: boolean, check: () => void) => Promise<Thread>;
 };
 
@@ -54,7 +54,7 @@ function scheduleFrom(raw: Draft, before: Schedule | undefined, context: { proje
   const createdAt = before && JSON.stringify(before.when) === JSON.stringify(when) ? before.createdAt : now;
   return {
     history: before?.history ?? [], lastSuccess: before?.lastSuccess,
-    separate: raw.separate ?? before?.separate ?? false,
+    separate: raw.separate ?? (before ? !!before.separate : !raw.pullRequest && !raw.threadId),
     threadId: raw.threadId === undefined ? before?.threadId : raw.threadId,
     pullRequest: raw.pullRequest === undefined ? before?.pullRequest : raw.pullRequest,
     revision: randomUUID(), id: before?.id ?? randomUUID(), name, projectId: context.project.id, prompt, provider: context.provider, model: modelFor(raw, before, context),
@@ -125,7 +125,7 @@ export function createScheduleRunner({ db, emit, settings, projects, projectOf, 
     }
     starting.add(id);
     const check = () => {
-      if (schedules.get(id) !== schedule || !canRun() || !projects.has(schedule.projectId)) throw new Error("Schedule, project or sign-in changed during launch.");
+      if (schedules.get(id) !== schedule || !canRun() || !projects.has(schedule.projectId)) throw new Error("This scheduled launch was cancelled because its setup changed.");
       if (!schedule.pullRequest && !enabledAgent(schedule.provider)) throw new Error("Choose an enabled agent account.");
     };
     try {
@@ -214,19 +214,19 @@ export function createScheduleRunner({ db, emit, settings, projects, projectOf, 
       const before = raw.id === undefined ? undefined : schedules.get(raw.id);
       if (raw.id !== undefined && !before) throw new Error("that schedule is gone");
       if (!before && schedules.size >= MAX_SCHEDULES) throw new Error(`that is the most schedules Arcex keeps (${MAX_SCHEDULES})`);
-      const project = projectOf(raw.projectId ?? before?.projectId);
-      const provider = raw.provider ?? before?.provider ?? settings().defaultProvider;
-      const schedule = scheduleFrom(raw, before, { project, provider, settings: settings() });
       if (before && raw.on === false && Object.keys(raw).every((key) => key === "id" || key === "on")) {
         await persist(paused(before));
         return list();
       }
+      const project = projectOf(raw.projectId ?? before?.projectId);
+      const provider = raw.provider ?? before?.provider ?? settings().defaultProvider;
+      const schedule = scheduleFrom(raw, before, { project, provider, settings: settings() });
       if (!schedule.pullRequest && !enabledAgent(provider)) throw new Error("unknown or disabled agent");
       if (schedule.pullRequest && (schedule.threadId || schedule.separate)) throw new Error("Local reviews don't use a chat or a separate copy.");
-      if (schedule.pullRequest !== before?.pullRequest || schedule.projectId !== before?.projectId) schedule.lastSuccess = undefined;
+      if ((schedule.pullRequest ?? null) !== (before?.pullRequest ?? null) || schedule.projectId !== before?.projectId) schedule.lastSuccess = undefined;
       if (schedule.threadId) {
         const thread = targetThread(schedule.threadId);
-        if (schedule.separate || thread.projectId !== project.id || thread.archived || thread.provider !== schedule.provider || thread.model?.value !== schedule.model?.value) {
+        if (schedule.separate || thread.projectId !== project.id || thread.archived || thread.pendingHandoff || thread.provider !== schedule.provider || thread.model?.value !== schedule.model?.value) {
           throw new Error("Choose an active chat with this project, account and model.");
         }
         schedule.copyPath = thread.copy?.path ?? null;
@@ -257,5 +257,5 @@ export function createScheduleRunner({ db, emit, settings, projects, projectOf, 
     },
     "schedules.runNow": (params) => run(params.id, true),
   };
-  return { handlers, run, pauseProject, finish, stop: () => { clearInterval(clock); } };
+  return { handlers, run, pauseProject, finish, busy: () => starting.size > 0, stop: () => { clearInterval(clock); } };
 }

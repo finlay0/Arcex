@@ -426,10 +426,7 @@ export const ScheduleWhen = z.discriminatedUnion("kind", [
 ]);
 export type ScheduleWhen = z.output<typeof ScheduleWhen>;
 
-/**
- * A prompt that runs on a schedule as a new thread. `background`: "task" when Windows runs it even with Arcex closed,
- * "app" when it runs only while Arcex is open, "failed" when the task couldn't be made (`problem` says why).
- */
+export type PhoneStatus = { host: string; threadId: string; paired: boolean; expiresAt: number; port: number };
 export type ScheduleEntry = {
   id: string;
   at: number;
@@ -651,6 +648,9 @@ export const requests = {
   /** Starts a connector to list its tools. */
   "connectors.test": req(z.object({ connector: ConnectorInput })).returns<{ tools: string[] }>(),
   /** Prompts that run on a schedule. Saving makes or updates the Windows task; removing deletes it. */
+  "phone.start": req(z.object({ ...thread, host: line(150) })).returns<PhoneStatus & { code: string }>(),
+  "phone.status": req(none).returns<PhoneStatus | null>(),
+  "phone.revoke": req(none).returns<Ok>(),
   "schedules.list": req(none).returns<Schedule[]>(),
   "schedules.save": req(z.object({
     schedule: z.object({

@@ -51,7 +51,7 @@ export function SchedulesView(props: { projects: Project[]; projectId: string | 
     setBusy(id);
     run().catch(props.fail).finally(() => setBusy(null));
   };
-  const chatOptions = threads.filter((thread) => thread.projectId === draft?.projectId && !thread.archived);
+  const chatOptions = threads.filter((thread) => thread.projectId === draft?.projectId && !thread.archived && !thread.pendingHandoff);
   const accountName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? nameOf(id);
   const projectName = (id: string) => props.projects.find((p) => p.id === id)?.name ?? "A removed project";
   const where = (schedule: Schedule) =>
@@ -93,7 +93,7 @@ export function SchedulesView(props: { projects: Project[]; projectId: string | 
                           <p style={{ overflowWrap: "anywhere" }}>Base {entry.review.base} · Head {entry.review.head}</p>
                           {entry.review.findings.map((finding, index) => <p key={index}>{finding}</p>)}
                         </details>}
-                        {entry.threadId && threads.some((thread) => thread.id === entry.threadId) && <button className="link" onClick={() => props.open(entry.threadId!)}>Open chat</button>}
+                        {entry.threadId && threads.some((thread) => thread.id === entry.threadId && !thread.deletedAt) && <button className="link" onClick={() => props.open(entry.threadId!)}>Open chat</button>}
                         {entry.revision === schedule.revision && ["failed", "interrupted", "stopped"].includes(entry.state) && !schedule.history?.some((item) => item.retryOf === entry.id) &&
                           (confirm === entry.id ? <div>
                             <p>{schedule.pullRequest ? "Check the current revision again?" : "This repeats the entire prompt with full access. Earlier changes or external actions may already have happened."}</p>
@@ -108,8 +108,8 @@ export function SchedulesView(props: { projects: Project[]; projectId: string | 
                   </details> : null}
                   </div>
                   <div className="control">
-                    {schedule.lastRun?.threadId && <button className="link" onClick={() => props.open(schedule.lastRun!.threadId!)}>Last run</button>}
-                    <button className="link" disabled={busy === schedule.id} onClick={() => act(schedule.id, () => call("schedules.runNow", { id: schedule.id }).then((thread) => thread && props.open(thread.id)))}>Run now</button>
+                    {schedule.lastRun?.threadId && threads.some((thread) => thread.id === schedule.lastRun?.threadId && !thread.deletedAt) && <button className="link" onClick={() => props.open(schedule.lastRun!.threadId!)}>Last run</button>}
+                    <button className="link" disabled={busy === schedule.id || !props.projects.some((project) => project.id === schedule.projectId)} onClick={() => act(schedule.id, () => call("schedules.runNow", { id: schedule.id }).then((thread) => thread && props.open(thread.id)))}>Run now</button>
                     <button className="link" onClick={() => setDraft(edit(schedule))}>Edit</button>
                     <button className="link" disabled={busy === schedule.id} onClick={() => act(schedule.id, () => call("schedules.remove", { id: schedule.id }))}>Remove</button>
                     <button
@@ -117,7 +117,7 @@ export function SchedulesView(props: { projects: Project[]; projectId: string | 
                       role="switch"
                       aria-checked={schedule.on}
                       aria-label={`${schedule.name} schedule`}
-                      disabled={busy === schedule.id}
+                      disabled={busy === schedule.id || !props.projects.some((project) => project.id === schedule.projectId)}
                       onClick={() => act(schedule.id, () => call("schedules.save", { schedule: { id: schedule.id, on: !schedule.on } }))}
                     >
                       <span />

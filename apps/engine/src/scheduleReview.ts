@@ -39,7 +39,7 @@ export async function reviewRevision(cwd: string, number: number, previous?: { b
   const { baseRefOid: base, headRefOid: head, state } = JSON.parse(pr.out);
   if (state !== "OPEN") return "Pull request is closed";
   if (![base, head].every((sha) => typeof sha === "string" && /^[a-f0-9]{40}$/.test(sha))) throw new Error("Could not verify both revisions.");
-  if (previous?.base === base && previous.head === head) return "No new revision";
+  if (previous && previous.base === base && previous.head === head) return "No new revision";
   const diff = await execute("gh", ["api", "repos/{owner}/{repo}/compare/" + base + "..." + head, "-H", "Accept: application/vnd.github.diff"], options);
   if (!diff.ok) throw new Error("Could not read the revision diff within the 1.5 MB limit.");
   return { base: String(base), head: String(head), findings: inspectPatch(diff.out) };
