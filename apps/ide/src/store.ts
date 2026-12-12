@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from "react";
-import type { ProcessInfo, About, Agent, DesktopAccount, DesktopAccountRecovery, DraftTarget, EventMessage, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, TimelinePage, UsageLimit } from "@arcex/contracts";
+import type { ProcessInfo, About, Agent, Attachment, DesktopAccount, DesktopAccountRecovery, DraftTarget, EventMessage, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, TimelinePage, UsageLimit } from "@arcex/contracts";
 
 export type Timeline = TimelinePage & { loaded: boolean; loading: boolean; problem: string | null };
 type ItemChange = Extract<EventMessage, { event: "item" | "itemRemoved" }>;
 
 export type State = {
-  /** "reconnecting" keeps the workspace on screen while the engine comes back; "lost" means it hasn't for a while. */
+  /** Workspace data stays hidden until the engine verifies the account again. */
   status: "connecting" | "ready" | "reconnecting" | "lost";
   account: DesktopAccount | null | undefined;
   accountProblem: string;
@@ -17,6 +17,8 @@ export type State = {
   settings: Settings | null;
   about: About | null;
   drafts: Record<string, string>;
+  unassignedDraft: string;
+  draftFiles: Record<string, Attachment[]>;
   /** Only the timelines shown in the conversation panes. */
   timelines: Record<string, Timeline>;
   /** The last time an agent used a project's browser, so the Browser tab can be shown. */
@@ -31,7 +33,7 @@ export type State = {
   limits: Record<string, UsageLimit>;
 };
 
-const emptyWorkspace = { workspaceProblem: false, agents: [], projects: [], threads: [], settings: null, about: null, timelines: {}, drafts: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
+const emptyWorkspace = { workspaceProblem: false, agents: [], projects: [], threads: [], settings: null, about: null, timelines: {}, drafts: {}, unassignedDraft: "", draftFiles: {}, browse: null, speech: null, commands: {}, processes: {}, limits: {} };
 let state: State = { ...emptyWorkspace, account: undefined, accountProblem: "", status: "connecting" };
 const listeners = new Set<() => void>();
 const set = (next: Partial<State>) => {
@@ -54,6 +56,12 @@ const address = import.meta.env.DEV ? "ws://127.0.0.1:4517" : `ws://${location.h
 let socket: WebSocket | undefined;
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 const unsavedDrafts = new Map<string, DraftTarget & { text: string }>();
+// Keep unsynced text and uploaded file references only in this window, outside the locked store.
+let pausedComposer: { owner: string; unassignedDraft: string; draftFiles: State["draftFiles"] } | undefined;
+function pauseComposer() {
+  if (!state.account || !state.settings) return;
+  pausedComposer = { owner: state.account.id, unassignedDraft: state.unassignedDraft, draftFiles: state.draftFiles };
+}
 let nextId = 1;
 
 export function call<M extends Method>(method: M, params: Requests[M]["params"]): Promise<Requests[M]["result"]> {
@@ -74,11 +82,17 @@ const upsert = <T extends { id: string }>(list: T[], value: T) =>
   list.some((entry) => entry.id === value.id) ? list.map((entry) => (entry.id === value.id ? value : entry)) : [...list, value];
 
 // A dropped connection is retried on its own, quickly at first and then every few seconds, for as long as the app is open.
-// The workspace stays on screen meanwhile. Only after a while does the user see that something is wrong.
 let attempts = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
-let droppedAt = 0;
+let lostTimer: ReturnType<typeof setTimeout> | undefined;
+let restarting = false;
 const SHOW_PROBLEM_AFTER = 8000;
+
+function connected() {
+  attempts = 0;
+  clearTimeout(lostTimer);
+  lostTimer = undefined;
+}
 
 function scheduleRetry() {
   clearTimeout(retryTimer);
@@ -88,11 +102,16 @@ function scheduleRetry() {
 }
 
 async function retry() {
+  if (restarting || (socket && socket.readyState !== WebSocket.CLOSED)) return;
+  clearTimeout(retryTimer);
+  restarting = true;
   try {
     // In the desktop app this restarts the engine if it has stopped.
     await window.arcex?.ensureEngine();
   } catch {
     // Keep trying; the socket attempt below decides what happens next.
+  } finally {
+    restarting = false;
   }
   connect();
 }
@@ -103,25 +122,38 @@ async function readWorkspace() {
   const accountId = state.account?.id;
   try {
     const snapshot = await call("state.get", {});
-    const drafts = { ...snapshot.drafts };
-    for (const [key, draft] of unsavedDrafts) drafts[key] = draft.text;
+    if (workspaceLoad !== attempt || state.account?.id !== accountId) return;
     const [runs, limits] = await Promise.all([
       call("process.list", {}).catch(() => []),
       call("agents.limits", {}).catch(() => ({})),
     ]);
     if (workspaceLoad !== attempt || state.account?.id !== accountId || !state.account) return;
-    set({ ...snapshot, workspaceProblem: false, status: "ready", drafts, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
+    const drafts = { ...snapshot.drafts };
+    for (const [key, draft] of unsavedDrafts) drafts[key] = draft.text;
+    connected();
+    const { draftFiles, unassignedDraft } = pausedComposer ?? state;
+    pausedComposer = undefined;
+    set({ ...snapshot, workspaceProblem: false, status: "ready", drafts, draftFiles, unassignedDraft, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
     for (const key of unsavedDrafts.keys()) void persistDraft(key);
   } catch (error) {
     if (workspaceLoad !== attempt || !state.account) return;
-    if (error instanceof Error && error.message === "Arcex could not open this workspace.") set({ workspaceProblem: true });
-    else socket?.close();
+    if (error instanceof Error && error.message === "Arcex could not open this workspace.") {
+      connected();
+      set({ workspaceProblem: true, status: "ready" });
+    } else socket?.close();
   }
 }
 
 function updateAccount(account: DesktopAccount | null, problem = "", recovery?: DesktopAccountRecovery) {
   const changed = state.account?.id !== account?.id;
+  if (changed) pauseComposer();
+  const signedOut = !account && !recovery;
+  if (signedOut || (account && changed && pausedComposer?.owner !== account.id)) {
+    pausedComposer = undefined;
+    unsavedDrafts.clear();
+  }
   if (!account) {
+    connected();
     ++workspaceLoad;
     openTimelines.clear();
     timelineLoads.clear();
@@ -130,7 +162,7 @@ function updateAccount(account: DesktopAccount | null, problem = "", recovery?: 
     set({ ...emptyWorkspace, account, accountProblem: problem, accountRecovery: recovery, status: "ready" });
     return;
   }
-  set({ account, accountProblem: problem, accountRecovery: undefined });
+  set({ ...(changed ? emptyWorkspace : {}), account, accountProblem: problem, accountRecovery: recovery });
   if (changed || state.status !== "ready" || !state.settings) void readWorkspace();
 }
 
@@ -138,19 +170,17 @@ function connect() {
   clearTimeout(retryTimer);
   const connection = new WebSocket(address);
   socket = connection;
-  if (state.status === "ready" || state.status === "connecting") set({ status: state.settings ? "reconnecting" : "connecting" });
   const timeout = setTimeout(() => connection.close(), 8000);
   connection.onopen = async () => {
     clearTimeout(timeout);
-    attempts = 0;
-    droppedAt = 0;
+    const version = accountVersion;
     try {
       const result = await call("account.status", { refresh: false });
-      if (connection === socket && connection.readyState === WebSocket.OPEN) {
-        updateAccount(result.account, result.account ? "" : result.recovery?.problem ?? state.accountProblem, result.recovery);
+      if (version === accountVersion && connection === socket && connection.readyState === WebSocket.OPEN) {
+        updateAccount(result.account, result.recovery?.problem ?? "", result.recovery);
       }
     } catch (error) {
-      if (connection === socket && connection.readyState === WebSocket.OPEN) updateAccount(null, error instanceof Error ? error.message : String(error));
+      if (version === accountVersion && connection === socket && connection.readyState === WebSocket.OPEN) updateAccount(null, error instanceof Error ? error.message : String(error));
     }
   };
   connection.onclose = () => {
@@ -159,11 +189,12 @@ function connect() {
     ++workspaceLoad;
     for (const request of pending.values()) request.reject(new Error("Arcex is reconnecting. Try again in a moment."));
     pending.clear();
+    openTimelines.clear();
     timelineLoads.clear();
-    droppedAt ||= Date.now();
-    const waited = Date.now() - droppedAt;
-    // Hide workspace data until a new connection verifies the account again.
-    set({ ...emptyWorkspace, account: undefined, status: waited > SHOW_PROBLEM_AFTER ? "lost" : "connecting" });
+    pauseComposer();
+    window.arcex?.lockWorkspace?.();
+    set({ ...emptyWorkspace, account: undefined, accountProblem: "", accountRecovery: undefined, status: state.status === "lost" ? "lost" : "reconnecting" });
+    lostTimer ??= setTimeout(() => set({ status: "lost" }), SHOW_PROBLEM_AFTER);
     scheduleRetry();
   };
   connection.onmessage = (message) => { if (connection === socket) receive(message); };
@@ -176,9 +207,13 @@ export async function reconnect() {
   await retry();
 }
 
-// Coming back to the window, or the network returning, is a good moment to try straight away.
-for (const signal of ["focus", "online"] as const) window.addEventListener(signal, () => void reconnect());
+window.addEventListener("focus", () => void reconnect());
+window.addEventListener("online", () => {
+  if (state.status !== "ready") void reconnect();
+  else if (state.accountRecovery?.offline) void call("account.status", { refresh: "online" }).catch(() => {});
+});
 
+let accountVersion = 0;
 function receive({ data }: MessageEvent) {
   const message = JSON.parse(data as string) as ResponseMessage | EventMessage;
   if (!("event" in message)) {
@@ -189,6 +224,7 @@ function receive({ data }: MessageEvent) {
     return;
   }
   if (message.event === "accountChanged") {
+    ++accountVersion;
     updateAccount(message.account, message.problem, message.recovery);
     return;
   }
@@ -290,7 +326,7 @@ export async function loadTimeline(threadId: string, older = false) {
 
 async function persistDraft(key: string) {
   const draft = unsavedDrafts.get(key);
-  if (!draft || state.status !== "ready") return;
+  if (!draft || !state.account || !state.settings || state.status !== "ready") return;
   try {
     await call("draft.set", draft);
     if (unsavedDrafts.get(key) === draft) unsavedDrafts.delete(key);
@@ -300,11 +336,26 @@ async function persistDraft(key: string) {
 }
 
 export function saveDraft(target: DraftTarget, value: string) {
+  if (!state.account || !state.settings) return;
   const key = target.threadId ?? target.projectId;
   if ((state.drafts[key] ?? "") === value) return;
   unsavedDrafts.set(key, { ...target, text: value });
   set({ drafts: { ...state.drafts, [key]: value } });
   void persistDraft(key);
+}
+
+export function setUnassignedDraft(unassignedDraft: string) {
+  if (state.account && state.settings) set({ unassignedDraft });
+}
+
+export function activeWorkspace(owner: string | undefined) {
+  return !!owner && owner === state.account?.id && !!state.settings && state.status === "ready";
+}
+
+export function setDraftFiles(owner: string | undefined, key: string, next: Attachment[] | ((current: Attachment[]) => Attachment[])) {
+  if (!activeWorkspace(owner)) return;
+  const files = typeof next === "function" ? next(state.draftFiles[key] ?? []) : next;
+  set({ draftFiles: { ...state.draftFiles, [key]: files } });
 }
 
 export function clearSentDraft(target: DraftTarget, sent: string) {

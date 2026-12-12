@@ -269,6 +269,7 @@ test("passive account checks share the lease and service-provided cooldown", asy
 
   t.mock.timers.setTime(reset - 1);
   await client.refreshLease();
+  assert.deepEqual(await client.status({ refresh: "online" }), first);
   await assert.rejects(client.status(), /daily service limit/);
   await assert.rejects(client.requireAccount(), /daily service limit/);
   assert.equal(fetchProfile.mock.callCount(), 3);
@@ -286,4 +287,63 @@ test("passive account checks share the lease and service-provided cooldown", asy
   assert.match(fallback.recovery?.problem ?? "", /after midnight UTC/);
   await assert.rejects(client.status(), /after midnight UTC/);
   assert.equal(fetchProfile.mock.callCount(), 5);
+});
+
+test("network recovery reuses only the remaining verified lease and never bypasses revocation", async (t) => {
+  const start = Date.parse("2026-12-11T22:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  const account = {
+    id: "alice", name: "Alice", handle: "alice", pro: false,
+    expiresAt: new Date(start + 3600_000).toISOString(), devicesUrl: "http://127.0.0.1/account/devices",
+  };
+  let offline = true;
+  let revoked = false;
+  let saved: string | null = "a".repeat(64);
+  const profile = t.mock.method(globalThis, "fetch", async () => {
+    if (offline) throw new TypeError("connection lost");
+    return revoked ? Response.json({}, { status: 401 }) : Response.json({ account });
+  });
+  const leases: number[] = [];
+  const client = createAccountClient({
+    read: async () => saved,
+    write: async value => { saved = value; },
+  }, "http://127.0.0.1", { owns: id => id === account.id, lease: until => leases.push(until) });
+  const passive = () => client.status({ refresh: false });
+  const online = () => client.status({ refresh: "online" });
+  assert.equal((await passive()).recovery?.offline, true);
+  await assert.rejects(client.requireAccount(), /reach Arcex Accounts/);
+  t.mock.timers.tick(4999);
+  await client.refreshLease();
+  assert.equal(profile.mock.callCount(), 1);
+  t.mock.timers.tick(1);
+  await client.refreshLease();
+  assert.equal(profile.mock.callCount(), 2);
+  await Promise.all([online(), online()]);
+  assert.equal(profile.mock.callCount(), 3);
+  offline = false;
+  assert.deepEqual(await Promise.all([online(), online()]), [{ account }, { account }]);
+  assert.equal(profile.mock.callCount(), 4);
+
+  offline = true;
+  t.mock.timers.tick(285_000);
+  await client.refreshLease();
+  assert.equal((await passive()).recovery?.offline, true);
+  assert.deepEqual(await client.requireAccount(), account);
+  assert.equal(leases.at(-1), start + 305_000);
+  t.mock.timers.tick(15_000);
+  assert.equal(leases.at(-1), 0);
+  assert.equal(client.current(), null);
+  await assert.rejects(client.requireAccount(), /reach Arcex Accounts/);
+  assert.ok(saved);
+
+  offline = false;
+  account.expiresAt = new Date(Date.now() + 1000).toISOString();
+  assert.deepEqual(await online(), { account });
+  t.mock.timers.tick(1000);
+  assert.equal(client.current(), null);
+  assert.equal(leases.at(-1), 0);
+  revoked = true;
+  assert.deepEqual(await client.status(), { account: null });
+  assert.equal(saved, null);
+  await assert.rejects(client.requireAccount(), /Sign in/);
 });

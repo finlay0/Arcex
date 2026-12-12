@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type TextareaHTMLAttributes } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type TextareaHTMLAttributes } from "react";
 import type { Agent, DesktopAccountCallback, Thread, UsageLimit } from "@arcex/contracts";
 
 /** D12: a computer Arcex can open a window on: a WSL distribution, or a host from the SSH config. */
@@ -156,12 +156,36 @@ export function Menu({ label, items, icon = "dots", text }: { label: string; ite
   const [armed, setArmed] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return setArmed(null);
-    menu.current?.querySelector("button")?.focus();
+    // Float over the scrollable sidebar, sheet and rail. Let long menus scroll independently.
+    const panel = menu.current!;
+    const button = trigger.current!;
+    panel.showPopover();
+    const position = () => {
+      const rect = button.getBoundingClientRect();
+      const above = rect.top - 12;
+      const below = window.innerHeight - rect.bottom - 12;
+      panel.style.maxHeight = `${Math.max(above, below)}px`;
+      const left = button.closest(".top, .composer") ? rect.left : rect.right - panel.offsetWidth;
+      panel.style.left = `${Math.max(8, Math.min(left, window.innerWidth - panel.offsetWidth - 8))}px`;
+      panel.style.top = `${below < panel.offsetHeight && above > below ? rect.top - panel.offsetHeight - 4 : rect.bottom + 4}px`;
+    };
+    position();
+    panel.querySelector("button")?.focus({ preventScroll: true });
+    const observer = new ResizeObserver(position);
+    observer.observe(panel);
     const close = () => setOpen(false);
     window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("click", close);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      if (panel.matches(":popover-open")) panel.hidePopover();
+    };
   }, [open]);
   return (
     <span className="menuwrap">
@@ -180,7 +204,7 @@ export function Menu({ label, items, icon = "dots", text }: { label: string; ite
         <Icon name={icon} />{text}
       </button>
       {open && (
-        <span className="menu" role="menu" ref={menu} onBlur={(event) => {
+        <span className="menu" role="menu" popover="manual" ref={menu} onBlur={(event) => {
           if (event.relatedTarget && event.relatedTarget !== trigger.current && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
         }} onKeyDown={(event) => {
           const buttons = [...event.currentTarget.querySelectorAll("button")];

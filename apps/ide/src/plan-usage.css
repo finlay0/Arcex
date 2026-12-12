@@ -1,6 +1,6 @@
 /* Accounts and usage. Meter rows share the rail's look (.rrow, .rfill in ui.css). */
 .quota-view { min-height: 0; overflow-y: auto; padding: 28px clamp(16px, 4vw, 40px) 48px; }
-.quota-content { display: grid; gap: 28px; max-width: 1080px; margin-inline: auto; }
+.quota-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; max-width: 1080px; margin-inline: auto; }
 .quota-content p { margin: 0; }
 .qtop { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .qtop h2 { margin: 0 0 4px; font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -.015em; }
@@ -8,12 +8,16 @@
 .qgroup h3 { margin: 0 0 10px; font-size: 13px; font-weight: 550; display: flex; gap: 8px; padding-left: 2px; }
 .qgroup h3 span { color: var(--ink-3); font-weight: 400; }
 .qgrid { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
-.qcard { display: grid; gap: 10px; padding: 12px; border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--sh-ctl); min-width: 0; }
+.qcard { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 10px; padding: 12px; border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--sh-ctl); min-width: 0; }
 .qcard.best { box-shadow: var(--sh-ctl), 0 0 0 1px var(--live-line); }
+.qsub { font-size: 12.5px; color: var(--ink-3); }
+.qstate { padding: 1px 7px; border-radius: var(--r-sm); background: var(--well); color: var(--ink-2); font-size: 12px; line-height: 18px; font-weight: 500; white-space: nowrap; }
+.qstate.ok { background: var(--ok-bg); color: var(--ok); }
+.qstate.warn { background: var(--warn-bg); color: var(--warn); }
 .qstate.best { background: var(--live-bg); color: var(--live); }
 
 .qnote { color: var(--ink-3); font-size: 12.5px; line-height: 18px; padding: 0 4px; }
-.qfoot { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-3); padding: 0 2px 0 4px; min-height: 28px; }
+.qfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-3); padding: 0 2px 0 4px; min-height: 28px; }
 .qfoot .link { font-size: 12px; }
 .qadd { width: 100%; min-height: 150px; padding: 14px; flex-direction: column; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: var(--r-lg); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line-2); background: transparent; font-weight: 500; transition: background .15s, color .15s; }
 .qadd:hover { background: var(--hover); color: var(--ink); }
@@ -23,7 +27,7 @@
 .quota-links { display: flex; gap: 16px; }
 
 /* The sidebar's glance: a small ring per account, of its closest limit. */
-.sideusage { display: grid; gap: 1px; padding: 4px 8px 6px; border-top: 1px solid var(--line); margin-top: 2px; }
+.sideusage { display: grid; grid-template-columns: minmax(0, 1fr); max-height: 36vh; overflow-y: auto; scroll-padding-block: 4px; gap: 1px; padding: 4px 8px 6px; border-top: 1px solid var(--line); margin-top: 2px; }
 .sidehead { display: flex; align-items: center; justify-content: space-between; height: 26px; padding: 0 10px; font-size: 12px; color: var(--ink-3); font-weight: 500; border-radius: var(--r-sm); }
 .sidehead:hover .sidelink { color: var(--ink); }
 .sidelink { font-weight: 400; }
@@ -57,7 +61,7 @@
 .qtopline { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 2px 2px 0 2px; }
 .qtitle { display: grid; gap: 1px; min-width: 0; flex: 1; }
 .qtitle b { font-weight: 550; font-size: 13.5px; }
-.qtitle .textfield { height: 26px; font-size: 13px; }
+.qtitle .textfield { width: 100%; min-width: 0; height: 26px; font-size: 13px; }
 .qbadges { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
 .wrows { display: grid; gap: 2px; }
 .wrow { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; height: 24px; padding: 0 4px; font-size: 12.5px; color: var(--ink-2); }
@@ -70,7 +74,7 @@
 .wrow.stop .wleft { color: var(--stop); }
 .wreset { color: var(--ink-3); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 78px; text-align: right; }
 .hot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); display: inline-block; }
-.qresets { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-2); padding: 6px 4px 0; border-top: 1px solid var(--line); min-height: 30px; }
+.qresets { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-2); padding: 6px 4px 0; border-top: 1px solid var(--line); min-height: 30px; }
 .qresets.muted { color: var(--ink-3); }
 .qresets .btn { height: 26px; font-size: 12px; }
 .qnotice { padding: 8px 12px; border-radius: var(--r-md); background: var(--live-bg); color: var(--ink); font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--live-line); }
@@ -81,8 +85,8 @@
 .siderow.out .sideval { color: var(--ink-3); font-weight: 400; }
 .sidemore { height: 24px; padding: 0 10px; font-size: 12px; color: var(--ink-3); text-align: left; border-radius: var(--r-sm); }
 .sidemore:hover { color: var(--ink); background: var(--hover); }
-.peek { position: fixed; z-index: 60; width: 300px; display: grid; gap: 6px; padding: 10px 10px 8px; border-radius: var(--r-md); background: var(--raised); box-shadow: var(--sh-pop); font-size: 12.5px; pointer-events: none; }
-.peek > b { font-weight: 550; padding: 0 4px; }
+.sideusage .peek { position: fixed; overflow-wrap: anywhere; z-index: 60; width: 300px; display: grid; gap: 6px; padding: 10px 10px 8px; border-radius: var(--r-md); background: var(--raised); box-shadow: var(--sh-pop); font-size: 12.5px; pointer-events: none; }
+.sideusage .peek > b { font-weight: 550; padding: 0 4px; }
 .peeksub { color: var(--ink-3); font-size: 12px; padding: 0 4px; }
 .peekfoot { color: var(--ink-3); font-size: 11px; padding: 4px 4px 0; border-top: 1px solid var(--line); }
 .composerrings { display: inline-grid; place-items: center; height: 28px; padding: 0 4px; }
@@ -91,3 +95,7 @@
 .resetspanel { display: grid; gap: 2px; margin-bottom: 8px; }
 .resetrow { display: grid; grid-template-columns: auto minmax(120px, 220px) 1fr; align-items: center; gap: 12px; padding: 6px 8px; border-radius: var(--r-md); }
 .resetrow .qresets { border-top: 0; padding: 0; }
+@container settings (max-width: 460px) {
+  .resetrow { grid-template-columns: auto minmax(0, 1fr); }
+  .resetrow .qresets { grid-column: 1 / -1; }
+}

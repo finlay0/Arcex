@@ -52,6 +52,7 @@ export function Titlebar(props: {
       <span className="fill" />
       <button
         className="fleet"
+        aria-label={summary}
         title={active.length ? active.map((t) => `${t.title}: ${stateLabel(t) || "Working"}`).join("\n") : "No agent is working"}
         disabled={!active.length}
         onClick={() => active[0] && props.open(active[0])}
@@ -61,7 +62,7 @@ export function Titlebar(props: {
         </span>
         <span className="fleettext">{summary}</span>
       </button>
-      <button className="findbtn" onClick={props.find} title="Search threads, messages, settings and actions">
+      <button className="findbtn" onClick={props.find} aria-label={`Find (${props.findKey})`} title="Search threads, messages, settings and actions">
         <Icon name="search" />
         <span>Find</span>
         <kbd>{props.findKey}</kbd>
@@ -77,26 +78,32 @@ export function Titlebar(props: {
 function Switcher({ projects, project, pick, create }: { projects: Project[]; project: Project | null; pick(id: string): void; create(): void }) {
   const [open, setOpen] = useState(false);
   const list = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
-    list.current?.querySelector<HTMLButtonElement>("[aria-current='true'], button")?.focus();
+    (list.current?.querySelector<HTMLButtonElement>("[aria-current='true']") ?? list.current?.querySelector("button"))?.focus();
     const close = () => setOpen(false);
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, [open]);
   return (
     <span className="switcher">
-      <button className="switchbtn" aria-haspopup="menu" aria-expanded={open} title="Switch project" onClick={(event) => { event.stopPropagation(); setOpen(!open); }}>
+      <button className="switchbtn" ref={trigger} aria-haspopup="menu" aria-expanded={open} title="Switch project" onClick={(event) => { event.stopPropagation(); setOpen(!open); }}>
         <span className="wsmark"><img src="./mark.png" alt="" /></span>
         <span className="trunc">{project?.name ?? "Arcex"}</span>
         <Icon name="down" />
       </button>
       {open && (
-        <div className="menu switchmenu" role="menu" ref={list} onKeyDown={(event) => {
+        <div className="menu switchmenu" role="menu" ref={list} onBlur={(event) => {
+          if (event.relatedTarget && event.relatedTarget !== trigger.current && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+        }} onKeyDown={(event) => {
           const buttons = [...event.currentTarget.querySelectorAll("button")];
           const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-          if (event.key === "Escape") setOpen(false);
-          else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            setOpen(false);
+            trigger.current?.focus();
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             buttons[(at + buttons.length + (event.key === "ArrowDown" ? 1 : -1)) % buttons.length]?.focus();
           }

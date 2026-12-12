@@ -1,7 +1,7 @@
 // Files attached to the message being written: paste, drop or pick them, see them as chips, remove before sending.
 import { useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import type { Attachment } from "@arcex/contracts";
-import { call } from "./store.ts";
+import { activeWorkspace, call, setDraftFiles, useStore } from "./store.ts";
 import { Icon } from "./shared.tsx";
 
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -23,13 +23,13 @@ const sizeOf = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.rou
 
 /** Attachments per draft (a thread, or a project's new-thread box), so switching threads keeps each one's files. */
 export function useAttachments(key: string, fail: (error: unknown) => void) {
-  const [byKey, setByKey] = useState<Record<string, Attachment[]>>({});
+  const { account, draftFiles } = useStore();
   const [uploading, setUploading] = useState(0);
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
-  const list = byKey[key] ?? [];
+  const list = draftFiles[key] ?? [];
   const set = (next: Attachment[] | ((current: Attachment[]) => Attachment[]), at = key) =>
-    setByKey((all) => ({ ...all, [at]: typeof next === "function" ? next(all[at] ?? []) : next }));
+    setDraftFiles(account?.id, at, next);
 
   async function add(files: File[]) {
     if (!files.length) return;
@@ -43,6 +43,7 @@ export function useAttachments(key: string, fail: (error: unknown) => void) {
       try {
         if (file.size > MAX_BYTES) throw new Error(`${file.name || "That file"} is over 10 MB.`);
         const data = await base64Of(file);
+        if (!activeWorkspace(account?.id)) return;
         const attachment = await call("attachment.add", { name: file.name || "pasted image.png", mime: file.type || "application/octet-stream", data });
         set((current) => [...current, attachment], at);
       } catch (error) {

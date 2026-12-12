@@ -20,6 +20,10 @@ class AccountError extends Error {
   constructor(readonly status: number, message: string, readonly retryAt?: number) { super(message); }
 }
 
+class NetworkError extends Error {
+  constructor() { super("Couldn’t reach Arcex Accounts. Check your connection."); }
+}
+
 const ACCOUNT_REQUIRED = "Sign in to Arcex to open this workspace.";
 const OWNER_REQUIRED = "This workspace belongs to a different Arcex account. Sign in with the account that first opened it.";
 const VERIFY_FOR = 5 * 60_000;
@@ -72,6 +76,8 @@ export function createAccountClient(
   let approved: DesktopAccount | null = null;
   let ownerId: string | undefined;
   let verifiedUntil = 0;
+  let expiryTimer: NodeJS.Timeout | undefined;
+  let networkDelay = 0;
   let retryProfile: { at: number; error: unknown; recovery?: DesktopAccountRecovery } | undefined;
   let lastReport = JSON.stringify([null, undefined, undefined]);
   let queue: Promise<unknown> = Promise.resolve();
@@ -106,9 +112,12 @@ export function createAccountClient(
         body: options.body ? JSON.stringify(options.body) : undefined,
       });
     } catch {
-      throw new Error("Couldn't reach Arcex Accounts. Check your connection and try again.");
+      throw new NetworkError();
     }
-    const body: unknown = await response.json().catch(() => null);
+    const body: unknown = await response.json().catch((error: unknown) => {
+      if (response.ok && !(error instanceof SyntaxError)) throw new NetworkError();
+      return null;
+    });
     if (!response.ok) {
       const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
       const isDailyLimit = response.status === 503 && code === "sign_in_daily_limit";
@@ -145,16 +154,31 @@ export function createAccountClient(
     token = value;
     loaded = true;
     retryProfile = undefined;
+    networkDelay = 0;
   }
-  function notify(account: DesktopAccount | null, problem?: string, recovery?: DesktopAccountRecovery) {
-    approved = account;
-    if (account) retryProfile = undefined;
-    verifiedUntil = account ? Math.min(Date.parse(account.expiresAt), Date.now() + VERIFY_FOR) : 0;
-    access.lease?.(verifiedUntil);
+  function reportAccount(account: DesktopAccount | null, problem?: string, recovery?: DesktopAccountRecovery) {
     const report = JSON.stringify([account, problem, recovery]);
     if (report === lastReport) return;
     lastReport = report;
     access.changed?.(account, problem, recovery);
+  }
+  function notify(account: DesktopAccount | null, problem?: string, recovery?: DesktopAccountRecovery) {
+    clearTimeout(expiryTimer);
+    approved = account;
+    if (account) {
+      retryProfile = undefined;
+      networkDelay = 0;
+    }
+    verifiedUntil = account ? Math.min(Date.parse(account.expiresAt), Date.now() + VERIFY_FOR) : 0;
+    access.lease?.(verifiedUntil);
+    if (account) {
+      // A renewal may still be waiting for the network when access expires.
+      expiryTimer = setTimeout(() => {
+        const pending = retryProfile?.recovery ?? { problem: "Arcex needs to verify your saved sign-in." };
+        notify(null, pending.problem, pending);
+      }, Math.max(0, verifiedUntil - Date.now())).unref();
+    }
+    reportAccount(account, problem, recovery);
   }
 
   function current() {
@@ -175,14 +199,18 @@ export function createAccountClient(
     ownerId = account.id;
   }
 
-  async function profile(recheck = false): Promise<{ account: DesktopAccount | null }> {
+  async function profile(refresh: boolean | "online" | "renew" = false): Promise<{ account: DesktopAccount | null }> {
     // The engine shares one lease and retry window across its windows and callers.
-    if (retryProfile && Date.now() < retryProfile.at && (!recheck || retryProfile.recovery?.retryAt !== undefined)) throw retryProfile.error;
+    const networkRestored = refresh === "online" && retryProfile?.recovery?.offline;
+    if (retryProfile && Date.now() < retryProfile.at && !networkRestored &&
+        (refresh !== true || retryProfile.recovery?.retryAt !== undefined)) throw retryProfile.error;
     try {
       await loadToken();
       if (!token) return { account: null };
-      const cached = recheck ? null : current();
-      if (cached) return { account: cached };
+      const cached = current();
+      // Leave time for the 8s request and 5s clock, without polling short-lived sessions near expiry.
+      const renew = refresh === "renew" && cached && verifiedUntil < Date.parse(cached.expiresAt) && verifiedUntil - Date.now() <= 15_000;
+      if (cached && refresh !== true && !networkRestored && !renew && !retryProfile) return { account: cached };
       const account = await readProfile(token);
       verifyOwner(account);
       notify(account);
@@ -203,9 +231,14 @@ export function createAccountClient(
         throw error;
       }
       const retryAt = error instanceof AccountError ? error.retryAt : undefined;
-      const recovery = token ? { problem, retryAt } : undefined;
-      retryProfile = { at: retryAt ?? Date.now() + VERIFY_FOR, error, recovery };
-      notify(null, problem, recovery);
+      const offline = error instanceof NetworkError;
+      networkDelay = offline ? Math.min(VERIFY_FOR, networkDelay ? networkDelay * 2 : 5000) : 0;
+      const recovery = token ? { problem, retryAt, ...(offline ? { offline: true } : {}) } : undefined;
+      retryProfile = { at: retryAt ?? Date.now() + (networkDelay || VERIFY_FOR), error, recovery };
+      // A transport failure cannot renew or extend the original verified lease.
+      const cached = offline && current();
+      if (cached) reportAccount(cached, problem, recovery);
+      else notify(null, problem, recovery);
       throw error;
     }
   }
@@ -215,10 +248,10 @@ export function createAccountClient(
     return pending;
   }
 
-  async function status(refresh: boolean): Promise<Requests["account.status"]["result"]> {
+  async function status(refresh: boolean | "online"): Promise<Requests["account.status"]["result"]> {
     const result = await profile(refresh).catch((error: unknown) => {
-      if (refresh || !retryProfile?.recovery) throw error;
-      return { account: null, recovery: retryProfile.recovery };
+      if (refresh === true || !retryProfile?.recovery) throw error;
+      return { account: current(), recovery: retryProfile.recovery };
     });
     const attempt = signInAttempt();
     return attempt ? { ...result, signIn: attempt.signIn } : result;
@@ -231,8 +264,13 @@ export function createAccountClient(
       if (!account) throw new Error(ACCOUNT_REQUIRED);
       return account;
     },
-    status: (params?: Params<"account.status">) => serialize(() => status(params?.refresh !== false)),
-    refreshLease: () => serialize(() => profile()).then(() => {}, () => {}),
+    status: (params?: Params<"account.status">) => {
+      // All windows can observe the same network change while one check is in flight.
+      const observed = retryProfile;
+      const refresh = params?.refresh ?? true;
+      return serialize(() => status(refresh === "online" && observed !== retryProfile ? false : refresh));
+    },
+    refreshLease: () => serialize(() => profile("renew")).then(() => {}, () => {}),
     start: ({ provider, port, email }: Params<"account.start">) => serialize(async (): Promise<DesktopSignIn> => {
       if (provider === "email" && !email) throw new Error("Enter your email address.");
       await loadToken();

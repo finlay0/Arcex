@@ -1328,10 +1328,11 @@ export function SheetTabs({ project, tab, setTab, watch }: { project: Project; t
   return (
     <div className="segmented" role="tablist" aria-label="Show" onKeyDown={(event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
       const at = tabs.findIndex((entry) => entry.id === tab);
-      const next = tabs[(at + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
-      setTab(next.id);
-      requestAnimationFrame(() => (event.currentTarget.querySelector("[aria-selected='true']") as HTMLElement | null)?.focus());
+      const next = (at + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length;
+      setTab(tabs[next]!.id);
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
     }}>
       {tabs.map((entry) => (
         <button key={entry.id} role="tab" aria-selected={tab === entry.id} tabIndex={tab === entry.id ? 0 : -1} onClick={() => setTab(entry.id)}>

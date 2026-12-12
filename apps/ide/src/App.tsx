@@ -7,7 +7,7 @@ import { actionOf, shown, useKeys } from "./keys.ts";
 import { BackupSettings, SECTION_NAMES, SETTINGS_INDEX, SettingsView, initials, showSetting, type Section } from "./Settings.tsx";
 import { ContextMenuHost, Icon, Menu, Resizer, contextMenu, ZOOM_STEPS, ago, busy, dotClass, nameOf, plural, prefs, setAgents, stateLabel, type Actions, type UpdateInfo } from "./shared.tsx";
 import sprite from "./sprite.svg?raw";
-import { call, reconnect, saveDraft, showTimelines, useStore } from "./store.ts";
+import { call, reconnect, saveDraft, setDraftFiles, setUnassignedDraft, showTimelines, useStore } from "./store.ts";
 import { ToolboxView } from "./Toolbox.tsx";
 import { PlanUsageView, SideUsage } from "./PlanUsage.tsx";
 import { Titlebar, type Place } from "./Titlebar.tsx";
@@ -258,7 +258,7 @@ export function App() {
   const [compare, setCompare] = useState<Choice | null>(null);
   // The next new thread works in a separate copy of the project.
   const [separate, setSeparate] = useState(false);
-  const [unassignedDraft, setUnassignedDraft] = useState("");
+  const { unassignedDraft } = store;
 
   const overlay = screen.kind === "settings" || screen.kind === "toolbox" || screen.kind === "plugins" || screen.kind === "plan-usage";
   // When an agent uses the browser of the project on screen, show it so the user can watch.
@@ -581,6 +581,11 @@ export function App() {
     setScreen({ kind: "thread", threadId: null });
   };
   const pickProject = (id: string) => {
+    const files = store.draftFiles[""] ?? [];
+    if (files.length + (store.draftFiles[id]?.length ?? 0) > 10) {
+      fail("The combined draft would have more than 10 files. Remove some files first.");
+      return;
+    }
     if (unassignedDraft) {
       const existing = store.drafts[id];
       if (existing && existing.length + unassignedDraft.length + 2 > 20_000) {
@@ -589,6 +594,10 @@ export function App() {
       }
       saveDraft({ projectId: id }, [existing, unassignedDraft].filter(Boolean).join("\n\n"));
       setUnassignedDraft("");
+    }
+    if (files.length) {
+      setDraftFiles(store.account?.id, id, current => [...current, ...files]);
+      setDraftFiles(store.account?.id, "", []);
     }
     setProjectId(id);
   };
@@ -752,9 +761,10 @@ export function App() {
     ];
   };
 
-  // A dropped engine is reconnected on its own. A brief drop shows a small note; only a long one asks for attention.
-  const connectionNotice = store.status === "lost"
-    ? <div className="connection problem" role="status"><span className="dot needs" />Still reconnecting to the Arcex engine. Your work is saved. <button className="btn" onClick={() => void reconnect().catch(fail)}>Try now</button></div>
+  const connectionNotice = store.accountRecovery?.offline
+    ? <div className="connection" role="status"><span className="dot needs" />Can’t reach Arcex Accounts. Retrying…</div>
+    : store.status === "lost"
+    ? <div className="connection problem" role="status"><span className="dot needs" />Still reconnecting to the Arcex engine. <button className="btn" onClick={() => void reconnect().catch(fail)}>Try now</button></div>
     : store.status === "reconnecting" ? <div className="connection" role="status"><span className="dot working" />Reconnecting…</div> : null;
   if (store.workspaceProblem) return <main className="settings"><h2>Arcex could not open this workspace</h2><BackupSettings fail={fail} />{toast && <p role="alert">{toast}</p>}</main>;
   if (!settings || !store.about) return <div className="lost">{store.status === "lost" ? connectionNotice : <span className="starting" role="status">Starting Arcex…</span>}{toast && <p role="alert">{toast}</p>}</div>;

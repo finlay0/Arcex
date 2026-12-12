@@ -521,7 +521,7 @@ export type About = { version: string; dataDir: string; projectsDir: string; mac
 export type FolderList = { path: string; parent: string | null; home: string; folders: { name: string; path: string }[]; more: boolean };
 
 export type DesktopAccount = { id: string; name: string; handle: string; pro: boolean; expiresAt: string; devicesUrl: string };
-export type DesktopAccountRecovery = { problem: string; retryAt?: number };
+export type DesktopAccountRecovery = { problem: string; retryAt?: number; offline?: boolean };
 export type DesktopProvider = "google" | "github" | "email";
 export type DesktopSignIn = { flow: string; provider: DesktopProvider; expiresAt: string; browserUrl?: string };
 
@@ -571,7 +571,7 @@ export const requests = {
   "plugin.update": req(z.object({ installationId: key })).returns<PluginInstallation>(),
   "plugin.remove": req(z.object({ installationId: key })).returns<boolean>(),
   /** Pass refresh: false for passive checks that can reuse the engine's verification. */
-  "account.status": req(z.object({ refresh: z.boolean().optional() })).returns<{ account: DesktopAccount | null; signIn?: DesktopSignIn; recovery?: DesktopAccountRecovery }>(),
+  "account.status": req(z.object({ refresh: z.union([z.boolean(), z.literal("online")]).optional() })).returns<{ account: DesktopAccount | null; signIn?: DesktopSignIn; recovery?: DesktopAccountRecovery }>(),
   "account.start": req(z.object({ provider: z.enum(["google", "github", "email"]), port: z.int().min(1024).max(65535), email: z.email().max(254).optional() })).returns<DesktopSignIn>(),
   "account.finish": req(z.union([
     z.object({ flow: token, code: token }),
