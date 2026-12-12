@@ -5,7 +5,7 @@ import { useStore } from "./store.ts";
 
 /**
  * The menu of an agent's slash commands, shown above the message box while the user types "/" and a name.
- * Arrow keys move, Enter or Tab picks, Escape closes. Picking puts "/name " in the box, ready for input.
+ * Arrow keys move, Enter picks, Escape closes. Picking puts "/name " in the box, ready for input.
  */
 const GOAL_COMMAND: SlashCommand = { name: "goal", description: "Arcex: keep working, turn after turn, until this is done (each turn uses your plan)", hint: "what done looks like" };
 
@@ -53,7 +53,7 @@ export function useSlashMenu(agentId: string, draft: string, setDraft: (value: s
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const step = event.key === "ArrowDown" ? 1 : -1;
       setActive((index) => (index + step + matches.length) % matches.length);
-    } else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+    } else if (event.key === "Enter" && !event.shiftKey) {
       pick(matches[Math.min(active, matches.length - 1)]!);
     } else if (event.key === "Escape") {
       setDismissed(draft);

@@ -1,3 +1,4 @@
+import { readReferences, writeReferences } from "./backupRefs.ts";
 // Daily workspace copies and restores, on their own thread so the engine keeps answering while they run.
 import { copyFileSync, existsSync, mkdtempSync, writeFileSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -56,9 +57,19 @@ function snapshot(source: string, destination: string, forRestore = false) {
       }
     } finally { copy.close(); }
     renameSync(temp, destination);
+    indexBackup(destination);
   } finally {
     rmSync(temp, { force: true });
   }
+}
+
+function indexBackup(file: string) {
+  const db = open(file, true);
+  try {
+    check(db);
+    rmSync(file + ".refs.tmp", { force: true });
+    writeReferences(file, db);
+  } finally { db.close(); }
 }
 
 function daily(name: string) {
@@ -66,7 +77,18 @@ function daily(name: string) {
   const target = path.join(copies, name);
   if (!existsSync(target)) snapshot(live, target);
   const dates = readdirSync(copies).filter((file) => dailyName.test(file)).toSorted();
-  for (const file of dates.slice(0, -14)) rmSync(path.join(copies, file));
+  for (const file of dates.slice(0, -14)) {
+    rmSync(path.join(copies, file));
+    rmSync(path.join(copies, file + ".refs"), { force: true });
+  }
+  // Backfill older installations off the engine thread. Damaged copies continue to block cleanup.
+  for (const name of [...dates.slice(-14), path.basename(safety)]) {
+    const file = path.join(copies, name);
+    if (!existsSync(file)) continue;
+    try { readReferences(file); } catch {
+      try { indexBackup(file); } catch { /* retain everything until repaired */ }
+    }
+  }
 }
 
 /** An unreadable SQLite file cannot produce a logical backup; these are the failures that mean exactly that. */
@@ -109,6 +131,7 @@ function restore() {
   }
   // One same-volume replace commits the restore and consumes the pending request.
   renameSync(pending, live);
+  rmSync(pending + ".refs", { force: true });
   rmSync(recovering, { force: true });
 }
 

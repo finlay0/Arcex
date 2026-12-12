@@ -1,3 +1,5 @@
+import { attachmentIds } from "./backupRefs.ts";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import type { Copy } from "./worktrees.ts";
 import path from "node:path";
@@ -36,8 +38,7 @@ const thread = (row: Row): ThreadRow => ({
   projectId: asText(row.project_id),
   provider: asText(row.provider),
   model: stored<Thread["model"]>(row.model, null),
-  // Older builds queued plain text.
-  queued: stored<(string | QueuedMessage)[]>(row.queued, []).map((entry) => (typeof entry === "string" ? { text: entry, attachments: [] } : entry)),
+  queued: stored<QueuedMessage[]>(row.queued, []),
   choices: stored<Thread["choices"]>(row.choices, {}),
   title: asText(row.title),
   state: THREAD_STATES.find((state) => state === row.state) ?? "idle",
@@ -127,6 +128,16 @@ export function openDb(dataDir: string) {
   if (!columns.includes("handoff_context")) db.exec("ALTER TABLE threads ADD COLUMN handoff_context TEXT");
   // Threads that were mid-turn when the engine stopped (a crash, or Arcex closed), from the last day. The engine can pick
   // them up again (C23). One waiting on the user's answer, or being stopped, is left for the user.
+  // Upgrade both old text-only and attachment queues once, before any client can see them.
+  for (const row of db.prepare("SELECT id, queued FROM threads WHERE queued IS NOT NULL AND queued != '[]'").all()) {
+    const entries = stored<(string | QueuedMessage)[]>(row.queued, []);
+    if (entries.every((entry) => typeof entry !== "string" && entry.id)) continue;
+    const upgraded = entries.map((entry) => typeof entry === "string"
+      ? { id: randomUUID(), text: entry, attachments: [] }
+      : { ...entry, id: entry.id || randomUUID() });
+    db.prepare("UPDATE threads SET queued = ? WHERE id = ?").run(JSON.stringify(upgraded), asText(row.id));
+  }
+
   const resumable = db.prepare("SELECT id FROM threads WHERE state IN ('starting', 'working') AND archived = 0 AND handoff_context IS NULL AND updated_at > ?").all(Date.now() - 24 * 3600_000).map((row) => asText(row.id));
   db.exec("UPDATE threads SET state = 'interrupted' WHERE state IN ('starting', 'working', 'needs_you', 'stopping')");
 
@@ -300,11 +311,7 @@ export function openDb(dataDir: string) {
     },
     /** Attachment ids that messages and queued messages still point at, for clean-up (X9). */
     attachmentsInUse(): Set<string> {
-      const ids = new Set<string>();
-      const take = (json: SQLOutputValue | undefined) => { for (const [, id = ""] of asText(json).matchAll(/"id":"([0-9a-f-]{36})","name"/g)) ids.add(id); };
-      for (const row of db.prepare("SELECT json FROM items WHERE json LIKE '%\"attachments\":[{%'").all()) take(row.json);
-      for (const row of db.prepare("SELECT queued FROM threads WHERE queued IS NOT NULL").all()) take(row.queued);
-      return ids;
+      return attachmentIds(db);
     },
     /** H15: one finished turn. Kept after its thread is deleted, so the totals stay true. */
     addUsage(row: { provider: string; threadId: string; title: string; seconds: number; input: number | null; output: number | null; total: number | null }) {

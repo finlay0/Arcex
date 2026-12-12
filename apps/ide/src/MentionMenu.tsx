@@ -16,7 +16,7 @@ const mentionOf = (match: FileMatch) => `@${/\s/.test(match.path) ? `"${match.pa
 
 /**
  * The project file picker shown above the message box while the user types "@" and a few letters.
- * Arrow keys move, Enter or Tab picks, Escape closes. Picking puts "@path " in the box at the caret.
+ * Arrow keys move, Enter picks, Escape closes. Picking puts "@path " in the box at the caret.
  */
 export function useMentionMenu(projectId: string | null, draft: string, setDraft: (value: string) => void) {
   const box = useRef<HTMLTextAreaElement | null>(null);
@@ -75,7 +75,7 @@ export function useMentionMenu(projectId: string | null, draft: string, setDraft
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const step = event.key === "ArrowDown" ? 1 : -1;
       setActive((index) => (index + step + matches.length) % matches.length);
-    } else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+    } else if (event.key === "Enter" && !event.shiftKey) {
       pick(matches[Math.min(active, matches.length - 1)]!);
     } else if (event.key === "Escape") {
       setDismissed(key);

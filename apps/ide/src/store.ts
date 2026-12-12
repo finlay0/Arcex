@@ -122,19 +122,24 @@ async function readWorkspace() {
   const accountId = state.account?.id;
   try {
     const snapshot = await call("state.get", {});
-    if (workspaceLoad !== attempt || state.account?.id !== accountId) return;
-    const [runs, limits] = await Promise.all([
-      call("process.list", {}).catch(() => []),
-      call("agents.limits", {}).catch(() => ({})),
-    ]);
     if (workspaceLoad !== attempt || state.account?.id !== accountId || !state.account) return;
     const drafts = { ...snapshot.drafts };
     for (const [key, draft] of unsavedDrafts) drafts[key] = draft.text;
     connected();
     const { draftFiles, unassignedDraft } = pausedComposer ?? state;
     pausedComposer = undefined;
-    set({ ...snapshot, workspaceProblem: false, status: "ready", drafts, draftFiles, unassignedDraft, timelines: {}, processes: Object.fromEntries(runs.map((run) => [run.id, run])), limits });
+    set({ ...snapshot, workspaceProblem: false, status: "ready", drafts, draftFiles, unassignedDraft, timelines: {} });
     for (const key of unsavedDrafts.keys()) void persistDraft(key);
+    // The workspace is already live. Never replay its snapshot over newer changes.
+    const [runs, limits] = await Promise.all([
+      call("process.list", {}).catch(() => []),
+      call("agents.limits", {}).catch(() => ({})),
+    ]);
+    if (workspaceLoad !== attempt || state.account?.id !== accountId || !state.account) return;
+    set({
+      processes: { ...Object.fromEntries(runs.map((run) => [run.id, run])), ...state.processes },
+      limits: { ...limits, ...state.limits },
+    });
   } catch (error) {
     if (workspaceLoad !== attempt || !state.account) return;
     if (error instanceof Error && error.message === "Arcex could not open this workspace.") {

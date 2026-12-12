@@ -1,3 +1,4 @@
+import { writingBackup } from "./backupRefs.ts";
 import { existsSync, lstatSync, readdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -11,7 +12,12 @@ function localDay(date: Date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
 }
 
-function run(job: BackupTask) {
+async function run(job: BackupTask) {
+  writingBackup.add(job.dir);
+  try { await runWorker(job); } finally { writingBackup.delete(job.dir); }
+}
+
+function runWorker(job: BackupTask) {
   return new Promise<void>((resolve, reject) => {
     const worker = new Worker(sibling("backupWorker"), { workerData: job, execArgv: [] });
     let done = false;
@@ -76,7 +82,10 @@ export function workspaceBackups(dir: string, report: (error: unknown) => void) 
     stage(id: string | null) {
       return queue(async () => {
         if (existsSync(recovering)) throw new Error("A restore is in progress. Restart Arcex to finish it.");
-        if (id === null) rmSync(pending, { force: true });
+        if (id === null) {
+          rmSync(pending, { force: true });
+          rmSync(pending + ".refs", { force: true });
+        }
         else {
           if (typeof id !== "string" || (!dailyName.test(id) && id !== safetyName)) throw new Error("Choose a listed Arcex backup.");
           await run({ dir, task: "stage", name: id });

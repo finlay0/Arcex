@@ -32,7 +32,7 @@ export type AgentChoice = { id: string; name: string; category: string; current:
 export type Attachment = { id: string; name: string; mime: string; size: number; image: boolean };
 
 /** A message waiting for the current turn to finish. */
-export type QueuedMessage = { text: string; attachments: Attachment[] };
+export type QueuedMessage = { readonly id: string; text: string; attachments: Attachment[] };
 
 /** A script from the project's package.json, which Arcex can run on request. */
 export type ProjectScript = { name: string; command: string };
@@ -808,8 +808,9 @@ export const requests = {
     /** While the agent works, add it to the running turn when the agent can take it, else queue it. */
     steer: z.boolean().default(false),
   })).returns<{ ok: true; queued?: boolean; steered?: boolean }>(),
-  /** Takes a message out of the queue, returning it so the client can put it back in the message box. */
-  "thread.unqueue": req(z.object({ ...thread, index: z.int().min(0) })).returns<QueuedMessage>(),
+  "thread.unqueue": req(z.object({ ...thread, messageId: key })).returns<QueuedMessage>(),
+  "thread.swapQueued": req(z.object({ ...thread, firstId: key, secondId: key })).returns<Ok>(),
+  "thread.editQueued": req(z.object({ ...thread, messageId: key, expectedText: message, text: message })).returns<Ok>(),
   "thread.cancel": req(z.object(thread)).returns<Ok>(),
   "ask.answer": req(z.object({ ...item, optionId: key.nullable() })).returns<Ok>(),
   /** Answers a question card, keyed by question (and "other") id. Null skips it. */

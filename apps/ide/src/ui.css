@@ -576,8 +576,16 @@ main.settings [role="alert"] { color: var(--stop); overflow-wrap: anywhere; }
 .dockbar > .ask { max-height: min(40vh, 380px); overflow-wrap: anywhere; overflow-y: auto; }
 .composer .tools > .ends { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 
-/* Messages queued while the agent works. */
-.dockbar > .queue { list-style: none; max-width: 680px; max-height: 20vh; overflow-y: auto; margin: 0 auto 8px; padding: 0; display: grid; gap: 4px; }
+/* Composer delivery and queue editing. */
+.composer .turn-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 -6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.composer .turn-actions .stop-turn { margin-right: auto; }
+.composer .turn-actions .stop-turn .i { width: 12px; height: 12px; }
+.message-queue { max-width: 680px; margin: 0 auto 8px; }
+.message-queue > p { margin: 0 0 6px; font-size: 12px; color: var(--ink-2); }
+.message-queue form { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 10px; border-radius: 12px; background: var(--raised); box-shadow: var(--sh-ctl); }
+.message-queue form textarea { width: 100%; min-height: 44px; max-height: 15vh; overflow: auto; }
+.message-queue form span { color: var(--ink-2); font-size: 13px; }
+.message-queue .queue { list-style: none; max-width: 680px; max-height: 20vh; overflow-y: auto; margin: 0 auto 8px; padding: 0; display: grid; gap: 4px; }
 .queue li { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink-3); font-size: 13px; }
 .queue li > .i { flex: none; width: 13px; height: 13px; opacity: .7; }
 .queue .qtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
@@ -610,6 +618,15 @@ main.settings [role="alert"] { color: var(--stop); overflow-wrap: anywhere; }
 .attached.sent .thumb { width: 120px; height: 120px; }
 .queue .qfiles { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--ink-3); font-size: 12px; }
 .queue .qfiles .i { width: 12px; height: 12px; }
+@media (any-pointer: coarse), (hover: none) {
+  .composer .turn-actions .btn, .message-queue form .btn { min-height: 44px; padding-inline: 8px; }
+  .composer .turn-actions { gap: 6px; }
+  .composer .attached li { max-width: 100%; }
+  .composer .attached .fchip { min-width: 0; }
+  .composer .attached li > .qbtn { position: static; opacity: 1; flex: none; }
+  .composer .attached li > .qbtn, .composer .tools > button.icon, .composer .send, .message-queue .qbtn { width: 44px; height: 44px; }
+  .message-queue .queue li { gap: 2px; padding: 2px 4px; }
+}
 @media (prefers-reduced-motion: reduce) { .attached li > .qbtn { transition: none; } }
 
 /* "@" file picker (K3) */

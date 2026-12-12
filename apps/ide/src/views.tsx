@@ -743,6 +743,63 @@ function ProjectPicker({ projects, project, pick, create }: { projects: Project[
   );
 }
 
+function MessageQueue({ thread, fail }: { thread: Thread; fail(error: unknown): void }) {
+  const [edit, setEdit] = useState<{ id: string; original: string; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const current = thread.queued.find((entry) => entry.id === edit?.id);
+  if (!thread.queued.length && !edit) return null;
+  const swap = (index: number) => {
+    const first = thread.queued[index];
+    const second = thread.queued[index + 1];
+    if (first && second) void call("thread.swapQueued", { threadId: thread.id, firstId: first.id, secondId: second.id }).catch(fail);
+  };
+  return (
+    <div className="message-queue">
+      {thread.queued.length > 0 && <p role="status">{thread.queued.length} queued for {nameOf(thread.provider)} · {busy(thread) && thread.state !== "stopping" ? "After this turn" : "Paused until a turn finishes"}</p>}
+      <ol className="queue" aria-label="Queued messages">
+        {thread.queued.map(({ id, text, attachments }, index) => (
+          <li key={id}>
+            <span>{index + 1}</span>
+            <span className="qtext" title={text}>{text || attachments.map((attachment) => attachment.name).join(", ")}</span>
+            {attachments.length > 0 && <span className="qfiles" title={`${attachments.length} attached`}><Icon name="clip" />{attachments.length}</span>}
+            {thread.queued.length > 1 && <>
+              <button className="qbtn" title="Move earlier" aria-label={`Move message ${index + 1} earlier`} disabled={index === 0} onClick={() => swap(index - 1)}><Icon name="up" /></button>
+              <button className="qbtn" title="Move later" aria-label={`Move message ${index + 1} later`} disabled={index === thread.queued.length - 1} onClick={() => swap(index)}><Icon name="down" /></button>
+            </>}
+            <button
+              className="qbtn"
+              title="Edit"
+              aria-label="Edit queued message"
+              disabled={!!edit}
+              onClick={() => setEdit({ id, original: text, text })}
+            >
+              <Icon name="edit" />
+            </button>
+            <button className="qbtn" title="Remove" disabled={edit?.id === id} aria-label="Remove queued message" onClick={() => call("thread.unqueue", { threadId: thread.id, messageId: id }).catch(fail)}>
+              <Icon name="x" />
+            </button>
+          </li>
+        ))}
+      </ol>
+      {edit && (
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (saving || current?.text !== edit.original) return;
+          setSaving(true);
+          void call("thread.editQueued", { threadId: thread.id, messageId: edit.id, expectedText: edit.original, text: edit.text })
+            .then(() => setEdit(null)).catch(fail).finally(() => setSaving(false));
+        }}>
+          <textarea autoFocus aria-label="Queued message" value={edit.text} maxLength={20000} readOnly={saving}
+            onChange={(event) => setEdit({ ...edit, text: event.target.value })} />
+          {!saving && current?.text !== edit.original && <span role="status">This message changed or left the queue. Copy any edits you want to keep.</span>}
+          <button className="btn" type="button" disabled={saving} onClick={() => setEdit(null)}>Cancel</button>
+          <button className="btn primary" disabled={saving || current?.text !== edit.original || (!edit.text.trim() && !current?.attachments.length)}>Save</button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export function Conversation(props: {
   projects: Project[];
   project: Project | null;
@@ -942,14 +999,7 @@ export function Conversation(props: {
   const files = useAttachments(draftKey ?? "", actions.fail);
   addFiles.current = (list) => void files.add(list);
   const enter = onEnter(() => void send());
-  // Agents that take messages mid-turn get them straight away; Tab still queues one for after the turn.
   const steerable = working && !handoffPending && thread?.steering === true && thread.state !== "stopping";
-  const queueKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Tab" || event.shiftKey || !steerable || queueFull || !draft.trim()) return false;
-    event.preventDefault();
-    void send("queue");
-    return true;
-  };
   const canSend = Boolean(target && props.connected && !notReady && (!queueFull || steerable) && !sending && !files.uploading && (draft.trim() || files.list.length) && (!working || (!handoffPending && thread?.state !== "stopping")));
 
   const send = async (mode?: "queue") => {
@@ -967,7 +1017,8 @@ export function Conversation(props: {
       });
       else await props.start(draft, attachments);
       clearSentDraft(target, draft);
-      files.clear();
+      files.set((current) => current.filter((item) => !attachments.includes(item.id)));
+      if (thread && threadIdRef.current === thread.id) focusBox.current();
       setAway(false);
     } catch (error) {
       actions.fail(error);
@@ -1014,7 +1065,7 @@ export function Conversation(props: {
           mention.onSelect(event);
           setDraft(event.target.value);
         }}
-        onKeyDown={(event) => slash.onKeyDown(event) || mention.onKeyDown(event) || recall(event) || queueKey(event) || enter(event)}
+        onKeyDown={(event) => slash.onKeyDown(event) || mention.onKeyDown(event) || recall(event) || enter(event)}
         onSelect={mention.onSelect}
         onKeyUp={mention.onSelect}
         onClick={mention.onSelect}
@@ -1093,17 +1144,23 @@ export function Conversation(props: {
         <span className="ends">
         {thread?.context && !handoffPending && <ContextMeter thread={thread} compact={() => void actions.prompt(thread.id, "/compact").catch(actions.fail)} />}
         <Dictation onText={addSpoken} fail={actions.fail} disabled={!props.connected} />
-        {working ? (
-          <button className="send" aria-label={thread.state === "stopping" ? "Stopping" : "Stop"} title="Stop" disabled={!props.connected || thread.state === "stopping"} onClick={() => void actions.cancel(thread.id)}>
-            <Icon name="stop" />
-          </button>
-        ) : (
+        {!working && (
           <button className="send" aria-label={sending ? "Sending" : continuing ? `Send to ${nameOf(agentId)}` : "Send"} title={continuing ? `Send to ${nameOf(agentId)}` : "Send"} onClick={() => void send()} disabled={!canSend}>
             <Icon name="send" />
           </button>
         )}
         </span>
       </div>
+      {working && (
+        <div className="turn-actions">
+          <button className="btn stop-turn" disabled={!props.connected || thread.state === "stopping"} onClick={() => void actions.cancel(thread.id)}>
+            <Icon name="stop" />{thread.state === "stopping" ? "Stopping…" : "Stop"}
+          </button>
+          <button className={steerable ? "btn" : "btn primary"} disabled={!canSend || queueFull} onClick={() => void send("queue")}
+            title={queueFull ? "Queue full" : "Send after this turn"}>Queue</button>
+          {steerable && <button className="btn primary" disabled={!canSend} onClick={() => void send()}>Send now</button>}
+        </div>
+      )}
     </div>
   );
   const limit = limitText(nameOf(agentId), useStore().limits[agentId]);
@@ -1215,41 +1272,13 @@ export function Conversation(props: {
         {working && thread.state !== "needs_you" && plan && <PlanList plan={plan} docked />}
         {pendingAsk && <AskCard thread={thread} item={pendingAsk} actions={actions} active />}
         {!pendingAsk && pendingQuestion && <QuestionCard key={pendingQuestion.id} thread={thread} item={pendingQuestion} fail={actions.fail} />}
-        {(thread.queued?.length ?? 0) > 0 && (
-          <ol className="queue" aria-label="Queued messages">
-            {thread.queued.map(({ text, attachments }, index) => (
-              <li key={`${index}:${text.slice(0, 40)}`}>
-                <Icon name="up" />
-                <span className="qtext" title={text}>{text || attachments.map((attachment) => attachment.name).join(", ")}</span>
-                {attachments.length > 0 && <span className="qfiles" title={`${attachments.length} attached`}><Icon name="clip" />{attachments.length}</span>}
-                <button
-                  className="qbtn"
-                  title="Edit"
-                  aria-label="Edit queued message"
-                  onClick={() =>
-                    call("thread.unqueue", { threadId: thread.id, index })
-                      .then((back) => {
-                        files.set((current) => [...back.attachments, ...current].slice(0, 10));
-                        setDraft([back.text, draft].filter((part) => part.trim()).join("\n\n"));
-                      })
-                      .catch(actions.fail)
-                  }
-                >
-                  <Icon name="edit" />
-                </button>
-                <button className="qbtn" title="Remove" aria-label="Remove queued message" onClick={() => call("thread.unqueue", { threadId: thread.id, index }).catch(actions.fail)}>
-                  <Icon name="x" />
-                </button>
-              </li>
-            ))}
-          </ol>
-        )}
+        <MessageQueue key={thread.id} thread={thread} fail={actions.fail} />
         {composer}
         {notice || (
           <p className="hint">
             {working
               ? steerable
-                ? `${prefs.sendWith === "ctrl-enter" ? "Ctrl + Enter" : "Enter"} to send now${queueFull ? "" : " · Tab to queue for after this turn"}`
+                ? `${prefs.sendWith === "ctrl-enter" ? "Ctrl + Enter" : "Enter"} to send now${queueFull ? " · Queue full" : ""}`
                 : queueFull ? "The queue is full. It sends as this turn finishes." : `${prefs.sendWith === "ctrl-enter" ? "Ctrl + Enter" : "Enter"} to queue · it sends when this turn finishes`
               : prefs.sendWith === "ctrl-enter" ? "Ctrl + Enter to send" : "Enter to send · Shift + Enter for a new line"}
           </p>

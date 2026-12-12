@@ -1685,7 +1685,7 @@ ${question}`;
       }
       if (busyState(thread) && (params.queue || params.steer)) {
         if (thread.queued.length >= 10) throw new Error("ten messages are already waiting. Remove one first");
-        thread.queued = [...thread.queued, { text: message(params.text, attached), attachments: attached }];
+        thread.queued = [...thread.queued, { id: randomUUID(), text: message(params.text, attached), attachments: attached }];
         saveThread(thread);
         return sent({ queued: true });
       }
@@ -1699,12 +1699,34 @@ ${question}`;
 
     "thread.unqueue"(params) {
       const thread = threadOf(params.threadId);
-      const { index } = params;
-      const removed = thread.queued[index];
+      const removed = thread.queued.find((entry) => entry.id === params.messageId);
       if (!removed) throw new Error("that message already went out");
-      thread.queued = thread.queued.filter((_, at) => at !== index);
+      thread.queued = thread.queued.filter((entry) => entry.id !== params.messageId);
       saveThread(thread);
       return removed;
+    },
+
+    "thread.swapQueued"(params) {
+      const thread = threadOf(params.threadId);
+      const queue = [...thread.queued];
+      const index = queue.findIndex((entry) => entry.id === params.firstId);
+      const first = queue[index];
+      const second = queue[index + 1];
+      if (!first || !second || second.id !== params.secondId) throw new Error("the queue changed. Check the order and try again");
+      queue.splice(index, 2, second, first);
+      thread.queued = queue;
+      saveThread(thread);
+      return ok();
+    },
+
+    "thread.editQueued"(params) {
+      const thread = threadOf(params.threadId);
+      const entry = thread.queued.find((item) => item.id === params.messageId);
+      if (!entry || entry.text !== params.expectedText) throw new Error("that queued message changed or already went out");
+      const text = message(params.text, entry.attachments);
+      thread.queued = thread.queued.map((item) => item === entry ? { ...entry, text } : item);
+      saveThread(thread);
+      return ok();
     },
 
     "thread.cancel"(params) {
