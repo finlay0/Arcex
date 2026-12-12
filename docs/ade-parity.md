@@ -439,3 +439,11 @@ Finlay's November 22 decisions: K12, S7 and the C14 recap (done) are written by 
 - Start the `ade-engine` launch config in the in-app browser pane. It uses an isolated data dir and serves the built IDE on port 4517. Run a short real prompt with Claude Haiku in "Smoke test project" and check the change on screen.
 - Use the smoke project at `C:\Users\finla\Arcex Projects\smoke-test-project` and delete any test files the agent makes there. Clear test text from the message box afterwards, so it is never sent with a later prompt.
 - Restart the `ade-engine` preview after engine changes. IDE changes need only a rebuild and reload.
+
+### December 11, 2026 · Scheduled runs (H10)
+
+New agent schedules default to a fresh Git copy. Choose a shared folder or continue an existing chat with its own folder, account and model. Legacy schedules retain their shared folder. The last 25 attempts and latest completed run persist. Retry repeats the whole prompt after confirmation and requires the same schedule revision. Pausing invalidates the trigger immediately. Project removal also queues OS cleanup and retains the paused schedule for reassignment.
+
+Optional local PR checks compare immutable base and head revisions through the user's GitHub CLI. They scan the returned patch for selected warning signs without checkout, comments or an agent. This is limited static analysis. Agent review of untrusted PRs remains manual.
+
+Isolated fixture checks passed for failed cleanup, paused and stale triggers, concurrent delivery, explicit manual runs, retry and immutable revision checks. No live OS registration, agent prompts, GitHub calls or signed-in UI checks in this pass.

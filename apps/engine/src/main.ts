@@ -331,7 +331,7 @@ const server = createServer((request, response) => {
     return;
   }
   if (pathname === "/agent/browser" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).browse(BrowserRequest.parse(body)));
-  if (pathname === "/schedule/run" && request.method === "POST") return agentRoute(request, response, async (body) => (await (await workspace()).runSchedule(ScheduleRun.parse(body).id)).id, handoffKey);
+  if (pathname === "/schedule/run" && request.method === "POST") return agentRoute(request, response, async (body) => (await (await workspace()).runSchedule(ScheduleRun.parse(body).id))?.id ?? "local-review", handoffKey);
   if (pathname === "/agent/side" && request.method === "POST") return agentRoute(request, response, async (body) => (await workspace()).suggest(SideRequest.parse(body)));
   const protectedAsset = /^\/(agent-icons|preview|project-icons|attachments)\//.test(pathname);
   if (protectedAsset && request.method === "GET") {

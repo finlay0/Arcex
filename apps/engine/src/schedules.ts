@@ -62,6 +62,8 @@ export function describeWhen(when: ScheduleWhen): string {
   return `Every ${DAYS[when.day]} at ${when.time}`;
 }
 
+// Pre-revision tasks keep their old id until the first edit.
+export const taskTrigger = (schedule: Schedule) => schedule.revision ? `${schedule.id}.${schedule.revision}` : schedule.id;
 const taskName = (id: string) => `\\Arcex\\schedule-${id}`;
 const xmlText = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const local = (time: number) => {
@@ -82,7 +84,7 @@ function trigger(when: ScheduleWhen, anchor: number): string {
 
 /** The task: start the engine for this schedule with no window, catch up once after a missed time, stop after 3 hours. */
 export function taskXml(schedule: Schedule, launch: Launch): string {
-  const args = `--headless "${launch.node}" ${launch.args.map((arg) => `"${arg}"`).join(" ")} --run-schedule ${schedule.id} --data-dir "${launch.dataDir}"`.replace(/  +/g, " ");
+  const args = `--headless "${launch.node}" ${launch.args.map((arg) => `"${arg}"`).join(" ")} --run-schedule ${taskTrigger(schedule)} --data-dir "${launch.dataDir}"`.replace(/  +/g, " ");
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>${xmlText(`Arcex: ${schedule.name}`)}</Description></RegistrationInfo>
@@ -120,7 +122,8 @@ export async function saveTask(schedule: Schedule, launch: Launch): Promise<void
 
 export async function removeTask(id: string): Promise<void> {
   if (process.platform === "darwin") return removeAgent(id);
-  await schtasks(["/Delete", "/F", "/TN", taskName(id)]);
+  const result = await schtasks(["/Delete", "/F", "/TN", taskName(id)]);
+  if (!result.ok && !/cannot find the file specified/i.test(result.output)) throw new Error(result.output.slice(0, 300) || "Task Scheduler refused to remove it");
 }
 
 // macOS: a launchd agent per schedule in ~/Library/LaunchAgents. launchd runs a calendar job that was missed while the
@@ -142,7 +145,7 @@ function calendar(when: ScheduleWhen): string {
 
 /** The agent: start the engine for this schedule, with the PATH Arcex has, so the user's agents are found. */
 export function agentPlist(schedule: Schedule, launch: Launch): string {
-  const args = [launch.node, ...launch.args, "--run-schedule", schedule.id, "--data-dir", launch.dataDir];
+  const args = [launch.node, ...launch.args, "--run-schedule", taskTrigger(schedule), "--data-dir", launch.dataDir];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -178,6 +181,7 @@ async function saveAgent(schedule: Schedule, launch: Launch): Promise<void> {
 }
 
 async function removeAgent(id: string): Promise<void> {
-  await launchctl(["bootout", `${domain()}/${agentLabel(id)}`]);
+  const result = await launchctl(["bootout", `${domain()}/${agentLabel(id)}`]);
+  if (!result.ok && !/could not find service|no such process/i.test(result.output)) throw new Error(result.output.slice(0, 300) || "launchd refused to remove it");
   await rm(agentFile(id), { force: true }).catch(() => {});
 }

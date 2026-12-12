@@ -906,6 +906,7 @@ export function createEngine(
       // The record is a convenience; a turn never fails over it.
     }
     setState(thread, ended);
+    schedules.finish(thread.id, ended);
     tellParent(thread, ended);
     agents.afterTurn(thread.provider);
     if (ended === "idle" && thread.queued.length === 0) void wrapTurn(thread, project);
@@ -967,12 +968,31 @@ export function createEngine(
       const previous = threads.get(threadId);
       return previous && busyState(previous) ? publicThread(previous) : null;
     },
-    async startRun(schedule, byHand) {
-      const created = await handlers["thread.create"]({ projectId: schedule.projectId, provider: schedule.provider, model: schedule.model, choices: {}, text: schedule.prompt, attachments: [], separate: false });
-      const thread = threadOf(created.id);
-      thread.title = schedule.name;
-      thread.named = true;
-      db.saveThread(thread);
+    targetThread: (id) => publicThread(threadOf(id)),
+    async startRun(schedule, byHand, check) {
+      const project = projectOf(schedule.projectId);
+      const thread = schedule.threadId ? threadOf(schedule.threadId) : newThread({
+        projectId: project.id, provider: schedule.provider, model: schedule.model, title: schedule.name, named: true, state: "starting",
+      });
+      if (schedule.threadId) {
+        if (thread.projectId !== project.id || thread.archived || thread.handoffContext || (thread.worktree?.path ?? null) !== schedule.copyPath ||
+          thread.provider !== schedule.provider || thread.model?.value !== schedule.model?.value) throw new Error("The chat changed. Review its account, model and folder before rescheduling.");
+        if (busyState(thread) || changingModels.has(thread.id) || thread.queued.length || thread.goal?.state === "working") throw new Error("This chat is busy or has waiting messages.");
+        notDuringFileOperation(where(thread, project));
+      } else {
+        notDuringFileOperation(project.cwd);
+        if (schedule.separate) thread.worktree = await copyFor(project, thread);
+        try {
+          check();
+          db.insertThread(thread);
+        } catch (error) {
+          if (thread.worktree) await removeCopy(project.cwd, thread.worktree);
+          throw error;
+        }
+        threads.set(thread.id, thread);
+        db.saveThread(thread);
+      }
+      void run(thread, message(schedule.prompt, []));
       note(thread, byHand ? `Started by hand from the schedule “${schedule.name}”.` : `A scheduled run of “${schedule.name}”.`);
       showThread(thread);
       return publicThread(thread);
@@ -1072,6 +1092,7 @@ export function createEngine(
 
   /** Stops a thread's agent and forgets it in memory. The caller removes it from the database. */
   function dropThread(thread: ThreadRow) {
+    schedules.finish(thread.id, "interrupted");
     stopAsidesOf(thread.id);
     wrapping.get(thread.id)?.abort();
     const live = lives.get(thread.id);
@@ -1218,6 +1239,7 @@ export function createEngine(
       }
       processes.stopProject(project.id);
       terminals.closeProject(project.id);
+      schedules.pauseProject(project.id);
       db.removeProject(project.id);
       projects.delete(project.id);
       if (settings.connectors.some((connector) => connector.scope === project.id)) {

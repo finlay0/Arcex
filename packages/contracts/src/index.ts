@@ -406,7 +406,25 @@ export type ScheduleWhen = z.output<typeof ScheduleWhen>;
  * A prompt that runs on a schedule as a new thread. `background`: "task" when Windows runs it even with Arcex closed,
  * "app" when it runs only while Arcex is open, "failed" when the task couldn't be made (`problem` says why).
  */
+export type ScheduleEntry = {
+  id: string;
+  at: number;
+  revision?: string;
+  threadId: string | null;
+  state: "running" | "completed" | "failed" | "stopped" | "interrupted" | "skipped";
+  detail?: string;
+  manual: boolean;
+  retryOf?: string;
+  review?: { base: string; head: string; findings: string[] };
+};
 export type Schedule = {
+  history?: ScheduleEntry[];
+  lastSuccess?: ScheduleEntry;
+  separate?: boolean;
+  threadId?: string | null;
+  copyPath?: string | null;
+  pullRequest?: number | null;
+  revision?: string;
   id: string;
   name: string;
   projectId: string;
@@ -611,10 +629,13 @@ export const requests = {
   /** Prompts that run on a schedule. Saving makes or updates the Windows task; removing deletes it. */
   "schedules.list": req(none).returns<Schedule[]>(),
   "schedules.save": req(z.object({
-    schedule: z.object({ id: key.optional(), name: line(80).optional(), projectId: key.optional(), prompt: line(20_000).optional(), provider: line(80).optional(), model: ModelRef.nullable().optional(), when: ScheduleWhen.optional(), on: z.boolean().optional() }),
+    schedule: z.object({
+      separate: z.boolean().optional(), threadId: key.nullable().optional(), pullRequest: z.int().positive().max(999999999).nullable().optional(),
+      id: key.optional(), name: line(80).optional(), projectId: key.optional(), prompt: line(20_000).optional(), provider: line(80).optional(), model: ModelRef.nullable().optional(), when: ScheduleWhen.optional(), on: z.boolean().optional() }),
   })).returns<Schedule[]>(),
   "schedules.remove": req(z.object({ id: key })).returns<Schedule[]>(),
-  "schedules.runNow": req(z.object({ id: key })).returns<Thread>(),
+  "schedules.retry": req(z.object({ id: key, entryId: key, confirmRepeat: z.literal(true) })).returns<Thread | null>(),
+  "schedules.runNow": req(z.object({ id: key })).returns<Thread | null>(),
   /** H13: the page of a step's connector app. */
   "app.page": req(z.object(item)).returns<ConnectorAppPage>(),
   /** H13: a tool call made by a connector app, on that same connector. Returns the MCP result. */
