@@ -20,7 +20,10 @@ test("daily snapshots include WAL commits, survive rollover, and restore with an
     await Promise.all([backups.daily(new Date(2026, 11, 3)), backups.daily(new Date(2026, 11, 3))]);
     db.saveDraft("project", "", "after");
     await backups.daily(new Date(2026, 11, 3));
+    // Pre-manifest installations upgrade their retained copies on the daily worker.
+    rmSync(path.join(dir, "backups", day + ".refs"));
     await backups.daily(new Date(2026, 11, 4));
+    assert.ok(existsSync(path.join(dir, "backups", day + ".refs")));
     assert.equal(backups.list().entries.length, 2);
     await assert.rejects(backups.stage("../arcex.db"));
     await backups.stage(day);

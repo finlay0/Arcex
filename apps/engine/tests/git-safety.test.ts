@@ -215,3 +215,17 @@ test("moving and deleting the same thread protects local edits, copy recovery an
   await call("thread.restoreDeleted", { threadId });
   await assert.rejects(call("thread.purge", { threadId, deletedAt }), /again/);
 });
+
+test("a reviewed deletion cannot sweep in unselected files replacing it", async t => {
+  const { cwd, git, write, commit } = setup(t);
+  write("entry", "original");
+  commit();
+  rmSync(path.join(cwd, "entry"));
+  mkdirSync(path.join(cwd, "entry"));
+  write("entry/unselected", "unreviewed");
+  const review = await reviewVersion(cwd);
+  const head = git(cwd, "rev-parse", "HEAD");
+  await assert.rejects(saveVersion(cwd, "only delete", undefined, { token: review.token, picks: [{ path: "entry", staged: false }] }), /other files/);
+  assert.equal(git(cwd, "rev-parse", "HEAD"), head);
+  assert.equal(git(cwd, "show", ":entry"), "original");
+});

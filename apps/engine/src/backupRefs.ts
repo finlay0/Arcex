@@ -7,8 +7,9 @@ import { z } from "zod";
 export function attachmentIds(db: DatabaseSync) {
   const ids = new Set<string>();
   // Serialized items can have reordered fields. Conservatively keep any UUID in an attachment-bearing record.
-  for (const row of db.prepare(`SELECT json AS content FROM items WHERE json LIKE '%"attachments"%'
-      UNION ALL SELECT queued FROM threads WHERE queued IS NOT NULL`).iterate()) {
+  const queued = db.prepare("PRAGMA table_info(threads)").all().some(row => row.name === "queued");
+  const records = `SELECT json AS content FROM items WHERE json LIKE '%"attachments"%'`;
+  for (const row of db.prepare(queued ? records + " UNION ALL SELECT queued FROM threads WHERE queued IS NOT NULL" : records).iterate()) {
     if (typeof row.content !== "string") throw new Error("Unreadable attachment references.");
     for (const match of row.content.matchAll(/[0-9a-f-]{36}/g)) ids.add(match[0]);
   }

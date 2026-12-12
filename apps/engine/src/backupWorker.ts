@@ -131,7 +131,8 @@ function restore() {
   }
   // One same-volume replace commits the restore and consumes the pending request.
   renameSync(pending, live);
-  rmSync(pending + ".refs", { force: true });
+  // Once the pending database has been consumed, stale metadata cannot affect cleanup.
+  try { rmSync(pending + ".refs", { force: true }); } catch { /* locked sidecar */ }
   rmSync(recovering, { force: true });
 }
 

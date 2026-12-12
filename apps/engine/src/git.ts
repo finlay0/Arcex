@@ -365,6 +365,17 @@ async function copyPaths(cwd: string, dir: string, index: string, tree: string, 
   await git(cwd, ["reset", "-q", tree, "--pathspec-from-file=" + list, "--pathspec-file-nul"], { index });
 }
 
+// A literal path can still match a directory when a file has become a folder.
+// Compare complete trees from the repository root, including any sibling paths.
+async function checkSavePaths(cwd: string, before: string, after: string, paths: string[], exact: boolean) {
+  const prefix = (await git(cwd, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, "");
+  const allowed = new Set(paths.map(file => prefix + file));
+  const actual = (await git(cwd, ["diff", "--no-relative", "--no-renames", "--name-only", "-z", before, after, "--"])).split("\0").filter(Boolean);
+  if ((exact && actual.length !== paths.length) || actual.some(file => !allowed.has(file))) {
+    throw new Error("This selection also affects other files. Review the file and folder changes together.");
+  }
+}
+
 /** Commit only reviewed objects. The worktree is never written. */
 export async function saveVersion(cwd: string, message: string | (() => string), body?: (files: SavedFile[]) => string, selection?: Selection): Promise<{ id: string }> {
   return withScratch(cwd, async (dir, gitDir) => {
@@ -414,7 +425,12 @@ export async function saveVersion(cwd: string, message: string | (() => string),
       // hunks). Only update the index entries selected from the working folder.
       const update = [...selected.values()].filter(file => !file.staged).map(file => file.path);
       await copyPaths(cwd, dir, original, tree, update);
-      if (update.length) await copyFile(original, lock);
+      await checkSavePaths(cwd, base, tree, [...selected.keys()], true);
+      if (update.length) {
+        const refreshed = (await git(cwd, ["write-tree"], { index: original })).trim();
+        await checkSavePaths(cwd, staged, refreshed, update, false);
+        await copyFile(original, lock);
+      }
       const details = body?.([...selected.values()]).trim();
       const subject = (typeof message === "function" ? message() : message).slice(0, 500);
       const configured = (await git(cwd, ["config", "user.email"], { allowExit1: true })).trim();
