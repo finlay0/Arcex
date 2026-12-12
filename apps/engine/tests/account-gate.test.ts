@@ -193,6 +193,16 @@ test("only the verified workspace owner can run the engine's workspace requests"
     await call("project.create", { cwd: dataDir, goal: "" });
     assert.match(await schedule(), /schedule is gone/);
 
+    unavailable = "service";
+    await assert.rejects(call("account.status"), /Arcex Accounts is temporarily unavailable/);
+    assert.deepEqual(await call("account.status", { refresh: false }), {
+      account: null, recovery: { problem: "Arcex Accounts is temporarily unavailable." },
+    });
+    assert.equal(saved, token);
+    await assert.rejects(call("state.get"), /Arcex Accounts is temporarily unavailable/);
+    unavailable = null;
+    assert.deepEqual(await call("account.status"), connected);
+
     await call("account.disconnect");
     assert.equal(saved, null);
     await assert.rejects(call("state.get"), /Sign in to Arcex/);
@@ -206,6 +216,7 @@ test("only the verified workspace owner can run the engine's workspace requests"
     const state = await call("state.get") as { projects: unknown[] };
     assert.equal(state.projects.length, 1);
     revoked = true;
+    assert.equal((await call("account.status", { refresh: false }) as { account: DesktopAccount }).account.id, "alice");
     assert.deepEqual(await call("account.status"), { account: null });
     assert.equal(saved, null);
     await assert.rejects(call("state.get"), /Sign in to Arcex/);
@@ -219,4 +230,60 @@ test("only the verified workspace owner can run the engine's workspace requests"
     authority.close();
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test("passive account checks share the lease and service-provided cooldown", async (t) => {
+  const start = Date.parse("2026-12-11T22:00:00Z");
+  const lease = 5 * 60_000;
+  const reset = start + 3_600_000;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const account = {
+    id: "alice", name: "Alice", handle: "alice", pro: false,
+    expiresAt: new Date(start + 3 * 3_600_000).toISOString(), devicesUrl: "http://127.0.0.1/account/devices",
+  };
+  let quota: { retryAfter?: string } | null = null;
+  const fetchProfile = t.mock.method(globalThis, "fetch", async () => quota
+    ? Response.json({ code: "sign_in_daily_limit" }, { status: 503, headers: quota.retryAfter ? { "retry-after": quota.retryAfter } : {} })
+    : Response.json({ account }));
+  const client = createAccountClient({
+    read: async () => "a".repeat(64),
+    write: async () => assert.fail("Quota failures must preserve the saved session"),
+  }, "http://127.0.0.1");
+  const passive = () => client.status({ refresh: false });
+
+  assert.deepEqual(await Promise.all([passive(), passive()]), [{ account }, { account }]);
+  await client.refreshLease();
+  assert.equal(fetchProfile.mock.callCount(), 1);
+  assert.deepEqual(await client.status(), { account });
+  assert.equal(fetchProfile.mock.callCount(), 2);
+
+  t.mock.timers.setTime(start + lease);
+  quota = { retryAfter: String((reset - start - lease) / 1000) };
+  const [first, second] = await Promise.all([passive(), passive(), client.refreshLease()]);
+  assert.deepEqual(first, second);
+  assert.equal(first.account, null);
+  assert.equal(first.recovery?.retryAt, reset);
+  assert.match(first.recovery?.problem ?? "", /daily service limit.*Try again after/);
+  assert.equal(client.current(), null);
+  assert.equal(fetchProfile.mock.callCount(), 3);
+
+  t.mock.timers.setTime(reset - 1);
+  await client.refreshLease();
+  await assert.rejects(client.status(), /daily service limit/);
+  await assert.rejects(client.requireAccount(), /daily service limit/);
+  assert.equal(fetchProfile.mock.callCount(), 3);
+
+  t.mock.timers.setTime(reset);
+  quota = null;
+  await client.refreshLease();
+  assert.deepEqual(await passive(), { account });
+  assert.equal(fetchProfile.mock.callCount(), 4);
+
+  t.mock.timers.setTime(reset + lease);
+  quota = {};
+  const fallback = await passive();
+  assert.equal(fallback.recovery?.retryAt, Date.parse("2026-12-12T00:00:00Z"));
+  assert.match(fallback.recovery?.problem ?? "", /after midnight UTC/);
+  await assert.rejects(client.status(), /after midnight UTC/);
+  assert.equal(fetchProfile.mock.callCount(), 5);
 });

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { DesktopAccount, DesktopSignIn, Params } from "@arcex/contracts";
+import type { DesktopAccount, DesktopAccountRecovery, DesktopSignIn, Params, Requests } from "@arcex/contracts";
 import { z } from "zod";
 
 const tokenFormat = z.string().regex(/^[0-9a-f]{64}$/);
@@ -17,20 +17,20 @@ type Vault = {
 };
 
 class AccountError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly retryAt?: number) { super(message); }
 }
 
 const ACCOUNT_REQUIRED = "Sign in to Arcex to open this workspace.";
 const OWNER_REQUIRED = "This workspace belongs to a different Arcex account. Sign in with the account that first opened it.";
 const VERIFY_FOR = 5 * 60_000;
-const EXPIRED = "This sign-in is unavailable or expired.";
+const EXPIRED = "This sign-in attempt has expired or already been used. Start again.";
 const UNAVAILABLE = "Arcex Accounts is temporarily unavailable.";
-const DAILY_LIMIT = "Arcex sign-in has reached its daily service limit. Try again after midnight UTC.";
+const DAILY_LIMIT = "Arcex Accounts has reached its daily service limit.";
 const ADDRESS_IN_USE = "An Arcex account already uses that address. Continue with the provider you originally used.";
 const EMAIL_NOT_SENT = "Arcex couldn't send the sign-in email. Try again later.";
-const START_UNAVAILABLE = new Set([
-  "Email sign-in is temporarily unavailable",
-  "This sign-in provider is temporarily unavailable",
+const START_UNAVAILABLE = new Map([
+  ["Email sign-in is temporarily unavailable", "Email sign-in is temporarily unavailable. Try another sign-in option."],
+  ["This sign-in provider is temporarily unavailable", "This sign-in provider is temporarily unavailable. Try another sign-in option."],
 ]);
 const callbackErrors = {
   cancelled: "Sign-in was cancelled. Try again when you’re ready.",
@@ -42,12 +42,24 @@ class WrongOwner extends Error {
   constructor() { super(OWNER_REQUIRED); }
 }
 
+function serverRetryAt(header: string | null, now: number): number | undefined {
+  if (!header) return undefined;
+  const at = /^\d+$/.test(header) ? now + Number(header) * 1000 : header.endsWith(" GMT") ? Date.parse(header) : NaN;
+  // The account service can ask clients to wait up to one day.
+  if (at >= now && at <= now + 86_400_000) return at;
+}
+
+function nextUtcMidnight(now: number): number {
+  const midnight = new Date(now);
+  return midnight.setUTCHours(24, 0, 0, 0);
+}
+
 export function createAccountClient(
   vault?: Vault,
   origin = "https://api.arcex.dev",
   access: {
     owns?(accountId: string): boolean;
-    changed?(account: DesktopAccount | null, problem?: string): void;
+    changed?(account: DesktopAccount | null, problem?: string, recovery?: DesktopAccountRecovery): void;
     lease?(until: number): void;
   } = {},
 ) {
@@ -60,8 +72,8 @@ export function createAccountClient(
   let approved: DesktopAccount | null = null;
   let ownerId: string | undefined;
   let verifiedUntil = 0;
-  let retryLeaseAt = 0;
-  let lastReport = JSON.stringify([null, undefined]);
+  let retryProfile: { at: number; error: unknown; recovery?: DesktopAccountRecovery } | undefined;
+  let lastReport = JSON.stringify([null, undefined, undefined]);
   let queue: Promise<unknown> = Promise.resolve();
   const serialize = <T>(operation: () => Promise<T>) => {
     const next = queue.then(operation);
@@ -98,18 +110,27 @@ export function createAccountClient(
     }
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {
-      const isDailyLimit = response.status === 503 && !!body && typeof body === "object" &&
-        "code" in body && body.code === "sign_in_daily_limit";
+      const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
+      const isDailyLimit = response.status === 503 && code === "sign_in_daily_limit";
       const error = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : "";
+      const now = Date.now();
+      const retryAt = response.status === 429 || response.status === 503 ? serverRetryAt(response.headers.get("retry-after"), now) : undefined;
+      const waitUntil = retryAt ?? (isDailyLimit ? nextUtcMidnight(now) : undefined);
+      const time = retryAt === undefined ? null : new Date(retryAt).toLocaleString(undefined, {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+      });
+      const retryMessage = time ? `Try again after ${time}.` : isDailyLimit ? "Try again after midnight UTC." : undefined;
       const message = isDailyLimit ? DAILY_LIMIT
-        : response.status === 429 ? "Wait a moment before trying again."
+        : response.status === 429 ? "Too many Arcex account requests."
         : response.status === 404 || response.status === 410 ? EXPIRED
         : endpoint === "flow/exchange" && response.status === 409 ? ADDRESS_IN_USE
         : endpoint === "flow" && response.status === 502 && error === EMAIL_NOT_SENT ? EMAIL_NOT_SENT
-        : endpoint === "flow" && response.status === 503 && START_UNAVAILABLE.has(error) ? error
+        : response.status === 503 && code === "desktop_sign_in_updating" ? "Arcex is updating desktop sign-in. Try again shortly."
+        : endpoint === "flow" && response.status === 503 && START_UNAVAILABLE.has(error) ? START_UNAVAILABLE.get(error)!
         : response.status === 401 ? "Your Arcex session expired."
         : UNAVAILABLE;
-      throw new AccountError(response.status, message);
+      throw new AccountError(response.status, retryMessage ? `${message} ${retryMessage}`
+        : response.status === 429 ? `${message} Wait a moment and try again.` : message, waitUntil);
     }
     return body;
   }
@@ -123,16 +144,17 @@ export function createAccountClient(
     await vault?.write(value);
     token = value;
     loaded = true;
+    retryProfile = undefined;
   }
-  function notify(account: DesktopAccount | null, problem?: string) {
+  function notify(account: DesktopAccount | null, problem?: string, recovery?: DesktopAccountRecovery) {
     approved = account;
-    if (account) retryLeaseAt = 0;
+    if (account) retryProfile = undefined;
     verifiedUntil = account ? Math.min(Date.parse(account.expiresAt), Date.now() + VERIFY_FOR) : 0;
     access.lease?.(verifiedUntil);
-    const report = JSON.stringify([account, problem]);
+    const report = JSON.stringify([account, problem, recovery]);
     if (report === lastReport) return;
     lastReport = report;
-    access.changed?.(account, problem);
+    access.changed?.(account, problem, recovery);
   }
 
   function current() {
@@ -140,7 +162,9 @@ export function createAccountClient(
   }
 
   async function readProfile(bearer: string) {
-    const { account } = z.object({ account: accountFormat }).parse(await request("me", { bearer }));
+    const profile = z.object({ account: accountFormat }).safeParse(await request("me", { bearer }));
+    if (!profile.success) throw new Error(UNAVAILABLE);
+    const { account } = profile.data;
     if (Date.parse(account.expiresAt) <= Date.now()) throw new AccountError(401, "Your Arcex session expired.");
     return { ...account, devicesUrl: website(account.devicesUrl, "/account/devices") };
   }
@@ -152,6 +176,8 @@ export function createAccountClient(
   }
 
   async function profile(recheck = false): Promise<{ account: DesktopAccount | null }> {
+    // The engine shares one lease and retry window across its windows and callers.
+    if (retryProfile && Date.now() < retryProfile.at && (!recheck || retryProfile.recovery?.retryAt !== undefined)) throw retryProfile.error;
     try {
       await loadToken();
       if (!token) return { account: null };
@@ -163,15 +189,23 @@ export function createAccountClient(
       return { account };
     } catch (error) {
       const problem = error instanceof Error ? error.message : "Could not verify your Arcex session.";
-      notify(null, problem);
       if (error instanceof AccountError && error.status === 401) {
+        retryProfile = undefined;
+        notify(null, problem);
         await saveToken(null);
         return { account: null };
       }
       if (error instanceof WrongOwner && token) {
+        retryProfile = undefined;
+        notify(null, problem);
         await request("session", { method: "DELETE", bearer: token }).catch(() => {});
         await saveToken(null);
+        throw error;
       }
+      const retryAt = error instanceof AccountError ? error.retryAt : undefined;
+      const recovery = token ? { problem, retryAt } : undefined;
+      retryProfile = { at: retryAt ?? Date.now() + VERIFY_FOR, error, recovery };
+      notify(null, problem, recovery);
       throw error;
     }
   }
@@ -181,8 +215,11 @@ export function createAccountClient(
     return pending;
   }
 
-  async function status(): Promise<{ account: DesktopAccount | null; signIn?: DesktopSignIn }> {
-    const result = await profile(true);
+  async function status(refresh: boolean): Promise<Requests["account.status"]["result"]> {
+    const result = await profile(refresh).catch((error: unknown) => {
+      if (refresh || !retryProfile?.recovery) throw error;
+      return { account: null, recovery: retryProfile.recovery };
+    });
     const attempt = signInAttempt();
     return attempt ? { ...result, signIn: attempt.signIn } : result;
   }
@@ -194,19 +231,12 @@ export function createAccountClient(
       if (!account) throw new Error(ACCOUNT_REQUIRED);
       return account;
     },
-    status: () => serialize(status),
-    refreshLease: () => serialize(async () => {
-      if (current() || Date.now() < retryLeaseAt) return;
-      try {
-        await profile();
-      } catch {
-        retryLeaseAt = Date.now() + VERIFY_FOR;
-      }
-    }),
+    status: (params?: Params<"account.status">) => serialize(() => status(params?.refresh !== false)),
+    refreshLease: () => serialize(() => profile()).then(() => {}, () => {}),
     start: ({ provider, port, email }: Params<"account.start">) => serialize(async (): Promise<DesktopSignIn> => {
       if (provider === "email" && !email) throw new Error("Enter your email address.");
       await loadToken();
-      if (token) throw new Error("Your account is already connected. Check your connection and try again.");
+      if (token) throw new Error("Arcex has a saved sign-in. Check your session before signing in again.");
       pending = null;
       const verifier = randomBytes(32).toString("hex");
       const challenge = createHash("sha256").update(verifier).digest("hex");
@@ -262,6 +292,7 @@ export function createAccountClient(
     }),
     disconnect: () => serialize(async () => {
       pending = null;
+      retryProfile = undefined;
       notify(null);
       await loadToken();
       if (token) {
@@ -271,7 +302,9 @@ export function createAccountClient(
           await saveToken(null);
         } finally {
           await request("session", { method: "DELETE", bearer: previous }).catch((error: unknown) => {
-            if (!(error instanceof AccountError) || error.status !== 401) throw error;
+            if (!(error instanceof AccountError) || error.status !== 401) {
+              throw new Error("Signed out on this computer. Arcex couldn’t close the server session.");
+            }
           });
         }
       }

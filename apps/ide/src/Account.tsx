@@ -54,7 +54,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
 }
 
 function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
-  const { accountProblem } = useStore();
+  const { accountProblem, accountRecovery } = useStore();
   const app = window.arcex;
   const [checking, setChecking] = useState(true);
   const [operation, setOperation] = useState<"starting" | "finishing" | "cancelling" | "recovering" | null>(null);
@@ -64,13 +64,20 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
   const [callback, setCallback] = useState<DesktopAccountCallback | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
   const [retryFinish, setRetryFinish] = useState(false);
+  const [elapsedRetryAt, setElapsedRetryAt] = useState<number>();
   const finishInFlight = useRef(false);
+  const retryAt = accountRecovery?.retryAt;
 
   useEffect(() => app?.onAccountCallback(setCallback), [app]);
   useEffect(() => {
+    if (retryAt === undefined) return;
+    const timer = setTimeout(() => setElapsedRetryAt(retryAt), Math.max(0, retryAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [retryAt]);
+  useEffect(() => {
     if (!connected) return;
     let current = true;
-    void call("account.status", {}).then(
+    void call("account.status", { refresh: false }).then(
       (result) => {
         if (!current) return;
         setSignIn(result.signIn ?? null);
@@ -98,7 +105,7 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
         if (error === "use-email") setEmailEntry(true);
         setFeedback({ text: message(problem), error: error !== "cancelled" });
         if (!error) {
-          const current = await call("account.status", {}).catch(() => undefined);
+          const current = await call("account.status", { refresh: false }).catch(() => undefined);
           if (!current || current.signIn?.flow === signIn.flow) {
             setRetryFinish(true);
             return;
@@ -121,7 +128,7 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
       setSignIn(null);
       setCallback(null);
       setRetryFinish(false);
-      setFeedback({ text: "This sign-in link expired. Try again.", error: true });
+      setFeedback({ text: "This sign-in attempt expired. Start again.", error: true });
       void app?.closeAccountCallback().catch(() => {});
     }, Math.max(0, Date.parse(signIn.expiresAt) - Date.now()));
     return () => clearTimeout(timer);
@@ -171,16 +178,19 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
       await call(method, {});
       if (method === "account.disconnect") setFeedback({ text: "Saved sign-in cleared.", error: false });
     } catch (problem) {
-      setFeedback({ text: message(problem), error: true });
+      if (method === "account.disconnect") setFeedback({ text: message(problem), error: true });
     } finally {
       setOperation(null);
     }
   };
 
   const canSignIn = connected && !checking && !!app;
+  const recovering = canSignIn && !!accountRecovery;
+  const canChooseProvider = canSignIn && !recovering;
+  const waitingToRetry = retryAt !== undefined && retryAt !== elapsedRetryAt && retryAt > Date.now();
   const busy = operation !== null;
   const waitingForEmail = signIn?.provider === "email";
-  const title = !connected ? "Connect to Arcex" : signIn
+  const title = !connected ? "Connecting to your workspace" : recovering ? "Verify your Arcex session" : signIn
     ? (waitingForEmail ? "Check your inbox" : "Continue in your browser")
     : emailEntry ? "Continue with email" : "Sign in to Arcex";
   const submitEmail = (event: FormEvent<HTMLFormElement>) => {
@@ -191,27 +201,38 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
     <>
       <div className="auth-intro">
         <h1 id="auth-title">{title}</h1>
-        {canSignIn && !signIn && !emailEntry && <p>Create an account or sign in to open your workspace.</p>}
-        {canSignIn && signIn && (waitingForEmail ? (
-          <p>Open the sign-in link in {email ? <strong>{email.trim()}</strong> : "your inbox"} on this computer. Keep Arcex open while you sign in.</p>
+        {canChooseProvider && !signIn && !emailEntry && <p>Create an account or sign in to open your workspace.</p>}
+        {canChooseProvider && signIn && (waitingForEmail ? (
+          <p>Open the link sent to {email ? <strong>{email.trim()}</strong> : "your inbox"} on this computer while Arcex is open. Check your spam folder if it hasn’t arrived.</p>
         ) : (
           <p>Finish signing in with {providerNames[signIn.provider]}. Arcex will open your workspace when you’re done.</p>
         ))}
-        {canSignIn && !signIn && emailEntry && <p>We’ll send you a link to sign in or create an account.</p>}
+        {canChooseProvider && !signIn && emailEntry && <p>We’ll send you a link to sign in or create an account.</p>}
       </div>
 
       <div className="auth-controls">
         {!connected || checking ? (
           <div className="auth-wait">
-            <p role="status">{lost ? "Arcex couldn’t connect to the engine." : "Connecting…"}</p>
+            <p role="status">{lost ? "Arcex couldn’t connect to your workspace." : "Connecting…"}</p>
             {lost && <button className="btn" onClick={() => void reconnect()}>Try again</button>}
           </div>
         ) : !app ? (
           <p role="status">Open the Arcex desktop app to sign in.</p>
+        ) : recovering ? (
+          <div className="auth-wait">
+            <p className="oops" role="alert">{accountRecovery.problem}</p>
+            <p className="auth-progress">{waitingToRetry ? "Arcex will check again after the wait." : "Arcex will retry automatically. You can also check now."}</p>
+            <div className="auth-actions">
+              <button className="btn primary" disabled={busy || waitingToRetry} onClick={() => void recover("account.status")}>
+                {busy ? "Checking…" : "Check session"}
+              </button>
+              <button className="btn" disabled={busy} onClick={() => void recover("account.disconnect")}>Sign out</button>
+            </div>
+          </div>
         ) : signIn ? (
           <div className="auth-wait">
             <p role="status" className="auth-progress">
-              {operation === "finishing" ? "Signing in…" : operation === "cancelling" ? "Cancelling…" : retryFinish ? "Ready to retry sign-in" : "Waiting for sign-in…"}
+              {operation === "finishing" ? "Signing in…" : operation === "cancelling" ? "Cancelling…" : retryFinish ? null : "Waiting for sign-in…"}
             </p>
             <div className="auth-actions">
               {retryFinish ? <button className="btn primary" disabled={busy} onClick={() => setRetryFinish(false)}>Try again</button>
@@ -225,7 +246,7 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
             <label htmlFor="arcex-sign-in-email">Email address</label>
             <input id="arcex-sign-in-email" autoFocus type="email" autoComplete="email" maxLength={254}
               value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} required />
-            <button className="btn primary" disabled={busy}>{busy ? "Sending link…" : "Send sign-in link"}</button>
+            <button className="btn primary" disabled={busy}>{operation === "starting" ? "Sending link…" : "Send sign-in link"}</button>
             <button type="button" className="link" disabled={busy} onClick={() => {
               setEmailEntry(false);
               setFeedback(null);
@@ -247,17 +268,11 @@ function SignIn({ connected, lost }: { connected: boolean; lost: boolean }) {
             {operation === "starting" && <p role="status" className="auth-progress">Opening your browser…</p>}
           </div>
         )}
-        {feedback && <p className={feedback.error ? "oops" : undefined} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
-        {!feedback && accountProblem && <p className="oops" role="alert">{accountProblem}</p>}
-        {canSignIn && !signIn && accountProblem && (
-          <div className="auth-actions">
-            <button className="btn" disabled={busy} onClick={() => void recover("account.status")}>Check connection</button>
-            <button className="btn" disabled={busy} onClick={() => void recover("account.disconnect")}>Clear saved sign-in</button>
-          </div>
-        )}
+        {feedback && feedback.text !== accountRecovery?.problem && <p className={feedback.error ? "oops" : undefined} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+        {!feedback && !recovering && accountProblem && <p className="oops" role="alert">{accountProblem}</p>}
       </div>
-      {canSignIn && !signIn && !emailEntry && (
-        <p className="auth-note">The first account you sign in with is linked to {app.remote ? "the existing remote workspace" : "this computer’s existing workspace"}. Your projects and threads stay there.</p>
+      {canChooseProvider && !signIn && !emailEntry && (
+        <p className="auth-note">Use the same Arcex account each time you open {app.remote ? "this remote workspace" : "your workspace on this computer"}.</p>
       )}
     </>
   );
@@ -286,7 +301,7 @@ export function Account() {
       <div className="btns">
         <button className="btn" onClick={() => window.arcex
           ? window.arcex.openExternal(account.devicesUrl) : window.open(account.devicesUrl, "_blank", "noopener,noreferrer")}>Manage devices</button>
-        <button className="btn" disabled={busy} onClick={() => void update("account.status")}>Refresh</button>
+        <button className="btn" disabled={busy} onClick={() => void update("account.status")}>{busy ? "Working…" : "Refresh account"}</button>
         <button className="btn" disabled={busy} onClick={() => void update("account.disconnect")}>Sign out</button>
       </div>
       {(error || accountProblem) && <p className="oops" role="alert">{error || accountProblem}</p>}

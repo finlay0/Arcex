@@ -171,9 +171,9 @@ const account = createAccountClient(process.send ? {
   lease: (until) => {
     if (process.connected) process.send?.({ channel: "workspace-lease", until }, () => {});
   },
-  changed: (account, problem) => {
+  changed: (account, problem, recovery) => {
     if (!account) accessVersion++;
-    const data = JSON.stringify({ event: "accountChanged", account, problem });
+    const data = JSON.stringify({ event: "accountChanged", account, problem, recovery });
     for (const socket of sockets) {
       if (!account) legacyTimelines.get(socket)?.clear();
       socket.send(data);
@@ -184,7 +184,7 @@ const account = createAccountClient(process.send ? {
 /** Account requests work before sign-in, so they skip the workspace. */
 async function accountRequest(request: Request): Promise<unknown> {
   switch (request.method) {
-    case "account.status": return account.status();
+    case "account.status": return account.status(request.params);
     case "account.start": return account.start(request.params);
     case "account.finish": return account.finish(request.params);
     case "account.cancel": return account.cancel();

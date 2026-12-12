@@ -24,8 +24,8 @@ const COMPATIBILITY = {
 } as const;
 const INSTALLATION_STATUS = {
   installed: "Installed",
-  missing: "Missing from target",
-  unknown: "Can't verify",
+  missing: "Installation missing",
+  unknown: "Couldn’t verify installation",
   disabled: "Disabled",
 } as const;
 
@@ -151,12 +151,16 @@ export function PluginsView({ agents, projects, projectId, manageConnectors }: V
 
   const searchFor = (next: CatalogParams) => {
     setChoosing(null);
+    setProblem("");
+    setFeedback("");
     setCursors([]);
     setCatalogQuery(next);
   };
 
   const showPage = (next: string[]) => {
     setChoosing(null);
+    setProblem("");
+    setFeedback("");
     setCursors(next);
   };
 
@@ -198,10 +202,10 @@ export function PluginsView({ agents, projects, projectId, manageConnectors }: V
 
   const remove = (installation: PluginInstallation) => {
     void run(installation.id, "Removing", async () => {
-      await call("plugin.remove", { installationId: installation.id });
+      const removed = await call("plugin.remove", { installationId: installation.id });
       setInstalled((list) => Array.isArray(list) ? list.filter((item) => item.id !== installation.id) : list);
       setRemoving(null);
-      return `${installation.entry.name} removed.`;
+      return removed ? `${installation.entry.name} removed.` : `${installation.entry.name} was already removed.`;
     });
   };
 
@@ -266,8 +270,8 @@ export function PluginsView({ agents, projects, projectId, manageConnectors }: V
             {!catalog && <p className="muted" role="status">Loading plugins…</p>}
             {catalog && "message" in catalog && (
               <div className="plugin-notice" role="alert">
-                <p className="oops">{catalog.message}</p>
-                <button className="btn" onClick={() => setCatalogRevision((value) => value + 1)}>Retry</button>
+                <p className="oops">Couldn’t load the plugin catalog. {catalog.message}</p>
+                <button className="btn" onClick={() => setCatalogRevision((value) => value + 1)}>Try again</button>
               </div>
             )}
             {!!catalogPage?.warnings?.length && (
@@ -275,7 +279,7 @@ export function PluginsView({ agents, projects, projectId, manageConnectors }: V
                 {catalogPage.warnings.map((warning) => <li key={warning}>{warning}</li>)}
               </ul>
             )}
-            {catalogPage?.entries.length === 0 && <p className="muted" role="status">No plugins match this search.</p>}
+            {catalogPage?.entries.length === 0 && <p className="muted" role="status">{catalogQuery.query || source || kind ? "No plugins match. Try a different search or clear a filter." : "No plugins are available in the catalog right now."}</p>}
             {!!catalogPage?.entries.length && (
               <ul className="card plugin-list" aria-label="Catalog results">
                 {catalogPage.entries.map((entry) => (
@@ -329,14 +333,14 @@ export function PluginsView({ agents, projects, projectId, manageConnectors }: V
             {!installed && <p className="muted" role="status">Loading installed plugins…</p>}
             {installed && "message" in installed && (
               <div className="plugin-notice" role="alert">
-                <p className="oops">{installed.message}</p>
-                <button className="btn" onClick={() => setInstalledRevision((value) => value + 1)}>Retry</button>
+                <p className="oops">Couldn’t load installed plugins. {installed.message}</p>
+                <button className="btn" onClick={() => setInstalledRevision((value) => value + 1)}>Try again</button>
               </div>
             )}
             {Array.isArray(installed) && (
               <>
                 <div className="plugin-installed-head">
-                  <p className="muted">{installed.length ? `${installed.length} ${installed.length === 1 ? "installation" : "installations"}` : "No plugins installed yet."}</p>
+                  <p className="muted">{installed.length ? `${installed.length} ${installed.length === 1 ? "installation" : "installations"}` : "Plugins you install from Browse will appear here."}</p>
                   <button className="btn" disabled={!!working} onClick={() => { setProblem(""); setRemoving(null); setInstalledRevision((value) => value + 1); }}>
                     <Icon name="reload" /> Refresh
                   </button>
@@ -368,11 +372,11 @@ export function PluginsView({ agents, projects, projectId, manageConnectors }: V
                           </div>
                           {removing === item.id && (
                             <div className="plugin-targets">
-                              <p>Remove {item.entry.name} from {target}?</p>
+                              <p>{item.projectId || item.agentId ? `Remove ${item.entry.name} from ${target}?` : `Remove ${item.entry.name} from all projects?`}</p>
                               <div className="plugin-actions">
                                 <button className="btn" disabled={!!working} onClick={() => setRemoving(null)}>Cancel</button>
                                 <button className="btn primary" disabled={!!working} onClick={() => remove(item)}>
-                                  {working?.id === item.id && working.action === "Removing" ? "Removing…" : "Confirm removal"}
+                                  {working?.id === item.id && working.action === "Removing" ? "Removing…" : "Remove plugin"}
                                 </button>
                               </div>
                             </div>
@@ -403,7 +407,10 @@ function InstallForm({ entry, agents, projects, projectId, accountId, working, c
   const skill = entry.source === "skills";
   const accounts = native ? accountsFor(agents, entry.source) : [];
   const [agent, setAgent] = useState(() => accountId && accounts.some(({ id }) => id === accountId) ? accountId : accounts.length === 1 ? accounts[0]!.id : "");
-  const [project, setProject] = useState(() => skill ? projectId ?? (projects.length === 1 ? projects[0]!.id : "") : "");
+  const [project, setProject] = useState(() => {
+    if (!skill) return "";
+    return projects.find(({ id }) => id === projectId)?.id ?? (projects.length === 1 ? projects[0]!.id : "");
+  });
   const [targets, setTargets] = useState<PluginSkillTarget[]>([]);
   const unavailable = native ? !accounts.some(({ id }) => id === agent) : skill ? !projects.some(({ id }) => id === project) || !targets.length : !!project && !projects.some(({ id }) => id === project);
   return (
@@ -430,8 +437,10 @@ function InstallForm({ entry, agents, projects, projectId, accountId, working, c
           </select>
         </label>
       )}
+      {native && !accounts.length && <p>Enable {SOURCES[entry.source].name} in Settings › Agents to install this plugin.</p>}
+      {skill && !projects.length && <p>Open or create a project before installing this skill.</p>}
       {skill && (
-        <fieldset className="plugin-skill-targets" disabled={working}>
+        <fieldset className="plugin-skill-targets" disabled={working || !projects.length}>
           <legend>Make the skill available to</legend>
           {SKILL_TARGETS.map(({ id, name, path }) => (
             <label key={id}>

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ProcessInfo, About, Agent, DesktopAccount, DraftTarget, EventMessage, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, TimelinePage, UsageLimit } from "@arcex/contracts";
+import type { ProcessInfo, About, Agent, DesktopAccount, DesktopAccountRecovery, DraftTarget, EventMessage, Method, Project, Requests, ResponseMessage, Settings, SlashCommand, SpeechState, Thread, TimelinePage, UsageLimit } from "@arcex/contracts";
 
 export type Timeline = TimelinePage & { loaded: boolean; loading: boolean; problem: string | null };
 type ItemChange = Extract<EventMessage, { event: "item" | "itemRemoved" }>;
@@ -9,6 +9,7 @@ export type State = {
   status: "connecting" | "ready" | "reconnecting" | "lost";
   account: DesktopAccount | null | undefined;
   accountProblem: string;
+  accountRecovery?: DesktopAccountRecovery;
   workspaceProblem: boolean;
   agents: Agent[];
   projects: Project[];
@@ -118,7 +119,7 @@ async function readWorkspace() {
   }
 }
 
-function updateAccount(account: DesktopAccount | null, problem = "") {
+function updateAccount(account: DesktopAccount | null, problem = "", recovery?: DesktopAccountRecovery) {
   const changed = state.account?.id !== account?.id;
   if (!account) {
     ++workspaceLoad;
@@ -126,10 +127,10 @@ function updateAccount(account: DesktopAccount | null, problem = "") {
     timelineLoads.clear();
     window.arcex?.setWorking?.(0, false);
     window.arcex?.lockWorkspace?.();
-    set({ ...emptyWorkspace, account, accountProblem: problem, status: "ready" });
+    set({ ...emptyWorkspace, account, accountProblem: problem, accountRecovery: recovery, status: "ready" });
     return;
   }
-  set({ account, accountProblem: problem });
+  set({ account, accountProblem: problem, accountRecovery: undefined });
   if (changed || state.status !== "ready" || !state.settings) void readWorkspace();
 }
 
@@ -144,8 +145,10 @@ function connect() {
     attempts = 0;
     droppedAt = 0;
     try {
-      const result = await call("account.status", {});
-      if (connection === socket && connection.readyState === WebSocket.OPEN) updateAccount(result.account, result.account ? "" : state.accountProblem);
+      const result = await call("account.status", { refresh: false });
+      if (connection === socket && connection.readyState === WebSocket.OPEN) {
+        updateAccount(result.account, result.account ? "" : result.recovery?.problem ?? state.accountProblem, result.recovery);
+      }
     } catch (error) {
       if (connection === socket && connection.readyState === WebSocket.OPEN) updateAccount(null, error instanceof Error ? error.message : String(error));
     }
@@ -186,7 +189,7 @@ function receive({ data }: MessageEvent) {
     return;
   }
   if (message.event === "accountChanged") {
-    updateAccount(message.account, message.problem);
+    updateAccount(message.account, message.problem, message.recovery);
     return;
   }
   if (!state.account) return;

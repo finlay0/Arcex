@@ -112,10 +112,10 @@ export function WindowRow({ window }: { window: PlanUsageWindow }) {
   const time = pace(window, now);
   const hot = time !== null && left !== null && left < time.timeLeft * 100 - 8;
   return (
-    <div className={`wrow ${toneOf(left)}`} title={hot ? "Running out faster than it refills" : undefined}>
+    <div className={`wrow ${toneOf(left)}`} title={hot ? "Usage is ahead of the time elapsed in this window" : undefined}>
       <span className="wbar"><span style={{ width: `${left ?? 0}%` }} /></span>
       <span className="wname trunc">{text.name}</span>
-      <span className="wleft">{left === null ? "?" : `${left}%`}{hot && <i className="hot" aria-label="running out faster than it refills" />}</span>
+      <span className="wleft">{left === null ? "?" : `${left}%`}{hot && <i className="hot" aria-label="usage ahead of time elapsed" />}</span>
       <span className="wreset">{text.reset ?? ""}</span>
     </div>
   );
@@ -137,9 +137,9 @@ function ResetsLine({ agent, usage, fail, notify }: { agent: Agent; usage: PlanU
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const family = agent.providerFamily ?? agent.id;
+  if (usage?.status !== "available") return null;
   const resets = usage?.resets;
   if (!resets) {
-    if (usage?.status !== "available") return null;
     return <p className="qresets muted">Resets: {MAKER_RESETS[family] ?? agent.name} doesn't report them to Arcex yet.</p>;
   }
   const next = resets.credits.map((credit) => credit.expiresAt).filter((at): at is number => at !== null).sort((a, b) => a - b)[0];
@@ -183,12 +183,13 @@ function AccountCard({ agent, usage, status, best, fail, notify }: { agent: Agen
         </div>
         <span className="qbadges">
           {best && <span className="qstate best" title="The account in this group with the most room left">Most room</span>}
-          <span className={`qstate ${signedOut ? "warn" : usage?.status === "available" ? "ok" : ""}`}>{signedOut ? "Sign in needed" : status && !status.installed ? "Not installed" : usage?.status === "available" ? "Live" : usage?.status === "stale" ? "Last known" : usage ? "Not reported" : "Checking…"}</span>
+          <span className={`qstate ${signedOut ? "warn" : usage?.status === "available" ? "ok" : ""}`}>{signedOut ? "Sign-in required" : status && !status.installed ? "Not installed" : usage?.status === "available" ? "Reported" : usage?.status === "stale" ? "Last reported" : usage?.status === "unavailable" ? "Check failed" : usage ? "Not reported" : "Checking…"}</span>
         </span>
       </div>
-      {reported ? (
+      {reported && (
         <div className="wrows">{[...windows].sort((a, b) => lengthOf(a) - lengthOf(b)).map((window, index) => <WindowRow key={`${window.label}-${window.detail ?? ""}-${index}`} window={window} />)}</div>
-      ) : usage?.message ? <p className="qnote">{usage.message}</p> : null}
+      )}
+      {usage?.message && (!reported || usage.status === "stale") && <p className="qnote">{usage.message}</p>}
       <ResetsLine agent={agent} usage={usage} fail={fail} notify={notify} />
       <div className="qfoot">
         {usage && <span>{usage.status === "stale" ? "Last reported" : "Checked"} {ago(usage.checkedAt)}</span>}
@@ -266,7 +267,7 @@ export function SideUsage({ agents, open, fail }: { agents: Agent[]; open(): voi
         const menu = [
           { label: "Open usage", run: open },
           { label: "Check again now", run: () => void checkUsage(true) },
-          ...(entry?.resets?.available && (agent.providerFamily ?? agent.id) === "codex"
+          ...(entry?.status === "available" && entry.resets?.available && (agent.providerFamily ?? agent.id) === "codex"
             ? [{ label: `Use a reset (${entry.resets.available} left)`, danger: true, run: () => void applyReset(agent, fail).then((text) => { if (text) notify(text); }) }]
             : []),
           ...(agent.providerFamily ? [{ label: signedOut ? "Sign in" : "Sign in again", run: () => void openProviderLogin(agent.id).catch(fail) }] : []),
@@ -300,8 +301,8 @@ export function SideUsage({ agents, open, fail }: { agents: Agent[]; open(): voi
           {peeked.usage?.windows.length
             ? <div className="wrows">{[...peeked.usage.windows].sort((a, b) => lengthOf(a) - lengthOf(b)).map((window, index) => <WindowRow key={index} window={window} />)}</div>
             : <span className="peeksub">{peeked.usage?.message ?? "Checking…"}</span>}
-          {peeked.usage?.resets && <span className="peeksub">{peeked.usage.resets.available ? `${peeked.usage.resets.available} resets available` : "No resets available"}</span>}
-          <span className="peekfoot">{peeked.usage ? `Checked ${ago(peeked.usage.checkedAt)} · ` : ""}right-click for more</span>
+          {peeked.usage?.status === "available" && peeked.usage.resets && <span className="peeksub">{peeked.usage.resets.available ? `${peeked.usage.resets.available} resets available` : "No resets available"}</span>}
+          <span className="peekfoot">{peeked.usage ? `${peeked.usage.status === "stale" ? "Last reported" : "Checked"} ${ago(peeked.usage.checkedAt)} · ` : ""}right-click for more</span>
         </div>
       )}
     </div>
@@ -337,7 +338,7 @@ export function PlanUsageView({ agents: configuredAgents, connected, manageAccou
   /** In a group of several reporting accounts, the one whose closest limit has the most left. */
   const roomiest = (rows: typeof shown) => {
     const scored = rows.flatMap(({ agent, usage: entry }) => {
-      const window = tightest(entry?.windows ?? []);
+      const window = entry?.status === "available" ? tightest(entry.windows) : null;
       const left = window ? leftOf(window) : null;
       return left === null ? [] : [{ id: agent.id, left }];
     });
@@ -352,7 +353,7 @@ export function PlanUsageView({ agents: configuredAgents, connected, manageAccou
         <header className="qtop">
           <div>
             <h2>Accounts and usage</h2>
-            <p>Each ring is a limit, the outer one the longest. Hover a ring to see which. Usage updates after every turn.</p>
+            <p>See remaining usage and reset times for each agent account. Hover a ring for its limit.</p>
           </div>
           <button type="button" className="btn" disabled={checking || !connected} onClick={() => { refresh(); for (const agent of agents) void checkProvider(agent.id).catch(fail); }}>
             <Icon name="reload" /> {checking ? "Checking…" : "Refresh"}

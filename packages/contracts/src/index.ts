@@ -521,6 +521,7 @@ export type About = { version: string; dataDir: string; projectsDir: string; mac
 export type FolderList = { path: string; parent: string | null; home: string; folders: { name: string; path: string }[]; more: boolean };
 
 export type DesktopAccount = { id: string; name: string; handle: string; pro: boolean; expiresAt: string; devicesUrl: string };
+export type DesktopAccountRecovery = { problem: string; retryAt?: number };
 export type DesktopProvider = "google" | "github" | "email";
 export type DesktopSignIn = { flow: string; provider: DesktopProvider; expiresAt: string; browserUrl?: string };
 
@@ -569,7 +570,8 @@ export const requests = {
   "plugin.install": req(PluginInstall).returns<PluginInstallation>(),
   "plugin.update": req(z.object({ installationId: key })).returns<PluginInstallation>(),
   "plugin.remove": req(z.object({ installationId: key })).returns<boolean>(),
-  "account.status": req(none).returns<{ account: DesktopAccount | null; signIn?: DesktopSignIn }>(),
+  /** Pass refresh: false for passive checks that can reuse the engine's verification. */
+  "account.status": req(z.object({ refresh: z.boolean().optional() })).returns<{ account: DesktopAccount | null; signIn?: DesktopSignIn; recovery?: DesktopAccountRecovery }>(),
   "account.start": req(z.object({ provider: z.enum(["google", "github", "email"]), port: z.int().min(1024).max(65535), email: z.email().max(254).optional() })).returns<DesktopSignIn>(),
   "account.finish": req(z.union([
     z.object({ flow: token, code: token }),
@@ -834,7 +836,7 @@ export type ResponseMessage = { id: number; result: unknown } | { id: number; er
 
 /** Engine to client, unprompted. */
 export type EventMessage =
-  | { event: "accountChanged"; account: DesktopAccount | null; problem?: string }
+  | { event: "accountChanged"; account: DesktopAccount | null; problem?: string; recovery?: DesktopAccountRecovery }
   | { event: "project"; project: Project }
   | { event: "thread"; thread: Thread }
   | { event: "item"; threadId: string; item: Item; seq?: number }

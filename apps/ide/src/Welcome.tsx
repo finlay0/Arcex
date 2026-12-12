@@ -8,19 +8,28 @@ import { call } from "./store.ts";
 
 /**
  * The first screen a new user sees: which agents are already on this computer, a sign-in for any that need one, and
- * then on to the first project. Shown once, while there are no projects; Continue or Skip marks it seen.
+ * then on to the first project. Continue marks it seen.
  */
 export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[]; defaultAgent: string; done(): void; fail(error: unknown): void }) {
   const status = useProviderStatus();
   const [signingIn, setSigningIn] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<{ agentId: string; message: string } | null>(null);
+  const [checkingAgain, setCheckingAgain] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const [continuing, setContinuing] = useState(false);
   const builtins = agents.filter((agent) => agent.builtin && !agent.disabled);
-  const check = () => { for (const agent of builtins) void checkProvider(agent.id).catch(fail); };
+  const check = async () => {
+    setCheckingAgain(true);
+    setCheckFailed(false);
+    const results = await Promise.allSettled(builtins.map((agent) => checkProvider(agent.id)));
+    setCheckFailed(results.some((result) => result.status === "rejected" || !result.value));
+    setCheckingAgain(false);
+  };
   const ready = (id: string) => {
     const state = status?.find((entry) => entry.id === id);
     return !!state?.installed && state.signedIn === true;
   };
-  const checking = builtins.some((agent) => !status?.some((entry) => entry.id === agent.id));
+  const checking = checkingAgain || (!checkFailed && builtins.some((agent) => !status?.some((entry) => entry.id === agent.id)));
   const anyReady = builtins.some((agent) => ready(agent.id));
 
   const finish = () => {
@@ -28,7 +37,8 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
     const first = builtins.find((agent) => ready(agent.id));
     const keepsDefault = agents.some((agent) => agent.id === defaultAgent && agent.providerFamily) || !status?.some((entry) => entry.id === defaultAgent) || ready(defaultAgent);
     const update = { welcomed: true, ...(first && !keepsDefault ? { defaultProvider: first.id, defaultModel: null } : {}) };
-    call("settings.set", update).then(done).catch(fail);
+    setContinuing(true);
+    void call("settings.set", update).then(done).catch(fail).finally(() => setContinuing(false));
   };
   const openGuide = (url: string) => (window.arcex ? window.arcex.openExternal(url) : void window.open(url, "_blank", "noopener"));
 
@@ -38,12 +48,12 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
       <div className="inner">
         <img className="mark logo" src="./mark.png" alt="" />
         <h2>Welcome to Arcex</h2>
-        <p className="lead">Arcex builds with the AI agents you already use, signed in with your own accounts. Here's what's ready on this computer.</p>
+        <p className="lead">Set up an AI agent to start working on a project. Each agent uses its own sign-in.</p>
         <div className="wagents" aria-busy={checking}>
           {builtins.map((agent) => {
             const state = status?.find((entry) => entry.id === agent.id);
             const guide = Object.hasOwn(setupGuides, agent.id) ? setupGuides[agent.id] : undefined;
-            const label = !state ? "Checking…" : !state.installed ? "Not installed" : state.signedIn === false ? "Sign in needed" : state.signedIn === true ? "Ready" : "Installed";
+            const label = !state ? checkFailed ? "Status unknown" : "Checking…" : !state.installed ? "Not installed" : state.signedIn === false ? "Sign-in required" : state.signedIn === true ? "Ready" : "Sign-in status unknown";
             return (
               <div key={agent.id} className="wagent">
                 <div className="wname">
@@ -71,12 +81,12 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
                               .finally(() => setSigningIn(null));
                           }}
                         >
-                          {signingIn === agent.id ? "Finish in your browser…" : method.name}
+                          {signingIn === agent.id ? "Waiting for sign-in…" : method.name}
                         </button>
                       ))
                     ) : (
-                      <button className="btn" onClick={() => void openProviderLogin(agent.id).catch(fail)}>
-                        Sign in
+                      <button className="btn" disabled={signingIn !== null} onClick={() => void openProviderLogin(agent.id).catch(fail)}>
+                        Sign in using terminal
                       </button>
                     ))}
                 </div>
@@ -85,17 +95,14 @@ export function Welcome({ agents, defaultAgent, done, fail }: { agents: Agent[];
             );
           })}
         </div>
-        <p className="wnote">
-          {!checking && !anyReady
-            ? "None are ready yet. Install one of these (each is free to install and signs in with its own account), then check again."
-            : "Each agent keeps its own sign-in. Arcex never sees your passwords or keys. You can add more agents later in Settings › Agents."}
-        </p>
+        {checkFailed && <p className="wnote" role="alert">Arcex couldn’t check every agent. You can check again or finish setup.</p>}
+        {!anyReady && <p className="wnote">You can also set up an agent later in Settings › Agents.</p>}
         <div className="wbuttons">
-          <button className="btn" onClick={check}>
-            <Icon name="reload" /> Check again
+          <button className="btn" disabled={checkingAgain || continuing || !builtins.length} onClick={() => void check()}>
+            <Icon name="reload" /> {checkingAgain ? "Checking agents…" : "Check again"}
           </button>
-          <button className="btn primary" onClick={finish} disabled={!status}>
-            {anyReady || checking ? "Continue" : "Continue anyway"}
+          <button className="btn primary" onClick={finish} disabled={continuing}>
+            {continuing ? "Opening workspace…" : "Continue"}
           </button>
         </div>
       </div>
